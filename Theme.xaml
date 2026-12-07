@@ -137,21 +137,16 @@
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="8"/>
         <Setter Property="Padding" Value="20"/>
-        <Style.Triggers>
-            <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Background" Value="{DynamicResource Bg2Brush}"/>
-            </Trigger>
-        </Style.Triggers>
     </Style>
 
     <!-- Cartão de destaque do painel: acento subindo de baixo para cima, sem animação nem Effect -->
     <Style x:Key="HeroCard" TargetType="Border" BasedOn="{StaticResource CardBorder}">
         <Setter Property="Background" Value="{DynamicResource HeroGradient}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource AccentDimBrush}"/>
-        <!-- O hover do CardBorder troca o fundo: sem isto, o gradiente sumia com o mouse em cima -->
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter Property="Background" Value="{DynamicResource HeroGradient}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -274,8 +269,8 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="b" Property="Background" Value="{DynamicResource Fg}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+                            <Setter TargetName="b" Property="Background" Value="{DynamicResource DangerBrush}"/>
+                            <Setter Property="Foreground" Value="#FFFFFF"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -774,7 +769,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="b" Background="Transparent" Padding="16,12" CornerRadius="10" Margin="0,0,0,2">
+                    <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="2,0,0,0" Padding="14,12" CornerRadius="8" Margin="0,0,0,2">
                         <ContentPresenter/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -783,8 +778,10 @@
                             <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="b" Property="Background" Value="{DynamicResource Fg}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+                            <Setter TargetName="b" Property="Background" Value="{DynamicResource Bg2Brush}"/>
+                            <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Fg0Brush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -876,13 +873,13 @@
         </Setter>
     </Style>
     <Style x:Key="SliderThumb" TargetType="Thumb">
-        <Setter Property="Width" Value="12"/>
-        <Setter Property="Height" Value="20"/>
+        <Setter Property="Width" Value="14"/>
+        <Setter Property="Height" Value="18"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Thumb">
-                    <Border Background="{DynamicResource Fg}"/>
+                    <Border Background="{DynamicResource AccentBrush}" CornerRadius="6"/>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

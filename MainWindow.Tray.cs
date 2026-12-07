@@ -15,6 +15,8 @@ public partial class MainWindow
 {
     private TrayIcon? _tray;
     private bool _exiting;
+    private bool _trayCleanupDone;
+    private SessionEndingCancelEventHandler? _sessionEndingHandler;
     private const string StartupTask = "tHg Optimization";
 
     private void InitTray()
@@ -30,8 +32,25 @@ public partial class MainWindow
 
         Closing += OnWindowClosing;
         // Desligar ou sair da conta do Windows: fecha de verdade (não segura o desligamento).
-        Application.Current.SessionEnding += (_, _) => _exiting = true;
-        Closed += (_, _) => _tray?.Dispose();
+        _sessionEndingHandler = (_, _) => _exiting = true;
+        Application.Current.SessionEnding += _sessionEndingHandler;
+        Closed += (_, _) =>
+        {
+            CleanupOnExitOnce();
+            if (_sessionEndingHandler != null && Application.Current != null)
+                Application.Current.SessionEnding -= _sessionEndingHandler;
+            _tray?.Dispose();
+            _tray = null;
+        };
+    }
+
+    private void CleanupOnExitOnce()
+    {
+        if (_trayCleanupDone) return;
+        _trayCleanupDone = true;
+        OcWatchdog.Disarm(); // saída normal: o aviso de "travou depois do ajuste" não vale para a próxima abertura
+        try { _fanEngine?.Stop(TimeSpan.FromSeconds(1)); } catch { } // um passo em andamento não pode retomar a fan depois de devolvê-la à BIOS
+        try { FanCurves.ReleaseAll(_fanViews.Where(v => v.Config.Preset != "bios")); } catch { } // fans de volta ao padrão
     }
 
     /// <summary>X ou Alt+F4: vai para a bandeja (se ligado). Sair de verdade só pelo menu da bandeja ou com a opção desligada.</summary>
@@ -90,9 +109,7 @@ public partial class MainWindow
     {
         _exiting = true;
         _timer.Stop();
-        OcWatchdog.Disarm(); // saída normal: o aviso de "travou depois do ajuste" não vale para a próxima abertura
-        try { _fanEngine?.Stop(TimeSpan.FromSeconds(1)); } catch { } // um passo em andamento não pode retomar a fan depois de devolvê-la à BIOS
-        try { FanCurves.ReleaseAll(_fanViews.Where(v => v.Config.Preset != "bios")); } catch { } // fans de volta ao padrão
+        CleanupOnExitOnce();
         try { _tray?.Dispose(); _tray = null; } catch { } // o ícone some na hora, mesmo se algo segurar o fechamento
         // Garantia: se alguma tarefa em segundo plano segurar o processo, encerra em 5 s.
         new Thread(() => { Thread.Sleep(5000); Environment.Exit(0); }) { IsBackground = true }.Start();
@@ -138,7 +155,7 @@ public partial class MainWindow
     {
         _settings.AutoGameMode = !_settings.AutoGameMode;
         _settings.Save();
-        StartGameModeEngine();
+        StartGameModeEngineIfEnabled();
         Toast("Modo Jogo", _settings.AutoGameMode ? "Ligado: o PC se prepara sozinho quando um jogo abrir." : "Desligado.", "");
     }
 

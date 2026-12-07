@@ -1,3 +1,11 @@
+## tHg Optimization 2.2
+
+**Segurança avançada, paridade total NVIDIA/AMD/Intel, Modo Fácil e mais fluidez (2.2.0)**
+- **Segurança reforçada e Guardião NIST:** configurações e histórico criptografados localmente (`AES-256-GCM` + DPAPI), proteção contra DLL/PATH hijacking, verificação prévia de BitLocker no DDU e Guardião sob demanda no SHIELD para identificar processos suspeitos, conexões, alterações no `hosts` e drivers vulneráveis.
+- **Suporte completo a placas antigas e recentes (NVIDIA, AMD e Intel):** leitura unificada de sensores e clocks/VRAM para GPUs AMD e Intel Arc no Painel e Overlay, banco ampliado de placas/notebooks, recomendações dedicadas para Adrenalin e Intel Arc, e detecção automática de conflitos de overlays, suites RGB/OEM e antivírus.
+- **Experiência mais limpa e compatível:** Modo Fácil por padrão com Modo Avançado opcional em 1 clique, biblioteca de jogos ampliada com EA App e Battle.net, e descoberta automática de módulos Maker apenas quando há hardware conectado.
+- **Mais leve e sem engasgos na interface:** Garbage Collector ajustado para menor uso de RAM em desktop, correções em vazamentos de registro/handles e carregamento assíncrono em DNS, Inicialização, Apps, USB e Discos.
+
 ## tHg Optimization 2.1
 
 **Salto geral de inteligência, gráficos, overlay e UX (2.1.0)**

@@ -165,6 +165,9 @@ public sealed class SensorMonitor : IDisposable
     /// <summary>Temperatura do núcleo da GPU (o sensor "Core", senão a primeira com leitura): RGB por temperatura.</summary>
     public float? GpuCoreTemperature { get; private set; }
 
+    /// <summary>Temperatura de Hot Spot / Junction da GPU, em °C.</summary>
+    public float? GpuHotspotTemperature { get; private set; }
+
     /// <summary>Carga do núcleo da GPU em % (telas LCD).</summary>
     public float? GpuCoreLoad { get; private set; }
 
@@ -181,7 +184,7 @@ public sealed class SensorMonitor : IDisposable
     /// </summary>
     public FanInputs? ReadFanInputs(bool cpu, bool gpu, bool motherboard)
     {
-        float? cpuTemp = null, gpuTemp = null;
+        float? cpuTemp = null, dGpuTemp = null, iGpuTemp = null;
         lock (_hw)
         {
             if (!_open) return null;
@@ -197,12 +200,15 @@ public sealed class SensorMonitor : IDisposable
                 {
                     if (!gpu) continue;
                     UpdateTree(hw);
-                    gpuTemp ??= FirstTemperature(hw);
+                    float? t = FirstTemperature(hw);
+                    if (t == null) continue;
+                    if (Core.Hardware.GpuTelemetryBridge.IsIntegratedHardware(hw)) iGpuTemp ??= t;
+                    else dGpuTemp ??= t;
                 }
                 else if (motherboard && hw.HardwareType == HardwareType.Motherboard) UpdateTree(hw);
             }
         }
-        return new FanInputs(cpuTemp, gpuTemp);
+        return new FanInputs(cpuTemp, dGpuTemp ?? iGpuTemp);
     }
 
     private static void UpdateTree(IHardware hw)
@@ -259,9 +265,13 @@ public sealed class SensorMonitor : IDisposable
     /// <summary>Detecta o hardware (leva de 0,5 a alguns segundos) fora da thread da janela. Até terminar, Refresh não faz nada.</summary>
     public Task OpenAsync() => Task.Run(() =>
     {
-        _computer.Open();
-        CheckPawnIoDriver(); // antes de liberar as leituras: a primeira já decide o aviso com o estado real do driver
-        _open = true;
+        lock (_hw)
+        {
+            if (_disposed) return;
+            _computer.Open();
+            _open = true;
+        }
+        CheckPawnIoDriver(); // antes de liberar leituras repetidas
     });
 
     /// <summary>O driver PawnIO está carregado? Instalado não basta: é preciso o serviço rodando ou o dispositivo respondendo.</summary>
@@ -297,8 +307,8 @@ public sealed class SensorMonitor : IDisposable
         var why = new List<string>();
         if (System.Text.RegularExpressions.Regex.IsMatch(cpuName, @"Ryzen\b.*\b9\d{3}", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             why.Add("Ryzen 9000 ainda pode não ter suporte completo na biblioteca de sensores");
-        if (System.Text.RegularExpressions.Regex.IsMatch(gpuName, @"\bRX\s*9\d{3}", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            why.Add("Radeon RX 9000 ainda pode não ter suporte completo na biblioteca de sensores");
+        if (System.Text.RegularExpressions.Regex.IsMatch(gpuName, @"\b(RX\s*9\d{3}|Arc\s*B\d{3}|RTX\s*50\d\d)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            why.Add("GPUs mais recentes (RTX 50 / RX 9000 / Arc Battlemage) podem depender de atualização da biblioteca de sensores");
         if (hvciOn) why.Add("a Integridade de Memória (HVCI) está ligada e pode bloquear o acesso aos registradores");
         return "Alguns registradores de hardware não responderam: parte dos sensores aparece como Indisponível." + (why.Count > 0 ? " Possível causa: " + string.Join("; ", why) + "." : "");
     }
@@ -516,9 +526,17 @@ public sealed class SensorMonitor : IDisposable
     /// Valores principais calculados uma vez por leitura. O overlay, as telas LCD, o RGB (30 vezes por segundo) e o painel
     /// os consultam o tempo todo; antes cada consulta varria as centenas de linhas.
     /// </summary>
+    private static bool IsIntegratedGpuRow(SensorRow r)
+    {
+        string v = r.HardwareType switch { HardwareType.GpuNvidia => "NVIDIA", HardwareType.GpuAmd => "AMD", HardwareType.GpuIntel => "Intel", _ => "" };
+        return !Core.Hardware.GpuCapabilities.Detect(r.Hardware, v, null, 0).IsDiscrete;
+    }
+
     private void UpdateSummary()
     {
-        float? cpuTemp = null, cpuTempMax = null, cpuLoad = null, cpuPower = null, gpuTemp = null, gpuCore = null, gpuLoad = null;
+        float? cpuTemp = null, cpuTempMax = null, cpuLoad = null, cpuPower = null;
+        float? dGpuTemp = null, dGpuCore = null, dGpuHotspot = null, dGpuLoad = null;
+        float? iGpuTemp = null, iGpuCore = null, iGpuHotspot = null, iGpuLoad = null;
         float? vcoreCpu = null, vcoreBoard = null, vsocCpu = null, vsocBoard = null;
         foreach (var r in Rows)
         {
@@ -543,12 +561,22 @@ public sealed class SensorMonitor : IDisposable
             }
             else if (r.HardwareType is HardwareType.GpuAmd or HardwareType.GpuNvidia or HardwareType.GpuIntel)
             {
+                bool igpu = IsIntegratedGpuRow(r);
                 if (r.Type == SensorType.Temperature && r.RawValue is > 0 and var t)
                 {
-                    gpuTemp ??= t;
-                    if (gpuCore == null && r.Name.Contains("Core")) gpuCore = t;
+                    if (r.Name.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase))
+                    { if (igpu) iGpuHotspot ??= t; else dGpuHotspot ??= t; }
+                    else
+                    {
+                        if (igpu) { iGpuTemp ??= t; if (iGpuCore == null && r.Name.Contains("Core")) iGpuCore = t; }
+                        else { dGpuTemp ??= t; if (dGpuCore == null && r.Name.Contains("Core")) dGpuCore = t; }
+                    }
                 }
-                else if (gpuLoad == null && r.Type == SensorType.Load && r.Name.Contains("Core")) gpuLoad = r.RawValue;
+                else if (r.Type == SensorType.Load && (r.Name.Contains("Core") || r.Name == "D3D 3D") && r.RawValue is float l)
+                {
+                    if (igpu) { if (r.Name.Contains("Core") || iGpuLoad == null) iGpuLoad = l; }
+                    else { if (r.Name.Contains("Core") || dGpuLoad == null) dGpuLoad = l; }
+                }
             }
         }
         CpuTemperature = cpuTemp ?? cpuTempMax;
@@ -556,9 +584,13 @@ public sealed class SensorMonitor : IDisposable
         CpuPower = cpuPower;
         CpuVcore = vcoreCpu ?? vcoreBoard;
         CpuVsoc = vsocCpu ?? vsocBoard;
-        GpuTemperature = gpuTemp;
-        GpuCoreTemperature = gpuCore ?? gpuTemp;
-        GpuCoreLoad = gpuLoad;
+        float? gpuTemp = dGpuTemp ?? iGpuTemp;
+        float? gpuCore = dGpuCore ?? (dGpuTemp != null ? dGpuTemp : iGpuCore);
+        float? gpuHotspot = dGpuTemp != null || dGpuHotspot != null ? dGpuHotspot : iGpuHotspot;
+        GpuTemperature = gpuTemp ?? gpuHotspot;
+        GpuCoreTemperature = gpuCore ?? gpuTemp ?? gpuHotspot;
+        GpuHotspotTemperature = gpuHotspot;
+        GpuCoreLoad = dGpuLoad ?? iGpuLoad;
         DiagnosticBanner = BuildBanner(IsPawnIoAvailable, _readFailures, DiagnoseCpuSensors() == CpuSensorProblem.ReadFailed, _cpuName, _gpuName, HvciOn.Value);
         Volatile.Write(ref _lastSample, System.Diagnostics.Stopwatch.GetTimestamp());
     }
@@ -590,9 +622,20 @@ public sealed class SensorMonitor : IDisposable
         }
     }
 
-    public static bool IsElevated =>
-        new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
-            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+    private static readonly Lazy<bool> ElevatedLazy = new(() =>
+    {
+        try
+        {
+            return new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    });
+
+    private long _lastPawnIoRegCheck;
+    private bool _cachedPawnIoInstalled;
+
+    public static bool IsElevated => ElevatedLazy.Value;
 
     public enum CpuSensorProblem { None, NotElevated, PawnIOMissing, ReadFailed }
 
@@ -601,7 +644,13 @@ public sealed class SensorMonitor : IDisposable
     {
         if (CpuTemperature != null) return CpuSensorProblem.None;
         if (!IsElevated) return CpuSensorProblem.NotElevated;
-        if (!IsPawnIOInstalled) return CpuSensorProblem.PawnIOMissing;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_lastPawnIoRegCheck == 0 || System.Diagnostics.Stopwatch.GetElapsedTime(_lastPawnIoRegCheck).TotalSeconds >= 30)
+        {
+            _cachedPawnIoInstalled = IsPawnIOInstalled;
+            _lastPawnIoRegCheck = now;
+        }
+        if (!_cachedPawnIoInstalled) return CpuSensorProblem.PawnIOMissing;
         return CpuSensorProblem.ReadFailed;
     }
 

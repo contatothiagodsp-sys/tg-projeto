@@ -64,7 +64,7 @@ public sealed class IntelligenceData
 /// Persistência local do tHg Intelligence: um JSON na pasta protegida do app, gravado de forma atômica. Nada sai do PC.
 /// Arquivo corrompido é guardado ao lado (.corrompido) e o app segue com dados vazios, sem travar e sem apagar a evidência.
 /// </summary>
-public sealed class IntelligenceStore
+public sealed class IntelligenceStore : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     private const long MaxImportBytes = 16L * 1024 * 1024;
@@ -73,6 +73,8 @@ public sealed class IntelligenceStore
     private readonly object _gate = new();
     private IntelligenceData _data = new();
     private readonly Action<string>? _warn;
+    private readonly Infrastructure.CryptoVault _vault;
+    private readonly bool _ownsVault;
 
     public string FilePath => _path;
     /// <summary>Aviso da última carga (arquivo ilegível, versão mais nova). Null = carregou normalmente.</summary>
@@ -82,7 +84,19 @@ public sealed class IntelligenceStore
     {
         _path = path;
         _warn = warn;
+        string? rawDir = Path.GetDirectoryName(path);
+        string root = Path.GetFullPath(SecureFolder.Root).TrimEnd('\\') + '\\';
+        string dir = string.IsNullOrEmpty(rawDir) ? SecureFolder.User : rawDir;
+        bool underRoot = (Path.GetFullPath(dir).TrimEnd('\\') + '\\').StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        bool isDefault = underRoot && string.Equals(Path.GetFullPath(dir).TrimEnd('\\'), Path.GetFullPath(SecureFolder.User).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        _ownsVault = !isDefault;
+        _vault = isDefault ? Infrastructure.CryptoVault.Default : Infrastructure.CryptoVault.ForDirectory(dir);
         Load();
+    }
+
+    public void Dispose()
+    {
+        if (_ownsVault) _vault.Dispose();
     }
 
     private void Load()
@@ -90,8 +104,9 @@ public sealed class IntelligenceStore
         try
         {
             if (!File.Exists(_path)) return;
-            var data = JsonSerializer.Deserialize<IntelligenceData>(File.ReadAllText(_path, Encoding.UTF8), Json);
-            if (data == null) throw new JsonException("arquivo vazio");
+            var read = _vault.ReadJsonCompat<IntelligenceData>(_path, Infrastructure.VaultPurpose.Intelligence, Json);
+            if (read.Tampered) throw new InvalidDataException("Falha de autenticidade ao ler os dados do tHg Intelligence.");
+            var data = read.Value ?? throw new JsonException("arquivo vazio");
             if (data.Version > IntelligenceData.CurrentVersion)
             {
                 // Arquivo de uma versão mais nova do app: não é reescrito por esta, para não perder o que ela não entende.
@@ -100,7 +115,7 @@ public sealed class IntelligenceStore
             }
             _data = Normalize(data);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
         {
             LoadWarning = "Os dados do tHg Intelligence não puderam ser lidos e foram guardados como cópia. O aprendizado recomeça do zero.";
             _warn?.Invoke($"{LoadWarning} ({ex.Message})");
@@ -191,10 +206,7 @@ public sealed class IntelligenceStore
         if (_readOnly) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            string tmp = _path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_data, Json), new UTF8Encoding(false));
-            File.Move(tmp, _path, overwrite: true);
+            _vault.WriteJsonAtomic(_path, _data, Infrastructure.VaultPurpose.Intelligence, Json, keepBackup: false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _warn?.Invoke("Não foi possível gravar os dados do tHg Intelligence: " + ex.Message); }
     }

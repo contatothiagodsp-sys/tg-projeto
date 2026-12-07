@@ -6,11 +6,18 @@ namespace ThgOptimization;
 /// <summary>Aba FERRAMENTAS · Inicialização: programas que abrem junto com o Windows.</summary>
 public partial class MainWindow
 {
-    private void ScanStartup()
+    private int _startupScanVer;
+    private bool _startupBusy;
+
+    private void ScanStartup() => _ = ScanStartupAsync();
+
+    private async Task ScanStartupAsync()
     {
+        int ver = ++_startupScanVer;
         List<StartupEntry> list;
-        try { list = StartupManager.List(); }
-        catch (Exception ex) { StartupResult.Text = $"Não foi possível listar: {Err(ex)}"; return; }
+        try { list = await Task.Run(StartupManager.List); }
+        catch (Exception ex) { if (ver == _startupScanVer) StartupResult.Text = $"Não foi possível listar: {Err(ex)}"; return; }
+        if (ver != _startupScanVer || _closed) return;
 
         StartupList.ItemsSource = list;
         int on = list.Count(e => e.Enabled);
@@ -27,23 +34,25 @@ public partial class MainWindow
         ScanStartup();
     }
 
-    private void StartupToggle_Click(object sender, RoutedEventArgs e)
+    private async void StartupToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not CheckBox { Tag: StartupEntry item } box) return;
+        if (_startupBusy || sender is not CheckBox { Tag: StartupEntry item } box) return;
         bool turnOn = box.IsChecked == true;
         if (item.Machine && !RequireAdmin()) { box.IsChecked = item.Enabled; return; }
+        _startupBusy = true;
         try
         {
-            StartupManager.SetEnabled(item, turnOn);
+            await Task.Run(() => StartupManager.SetEnabled(item, turnOn));
             StartupResult.Text = $"{item.Name}: {(turnOn ? "ativado" : "desativado")}. Vale na próxima inicialização do Windows.";
         }
         catch (Exception ex) { StartupResult.Text = $"{item.Name}: falhou ({Err(ex)})."; }
-        ScanStartup();
+        finally { _startupBusy = false; }
+        await ScanStartupAsync();
     }
 
-    private void StartupRemove_Click(object sender, RoutedEventArgs e)
+    private async void StartupRemove_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: StartupEntry item }) return;
+        if (_startupBusy || sender is not FrameworkElement { Tag: StartupEntry item }) return;
         if (item.Machine && !RequireAdmin()) return;
         var r = ThgDialog.Show($"Remover \"{item.Name}\" da inicialização do Windows?\n\n{item.Command}\n\n" +
                                 "O programa continua instalado, só deixa de abrir sozinho. " +
@@ -51,19 +60,22 @@ public partial class MainWindow
                                 "Se só quiser testar, prefira desligar o interruptor.",
                                 "Inicialização", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
+        _startupBusy = true;
         try
         {
-            var removed = StartupManager.Remove(item);
+            var removed = await Task.Run(() => StartupManager.Remove(item));
             _settings.Mutate(() => _settings.StartupRemoved.Add(removed));
             _settings.Save();
             StartupResult.Text = $"{item.Name} removido da inicialização.";
         }
         catch (Exception ex) { StartupResult.Text = $"{item.Name}: não foi possível remover ({Err(ex)})."; }
-        ScanStartup();
+        finally { _startupBusy = false; }
+        await ScanStartupAsync();
     }
 
-    private void BtnStartupRestore_Click(object sender, RoutedEventArgs e)
+    private async void BtnStartupRestore_Click(object sender, RoutedEventArgs e)
     {
+        if (_startupBusy) return;
         var removed = _settings.StartupRemoved;
         if (removed.Count == 0) return;
         if (removed.Any(b => b.Machine) && !RequireAdmin()) return;
@@ -73,18 +85,27 @@ public partial class MainWindow
                                 "Inicialização", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
 
-        var failed = new List<string>();
-        foreach (var b in removed.ToList())
+        _startupBusy = true;
+        BtnStartupRestore.IsEnabled = false;
+        try
         {
-            try
+            var snapshot = removed.ToList();
+            var (okItems, failed) = await Task.Run(() =>
             {
-                StartupManager.Restore(b);
-                _settings.Mutate(() => removed.Remove(b));
-            }
-            catch (Exception ex) { failed.Add($"{b.Name} ({Err(ex)})"); }
+                var ok = new List<StartupBackup>();
+                var fail = new List<string>();
+                foreach (var b in snapshot)
+                {
+                    try { StartupManager.Restore(b); ok.Add(b); }
+                    catch (Exception ex) { fail.Add($"{b.Name} ({Err(ex)})"); }
+                }
+                return (ok, fail);
+            });
+            if (okItems.Count > 0) _settings.Mutate(() => { foreach (var b in okItems) removed.Remove(b); });
+            _settings.Save();
+            StartupResult.Text = failed.Count == 0 ? "Programas restaurados." : $"Não restaurados: {string.Join("; ", failed)}";
         }
-        _settings.Save();
-        StartupResult.Text = failed.Count == 0 ? "Programas restaurados." : $"Não restaurados: {string.Join("; ", failed)}";
-        ScanStartup();
+        finally { _startupBusy = false; }
+        await ScanStartupAsync();
     }
 }

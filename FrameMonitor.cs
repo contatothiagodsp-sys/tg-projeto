@@ -118,6 +118,7 @@ public sealed class FrameMonitor : IDisposable
     private Thread? _thread;
     private Timer? _maintenance;
     private volatile string? _error;
+    private volatile bool _stopping;
     private long _events;
     // Só a thread do ETW usa: um jogo manda quase todos os eventos, então o mapa quase nunca é consultado.
     private int _lastPid = -1;
@@ -145,11 +146,12 @@ public sealed class FrameMonitor : IDisposable
                 session.EnableProvider(D3D9Provider, TraceEventLevel.Informational, PresentKeywords, null);
                 session.Source.AllEvents += OnEvent;
                 _error = null;
+                _stopping = false;
                 var active = session;
                 _thread = new Thread(() =>
                 {
                     try { active.Source.Process(); }
-                    catch (Exception ex) { _error = ex.Message; AppLog.Error("frames", ex); }
+                    catch (Exception ex) { if (!_stopping) { _error = ex.Message; AppLog.Error("frames", ex); } }
                 }) { IsBackground = true, Name = "ETW frames" };
                 _session = session;
                 _thread.Start();
@@ -201,11 +203,20 @@ public sealed class FrameMonitor : IDisposable
     internal void Prune(TimeSpan idle)
     {
         long now = Stopwatch.GetTimestamp();
-        foreach (var (pid, ring) in _rings)
+        List<int>? removed = null;
+        lock (_captureGate)
         {
-            if (ring.Captures.Length > 0 || Stopwatch.GetElapsedTime(ring.LastSeen, now) <= idle) continue;
-            ring.Detached = true;
-            _rings.TryRemove(pid, out _);
+            foreach (var (pid, ring) in _rings)
+            {
+                if (ring.Captures.Length > 0 || Stopwatch.GetElapsedTime(ring.LastSeen, now) <= idle) continue;
+                ring.Detached = true;
+                if (_rings.TryRemove(pid, out _)) (removed ??= new List<int>()).Add(pid);
+            }
+        }
+        if (removed != null)
+        {
+            lock (_names)
+                foreach (var pid in removed) _names.Remove(pid);
         }
     }
 
@@ -236,7 +247,7 @@ public sealed class FrameMonitor : IDisposable
             while (oldest < total - 3 && ts[oldest] < last - HistoryMs) oldest++;
             int n = total - oldest;
             int m = n - 1;
-            for (int i = 0; i < m; i++) ft[i] = ts[oldest + i + 1] - ts[oldest + i];
+            for (int i = 0; i < m; i++) ft[i] = Math.Max(0, ts[oldest + i + 1] - ts[oldest + i]);
 
             // FPS do último segundo (pelo relógio dos eventos, imune ao atraso de entrega do ETW).
             int first = oldest;
@@ -351,17 +362,21 @@ public sealed class FrameMonitor : IDisposable
     public void Stop()
     {
         lock (_lifecycle) StopSession();
-        foreach (var (pid, ring) in _rings)
+        lock (_captureGate)
         {
-            if (ring.Captures.Length > 0) continue;
-            ring.Detached = true;
-            _rings.TryRemove(pid, out _);
+            foreach (var (pid, ring) in _rings)
+            {
+                if (ring.Captures.Length > 0) continue;
+                ring.Detached = true;
+                _rings.TryRemove(pid, out _);
+            }
         }
         lock (_names) _names.Clear();
     }
 
     private void StopSession()
     {
+        _stopping = true;
         _maintenance?.Dispose();
         _maintenance = null;
         var session = _session;

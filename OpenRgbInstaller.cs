@@ -16,7 +16,8 @@ public static class OpenRgbInstaller
     // Se a API não responder: release 1.1 (outubro de 2026), a mais nova conhecida quando este código foi escrito.
     private const string FallbackUrl = "https://codeberg.org/OpenRGB/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.zip";
 
-    public static string TargetDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "OpenRGB");
+    public static string TargetDir => Path.Combine(SecureFolder.Get("OpenRGB"), "app");
+    private const long MaxDownloadBytes = 64L * 1024 * 1024;
 
     private static readonly HttpClient Http = CreateClient();
 
@@ -27,9 +28,12 @@ public static class OpenRgbInstaller
         return c;
     }
 
-    private static bool IsCodeberg(string url) =>
+    private static bool IsTrustedHost(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps
-        && u.Host.Equals("codeberg.org", StringComparison.OrdinalIgnoreCase);
+        && (u.Host.Equals("codeberg.org", StringComparison.OrdinalIgnoreCase)
+            || u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+            || u.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || u.Host.Equals("gitlab.com", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Baixa e instala. Devolve o caminho do OpenRGB.exe; lança exceção com a explicação se falhar.</summary>
     public static async Task<string> InstallAsync(Action<string> progress, CancellationToken ct = default)
@@ -44,13 +48,13 @@ public static class OpenRgbInstaller
                 {
                     string n = a.TryGetProperty("name", out var x) ? x.GetString() ?? "" : "";
                     string u = a.TryGetProperty("browser_download_url", out var y) ? y.GetString() ?? "" : "";
-                    if (n.Contains("Windows_64", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && IsCodeberg(u))
+                    if (n.Contains("Windows_64", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && IsTrustedHost(u))
                     { name = n; url = u; break; }
                 }
         }
         catch (Exception) when (!ct.IsCancellationRequested) { } // sem API: usa a release conhecida
 
-        string tmpDir = Path.Combine(Path.GetTempPath(), "tHgOptimization-orgb-" + Guid.NewGuid().ToString("N"));
+        string tmpDir = Path.Combine(SecureFolder.Get("tmp"), "orgb-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
         try
         {
@@ -59,41 +63,50 @@ public static class OpenRgbInstaller
             using (var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
             {
                 resp.EnsureSuccessStatusCode();
+                if (resp.RequestMessage?.RequestUri is { } finalUri && !IsTrustedHost(finalUri.AbsoluteUri))
+                    throw new InvalidOperationException("Download redirecionado para servidor não confiável.");
                 long total = resp.Content.Headers.ContentLength ?? 0;
+                if (total > MaxDownloadBytes) throw new InvalidOperationException("Pacote do OpenRGB acima do limite de segurança (64 MB).");
                 await using var src = await resp.Content.ReadAsStreamAsync(ct);
                 await using var dst = File.Create(zipPath);
                 var buf = new byte[81920];
                 long done = 0, lastReport = 0; int n;
                 while ((n = await src.ReadAsync(buf, ct)) > 0)
                 {
-                    await dst.WriteAsync(buf.AsMemory(0, n), ct);
                     done += n;
-                    if (done - lastReport > 1_000_000)
+                    if (done > MaxDownloadBytes) throw new InvalidOperationException("Pacote do OpenRGB ultrapassou o limite de segurança (64 MB).");
+                    await dst.WriteAsync(buf.AsMemory(0, n), ct);
+                    if (total > 0 && done - lastReport > 1_000_000)
                     {
                         lastReport = done;
-                        progress(total > 0 ? $"Baixando o OpenRGB… {done / 1_048_576.0:0.0} de {total / 1_048_576.0:0.0} MB" : $"Baixando o OpenRGB… {done / 1_048_576.0:0.0} MB");
+                        progress($"Baixando o OpenRGB… {done / 1_048_576.0:0.0} de {total / 1_048_576.0:0.0} MB");
+                    }
+                    else if (total == 0 && done - lastReport > 1_000_000)
+                    {
+                        lastReport = done;
+                        progress($"Baixando o OpenRGB… {done / 1_048_576.0:0.0} MB");
                     }
                 }
             }
 
             progress("Instalando o OpenRGB…");
-            // Extrai ao lado do destino (mesmo disco), para a troca final ser só um renomear.
+            // Extrai dentro da pasta protegida pelo ACL do sistema (SecureFolder).
             string staging = TargetDir + ".novo";
-            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            if (Directory.Exists(staging) && !DduCleaner.PassesThroughReparse(staging)) Directory.Delete(staging, true);
             Extract(zipPath, staging);
             string exe = Path.Combine(staging, "OpenRGB.exe");
             if (!File.Exists(exe)) throw new InvalidOperationException("O pacote baixado não tem o OpenRGB.exe.");
             using (var fs = File.OpenRead(exe))
                 if (fs.Length < 1_000_000 || fs.ReadByte() != 'M' || fs.ReadByte() != 'Z') throw new InvalidOperationException("O OpenRGB.exe baixado não é um programa válido.");
 
-            if (Directory.Exists(TargetDir)) Directory.Delete(TargetDir, true);
+            if (Directory.Exists(TargetDir) && !DduCleaner.PassesThroughReparse(TargetDir)) Directory.Delete(TargetDir, true);
             Directory.Move(staging, TargetDir);
             return Path.Combine(TargetDir, "OpenRGB.exe");
         }
         finally
         {
-            try { Directory.Delete(tmpDir, true); } catch { }
-            try { if (Directory.Exists(TargetDir + ".novo")) Directory.Delete(TargetDir + ".novo", true); } catch { }
+            try { if (Directory.Exists(tmpDir) && !DduCleaner.PassesThroughReparse(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+            try { if (Directory.Exists(TargetDir + ".novo") && !DduCleaner.PassesThroughReparse(TargetDir + ".novo")) Directory.Delete(TargetDir + ".novo", true); } catch { }
         }
     }
 

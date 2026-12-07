@@ -109,7 +109,8 @@ public partial class MainWindow
         {
             File.WriteAllText(path, UsbInventory.Report(_usb2));
             UsbDevSummary.Text = $"Relatório salvo na Área de Trabalho: {Path.GetFileName(path)}";
-            System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+            var res = Unelevated.TryStart(Unelevated.ExplorerPath, $"/select,\"{path}\"", null);
+            res.Process?.Dispose();
         }
         catch (Exception ex) { UsbDevSummary.Text = "Não foi possível salvar: " + Err(ex); }
     }
@@ -167,7 +168,7 @@ public partial class MainWindow
                 });
             }
 
-            foreach (var d in _usb2.Where(d => d.ComPort != null && d.Vid == "1A86" && d.Pid is "5722" or "7523").GroupBy(d => d.ComPort).Select(g => g.First()))
+            foreach (var d in _usb2.Where(d => d.ComPort != null && d.Vid == "1A86" && d.Pid == "5722").GroupBy(d => d.ComPort).Select(g => g.First()))
             {
                 var k = d.Known;
                 var target = (k != null ? LcdStudio.Targets.FirstOrDefault(t => t.Width == k.Width && t.Height == k.Height) : null)

@@ -224,6 +224,8 @@ public sealed class GameModeEngine : IDisposable
     /// Clientes, launchers e processos auxiliares que ficam na mesma pasta do jogo (o cliente do LoL, por exemplo, fica em
     /// "Riot Games\League of Legends" junto com o jogo). Nunca são tratados como o jogo: o Modo Jogo espera o jogo de verdade.
     /// </summary>
+    internal static bool IsIgnoredLauncherProcess(string name) => NotAGame.IsMatch(name);
+
     private static readonly Regex NotAGame = new(
         @"^(LeagueClient|LeagueClientUx|LeagueClientUxRender|LeagueCrashHandler\w*|RiotClient\w*|Riot Client|steam|steamwebhelper|" +
         @"EpicGamesLauncher|EpicWebHelper|Battle\.net|Agent|EADesktop|EABackgroundService|EALauncher|upc|UbisoftConnect|GalaxyClient\w*|" +
@@ -326,6 +328,7 @@ public sealed class GameModeEngine : IDisposable
         {
             if (_game.HasExited) return;
             RestorePriority(_game, before, applied);
+            CpuTopology.ClearPreferredCoresById(_game.Id);
             PowerThrottling.Reset(_game.Id);
             if (raised) ProcessIo.SetIoPriority(_game.Id, 2);
         }
@@ -969,7 +972,8 @@ public static class ShaderCache
             Path.Combine(local, @"NVIDIA\DXCache"), Path.Combine(local, @"NVIDIA\GLCache"),
             Path.Combine(localLow, @"NVIDIA\PerDriverVersion\DXCache"), Path.Combine(localLow, @"NVIDIA\PerDriverVersion\GLCache"),
             Path.Combine(local, @"AMD\DxCache"), Path.Combine(local, @"AMD\DxcCache"), Path.Combine(local, @"AMD\VkCache"), Path.Combine(local, @"AMD\GLCache"),
-            Path.Combine(localLow, @"Intel\ShaderCache"),
+            Path.Combine(localLow, @"AMD\DxCache"),
+            Path.Combine(local, @"Intel\ShaderCache"), Path.Combine(localLow, @"Intel\DXCache"), Path.Combine(localLow, @"Intel\ShaderCache"),
         }.Where(Directory.Exists).ToList();
     }
 
@@ -1085,6 +1089,7 @@ public sealed class BackgroundBalancer
         {
             _seen.Add(snap.Pid);
             if (snap.Pid == gamePid || snap.Pid <= 4 || Never.Contains(snap.Name) || CompetitiveProfiles.IsVanguardProtected(snap.Name)
+                || Core.Software.SoftwareKnowledgeDb.IsNeverKill(snap.Name) || Core.Software.SoftwareKnowledgeDb.IsNeverOpenHandle(snap.Name)
                 || _restrained.ContainsKey(snap.Pid) || _skip.Contains(snap.Pid)) continue;
             var cpu = TimeSpan.FromTicks(snap.TotalTime100ns);
             if (_last.TryGetValue(snap.Pid, out var prev) && capacity > 0)
@@ -1462,14 +1467,21 @@ public static class ProcessPause
     public static int Pause(AppSettings s, int gamePid)
     {
         var names = s.GameModeSuspendList.Split(',', ';').Select(n => n.Trim().Replace(".exe", "", StringComparison.OrdinalIgnoreCase))
-                     .Where(n => n.Length > 0 && !Never.Contains(n)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                     .Where(n => n.Length > 0 && !Never.Contains(n) && !Core.Software.SoftwareKnowledgeDb.IsNeverSuspend(n))
+                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
         int n = 0;
         foreach (var p in Process.GetProcesses())
         {
             try
             {
                 if (p.Id == gamePid || p.Id == Environment.ProcessId || !names.Contains(p.ProcessName)) continue;
-                if (NtSuspendProcess(p.Handle) == 0) { int pid = p.Id; s.Mutate(() => s.SuspendedPids.Add(pid)); n++; }
+                if (NtSuspendProcess(p.Handle) == 0)
+                {
+                    int pid = p.Id;
+                    string pname = p.ProcessName;
+                    s.Mutate(() => { s.SuspendedPids.Add(pid); s.SuspendedPidNames[pid] = pname; });
+                    n++;
+                }
             }
             catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
             finally { p.Dispose(); }
@@ -1480,11 +1492,21 @@ public static class ProcessPause
 
     public static void ResumeAll(AppSettings s)
     {
-        var pids = s.CopyList(x => x.SuspendedPids);
-        if (pids.Count == 0) return;
-        foreach (int pid in pids)
-            try { using var p = Process.GetProcessById(pid); NtResumeProcess(p.Handle); } catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
-        s.Mutate(s.SuspendedPids.Clear);
+        var entries = s.Read(x => x.SuspendedPids.Select(pid =>
+            (Pid: pid, Name: x.SuspendedPidNames != null && x.SuspendedPidNames.TryGetValue(pid, out var nm) ? nm : null)).ToList());
+        if (entries.Count == 0) return;
+        foreach (var (pid, expectedName) in entries)
+        {
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                if (expectedName != null && !string.Equals(p.ProcessName, expectedName, StringComparison.OrdinalIgnoreCase))
+                    continue; // PID reciclado por outro processo
+                NtResumeProcess(p.Handle);
+            }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
+        }
+        s.Mutate(() => { s.SuspendedPids.Clear(); s.SuspendedPidNames.Clear(); });
         s.Save();
     }
 

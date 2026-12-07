@@ -18,6 +18,7 @@ public partial class OverlayWindow : Window
 
     private IntPtr _hwnd, _hook;
     private IntPtr _monitor;                  // monitor do jogo (o da última janela ativa de outro programa)
+    private double _dpiScale = 1.0;
     private readonly WinEventProc _onForeground; // guardado num campo para o GC não coletar o callback
 
     /// <summary>Linhas de sensores reaproveitadas: cada atualização só troca o texto, sem recriar os itens da lista.</summary>
@@ -55,7 +56,9 @@ public partial class OverlayWindow : Window
         {
             _hwnd = new WindowInteropHelper(this).Handle;
             Infrastructure.WindowExStyle.Add(_hwnd, WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+            _dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         };
+        DpiChanged += (_, e) => _dpiScale = e.NewDpi.DpiScaleX;
         SizeChanged += (_, _) => Reposition();
         // Só escuta a troca de janela ativa enquanto o overlay está na tela.
         IsVisibleChanged += (_, _) =>
@@ -89,7 +92,7 @@ public partial class OverlayWindow : Window
 
         // Tudo em pixels do mesmo sistema de coordenadas (GetMonitorInfo e GetWindowRect), sem conversão de DPI.
         int w = wr.Right - wr.Left, h = wr.Bottom - wr.Top;
-        int m = (int)Math.Round(12 * VisualTreeHelper.GetDpi(this).DpiScaleX);
+        int m = (int)Math.Round(12 * _dpiScale);
         var r = mi.rcMonitor;
         int x = Corner.EndsWith("R") ? r.Right - w - m : r.Left + m;
         int y = Corner.StartsWith("B") ? r.Bottom - h - m : r.Top + m;
@@ -182,7 +185,8 @@ public partial class OverlayWindow : Window
         {
             SetText(OLimiterText, "Limite: " + lt);
             bool bad = lt.Contains("Temp", StringComparison.OrdinalIgnoreCase) || lt.Contains("Térm", StringComparison.OrdinalIgnoreCase);
-            bool good = lt.Contains("GPU", StringComparison.OrdinalIgnoreCase) || lt.Contains("Equilibrado", StringComparison.OrdinalIgnoreCase);
+            bool good = lt.Contains("GPU", StringComparison.OrdinalIgnoreCase) || lt.Contains("Equilibrado", StringComparison.OrdinalIgnoreCase)
+                     || lt.Contains("Nada", StringComparison.OrdinalIgnoreCase);
             OLimiterText.Foreground = bad ? LimBadFg : good ? LimGoodFg : LimWarnFg;
             OLimiterPill.Background = bad ? LimBadBg : good ? LimGoodBg : LimWarnBg;
             OLimiterPill.Visibility = Visibility.Visible;

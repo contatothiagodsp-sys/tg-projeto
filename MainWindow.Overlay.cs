@@ -64,6 +64,7 @@ public partial class MainWindow
         _settings.Save();
         _ovGameKey = _gm?.ActiveGameKey;
         _ovEffective = null;
+        if (_overlayTimer != null) _overlayTimer.Interval = MonitorProfiles.Interval(Profile);
         ApplyOverlayOptions();
         UpdateOverlayGameCard();
         UpdateOverlay();
@@ -141,24 +142,35 @@ public partial class MainWindow
 
     // ------------------------------------------------------------------ leitura dos sensores
 
-    private SensorRow? GpuRow(SensorType type, string name, bool startsWith = false) =>
-        _gpus.Count == 0 ? null : _monitor.Rows.FirstOrDefault(r => r.Hardware == _gpus[0].Name && r.Type == type &&
-                                                                   (startsWith ? r.Name.StartsWith(name) : r.Name == name) && r.RawValue != null);
+    private SensorRow? GpuRow(SensorType type, string name, bool startsWith = false)
+    {
+        if (_gpus.Count == 0) return null;
+        string targetNorm = Core.Hardware.GpuTelemetryBridge.NormalizeGpuName(_gpus[0].Name);
+        foreach (var r in _monitor.Rows)
+        {
+            if (r.Type != type || r.RawValue == null) continue;
+            if (!Core.Hardware.GpuTelemetryBridge.MatchesGpu(r.Hardware, targetNorm)) continue;
+            if (startsWith ? r.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase) : r.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return r;
+        }
+        return null;
+    }
 
     private uint? MainGpuClock(int nvmlType, string lhmName)
     {
-        if (_gpus.Count > 0 && _gpus[0].NvmlHandle != IntPtr.Zero && Nvml.Clock(_gpus[0].NvmlHandle, nvmlType) is uint c) return c;
+        var snap = CurrentGpuSnapshot();
+        if (nvmlType == Nvml.ClockGraphics && snap.CoreClockMhz is uint gc) return gc;
+        if (nvmlType == Nvml.ClockMem && snap.MemClockMhz is uint mc) return mc;
         return GpuRow(SensorType.Clock, lhmName)?.RawValue is float v && v > 0 ? (uint)v : null;
     }
 
-    /// <summary>VRAM usada e total em GB: NVML quando disponível, senão LibreHardwareMonitor (MB).</summary>
+    /// <summary>VRAM usada e total em GB: usa snapshot unificado (NVML ou LibreHardwareMonitor/AMD/Intel).</summary>
     private (double Used, double Total)? MainGpuVram()
     {
         if (_gpus.Count == 0) return null;
-        if (_gpus[0].NvmlHandle != IntPtr.Zero && Nvml.MemoryInfo(_gpus[0].NvmlHandle) is Nvml.Memory m && m.Total > 0)
-            return (m.Used / 1073741824.0, m.Total / 1073741824.0);
-        if (GpuRow(SensorType.SmallData, "GPU Memory Used")?.RawValue is float u && GpuRow(SensorType.SmallData, "GPU Memory Total")?.RawValue is float t && t > 0)
-            return (u / 1024.0, t / 1024.0);
+        var snap = CurrentGpuSnapshot();
+        if (snap.VramUsedGb is double u && snap.VramTotalGb is double t && t > 0)
+            return (u, t);
         return null;
     }
 
@@ -225,25 +237,27 @@ public partial class MainWindow
         }
         Line("Frame", frame);
 
+        var snap = CurrentGpuSnapshot();
         var gpu = Parts();
-        if (show.Contains("gpu_load")) gpu.Add(P(s?.GpuLoad));
-        if (show.Contains("gpu_temp")) gpu.Add(T(s?.GpuTemp));
-        if (show.Contains("gpu_hotspot")) gpu.Add("HS " + T(GpuRow(SensorType.Temperature, "GPU Hot Spot")?.RawValue));
-        if (show.Contains("gpu_clock")) gpu.Add(MainGpuClock(Nvml.ClockGraphics, "GPU Core") is uint c ? $"{c} MHz" : "— MHz");
-        if (show.Contains("gpu_memclock")) gpu.Add(MainGpuClock(Nvml.ClockMem, "GPU Memory") is uint mc ? $"mem {mc} MHz" : "mem —");
-        if (show.Contains("gpu_power")) gpu.Add(MainGpuPower() is float w ? $"{w:0} W" : "— W");
-        if (show.Contains("gpu_volt")) gpu.Add(GpuRow(SensorType.Voltage, "GPU Core")?.RawValue is float v ? $"{v:0.000} V" : "— V");
+        if (show.Contains("gpu_load")) gpu.Add(P(s?.GpuLoad ?? snap.LoadPercent));
+        if (show.Contains("gpu_temp")) gpu.Add(T(s?.GpuTemp ?? snap.CoreTemp));
+        if (show.Contains("gpu_hotspot")) gpu.Add("HS " + T(snap.HotspotTemp));
+        if (show.Contains("gpu_clock")) gpu.Add(snap.CoreClockMhz is uint c ? $"{c} MHz" : "— MHz");
+        if (show.Contains("gpu_memclock")) gpu.Add(snap.MemClockMhz is uint mc ? $"mem {mc} MHz" : "mem —");
+        if (show.Contains("gpu_power")) gpu.Add(snap.PowerWatts is float w ? $"{w:0} W" : "— W");
+        if (show.Contains("gpu_volt")) gpu.Add(snap.CoreVoltageV is float v ? $"{v:0.000} V" : "— V");
         if (show.Contains("gpu_fan"))
-            gpu.Add(GpuRow(SensorType.Fan, "GPU Fan", true)?.RawValue is float rpm && rpm > 0 ? $"{rpm:0} RPM"
-                  : GpuRow(SensorType.Control, "GPU Fan", true)?.RawValue is float pct ? $"fan {pct:0}%" : "fan —");
-        if (show.Contains("gpu_perfcap") && MainGpuPerfCap() is { Length: > 0 } cap) gpu.Add(cap);
+            gpu.Add(snap.FanRpm is float rpm && rpm > 0 ? $"{rpm:0} RPM"
+                  : snap.FanPercent is float pct ? $"fan {pct:0}%" : "fan —");
+        if (show.Contains("gpu_perfcap") && snap.PerfCapText is { Length: > 0 } cap) gpu.Add(cap);
         Line("GPU", gpu);
 
         var vram = Parts();
         var vr = OverlayMetrics.NeedsVram(show) ? MainGpuVram() : null;
         if (show.Contains("vram_used")) vram.Add(vr is { } a ? $"{a.Used:0.0} GB" : "—");
-        if (show.Contains("vram_pct")) vram.Add(P(s?.VramPct));
-        if (show.Contains("vram_temp")) vram.Add(T(GpuRow(SensorType.Temperature, "GPU Memory")?.RawValue));
+        if (show.Contains("vram_pct"))
+            vram.Add(P(s?.VramPct ?? (vr is { Total: > 0 } vp ? vp.Used / vp.Total * 100.0 : (double?)null)));
+        if (show.Contains("vram_temp")) vram.Add(T(snap.VramTemp));
         Line("VRAM", vram);
 
         var cpu = Parts();

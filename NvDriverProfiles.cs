@@ -72,14 +72,14 @@ public static unsafe class NvDriverProfiles
     };
 
     /// <summary>Valores da receita para este jogo. vrr = monitor com G-SYNC/FreeSync ligado.</summary>
-    public static List<(uint Id, uint Value)> Recipe(GamePreset p, bool vrr, int refreshHz)
+    public static List<(uint Id, uint Value)> Recipe(GamePreset p, bool vrr, int refreshHz) => Recipe(p, vrr, refreshHz, allowDlss: ForceLatestDlss);
+
+    public static List<(uint Id, uint Value)> Recipe(GamePreset p, bool vrr, int refreshHz, bool allowDlss)
     {
-        // Cache de shaders ilimitado: o driver não apaga shaders já compilados quando o cache enche (menos engasgos de compilação).
-        var r = new List<(uint, uint)> { (PRERENDERLIMIT_ID, 1), (PREFERRED_PSTATE_ID, 1), (SHADERCACHE_SIZE_ID, 0xFFFFFFFF) };
+        // SHADERCACHE_SIZE_ID é configuração global e não deve ser gravada por perfil para não quebrar IsApplied().
+        var r = new List<(uint, uint)> { (PRERENDERLIMIT_ID, 1), (PREFERRED_PSTATE_ID, 1) };
         if (p.Competitive) r.Add((QUALITY_ENHANCEMENTS_ID, 0x14));
-        // DLSS mais novo: o jogo continua com a DLL dele, e o driver usa o modelo mais recente (melhor nitidez e menos ghosting),
-        // como a opção "DLSS Override" do NVIDIA App.
-        if (p.Dlss && ForceLatestDlss) { r.Add((DLSS_SR_OVERRIDE_ID, 1)); r.Add((DLSS_SR_PRESET_ID, DLSS_PRESET_LATEST)); }
+        if (p.Dlss && allowDlss) { r.Add((DLSS_SR_OVERRIDE_ID, 1)); r.Add((DLSS_SR_PRESET_ID, DLSS_PRESET_LATEST)); }
         if (vrr)
         {
             r.Add((VSYNCMODE_ID, VSYNC_FORCEON));
@@ -109,23 +109,32 @@ public static unsafe class NvDriverProfiles
 
     // ================================================================== API
 
+    private static readonly object InitGate = new();
     private static bool _init;
     private static string? _initError;
 
-    /// <summary>Carrega a NVAPI. null = pronta; senão, o motivo (sem placa/driver NVIDIA).</summary>
+    /// <summary>Carrega a NVAPI de forma thread-safe. null = pronta; senão, o motivo (sem placa/driver NVIDIA).</summary>
     public static string? Init()
     {
         if (_init) return _initError;
-        _init = true;
-        try
+        lock (InitGate)
         {
-            if (!NativeLibrary.TryLoad("nvapi64.dll", out var lib)) return _initError = "Driver NVIDIA não encontrado (nvapi64.dll).";
-            _query = (delegate* unmanaged<uint, IntPtr>)NativeLibrary.GetExport(lib, "nvapi_QueryInterface");
-            int r = ((delegate* unmanaged<int>)Fn(0x0150E828))(); // NvAPI_Initialize
-            if (r != 0) return _initError = $"A NVAPI não iniciou (código {r}). Sem placa NVIDIA ativa?";
+            if (_init) return _initError;
+            try
+            {
+                if (!NativeLibrary.TryLoad("nvapi64.dll", out var lib))
+                    _initError = "Driver NVIDIA não encontrado (nvapi64.dll).";
+                else
+                {
+                    _query = (delegate* unmanaged<uint, IntPtr>)NativeLibrary.GetExport(lib, "nvapi_QueryInterface");
+                    int r = ((delegate* unmanaged<int>)Fn(0x0150E828))(); // NvAPI_Initialize
+                    _initError = r != 0 ? $"A NVAPI não iniciou (código {r}). Sem placa NVIDIA ativa?" : null;
+                }
+            }
+            catch (Exception ex) { _initError = ex.Message; }
+            _init = true;
+            return _initError;
         }
-        catch (Exception ex) { return _initError = ex.Message; }
-        return _initError = null;
     }
 
     private static delegate* unmanaged<uint, IntPtr> _query;
@@ -153,7 +162,15 @@ public static unsafe class NvDriverProfiles
             IntPtr h;
             Check(((delegate* unmanaged<IntPtr*, int>)Fn(0x0694D52E))(&h), "CreateSession");
             H = h;
-            Check(((delegate* unmanaged<IntPtr, int>)Fn(0x375DBD6B))(H), "LoadSettings");
+            try
+            {
+                Check(((delegate* unmanaged<IntPtr, int>)Fn(0x375DBD6B))(H), "LoadSettings");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
         public void Save() => Check(((delegate* unmanaged<IntPtr, int>)Fn(0xFCBC7E14))(H), "SaveSettings");
         public void Dispose() { if (H != IntPtr.Zero) ((delegate* unmanaged<IntPtr, int>)Fn(0xDAD9CFF8))(H); H = IntPtr.Zero; }
@@ -267,6 +284,19 @@ public static unsafe class NvDriverProfiles
                             };
                         SetSetting(s, prof, id, value);
                     }
+                    // Se VRR foi desativado em jogo não-competitivo, restaura V-Sync/FRL salvos para não deixar o jogo preso no cap anterior.
+                    if (!vrr && !p.Competitive)
+                    {
+                        foreach (uint vrrId in new[] { VSYNCMODE_ID, FRL_FPS_ID })
+                        {
+                            string vrrKey = $"nv.{exe}.{vrrId:X8}";
+                            if (st.TweakBackup.TryGetValue(vrrKey, out string? prevVal))
+                            {
+                                RestoreSingleSetting(s, prof, vrrId, prevVal);
+                                st.TweakBackup.Remove(vrrKey);
+                            }
+                        }
+                    }
                 }
                 ok++;
             }
@@ -281,7 +311,8 @@ public static unsafe class NvDriverProfiles
     public static string RestoreAll(AppSettings st)
     {
         var keys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.") && !k.StartsWith("nv.profile.")).ToList();
-        if (keys.Count == 0) return "";
+        var profileKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.profile.")).ToList();
+        if (keys.Count == 0 && profileKeys.Count == 0) return "";
         if (Init() is string e) return e;
         using var s = new Session();
         var errors = new List<string>();
@@ -292,15 +323,12 @@ public static unsafe class NvDriverProfiles
                 int dot = key.LastIndexOf('.');
                 string exe = key[3..dot];
                 uint id = Convert.ToUInt32(key[(dot + 1)..], 16);
-                var preset = Catalog.FirstOrDefault(p => p.Exes.Contains(exe)) ?? new GamePreset(exe, new[] { exe }, true, false);
+                var preset = Catalog.FirstOrDefault(p => p.Exes.Any(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase)))
+                             ?? new GamePreset(exe, new[] { exe }, true, false);
                 IntPtr prof = ProfileFor(s, preset, exe, st, create: false);
                 if (prof == IntPtr.Zero) { st.TweakBackup.Remove(key); continue; }
                 string prev = st.TweakBackup[key]!;
-                int r = prev.StartsWith("u:")
-                    ? Try(() => SetSetting(s, prof, id, uint.Parse(prev[2..])))
-                    : prev == "pre"
-                        ? ((delegate* unmanaged<IntPtr, IntPtr, uint, int>)Fn(0x53F0381E))(s.H, prof, id) // RestoreProfileDefaultSetting
-                        : ((delegate* unmanaged<IntPtr, IntPtr, uint, int>)Fn(0xE4A26362))(s.H, prof, id); // DeleteProfileSetting
+                int r = RestoreSingleSetting(s, prof, id, prev);
                 if (r != 0 && r != NVAPI_SETTING_NOT_FOUND) errors.Add($"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
                 st.TweakBackup.Remove(key);
             }
@@ -309,7 +337,7 @@ public static unsafe class NvDriverProfiles
 
         // Perfis criados pelo app: apaga (os da NVIDIA nunca são apagados).
         byte* name = stackalloc byte[4096];
-        foreach (var key in st.TweakBackup.Keys.Where(k => k.StartsWith("nv.profile.")).ToList())
+        foreach (var key in profileKeys)
         {
             PutString(name, key["nv.profile.".Length..]);
             IntPtr prof;
@@ -322,7 +350,42 @@ public static unsafe class NvDriverProfiles
         return string.Join("; ", errors);
     }
 
+    private static int RestoreSingleSetting(Session s, IntPtr prof, uint id, string? prev) =>
+        prev != null && prev.StartsWith("u:")
+            ? Try(() => SetSetting(s, prof, id, uint.Parse(prev[2..])))
+            : prev == "pre"
+                ? ((delegate* unmanaged<IntPtr, IntPtr, uint, int>)Fn(0x53F0381E))(s.H, prof, id) // RestoreProfileDefaultSetting
+                : ((delegate* unmanaged<IntPtr, IntPtr, uint, int>)Fn(0xE4A26362))(s.H, prof, id); // DeleteProfileSetting
+
     private static int Try(Action a) { try { a(); return 0; } catch { return -1; } }
+
+    /// <summary>Consulta o estado aplicado de todos os jogos em UMA única sessão NVAPI DRS (evita reler nvdrsdb N vezes).</summary>
+    public static List<bool?> AreApplied(IEnumerable<GamePreset> presets, bool vrr, int hz)
+    {
+        var list = presets.ToList();
+        if (Init() != null) return list.Select(_ => (bool?)null).ToList();
+        try
+        {
+            using var s = new Session();
+            var dummy = new AppSettings();
+            var res = new List<bool?>(list.Count);
+            foreach (var p in list)
+            {
+                bool allOk = true;
+                foreach (string exe in p.Exes)
+                {
+                    IntPtr prof = ProfileFor(s, p, exe, dummy, create: false);
+                    if (prof == IntPtr.Zero) { allOk = false; break; }
+                    foreach (var (id, value) in Recipe(p, vrr, hz))
+                        if (GetSetting(s, prof, id)?.Value != value) { allOk = false; break; }
+                    if (!allOk) break;
+                }
+                res.Add(allOk);
+            }
+            return res;
+        }
+        catch { return list.Select(_ => (bool?)null).ToList(); }
+    }
 
     /// <summary>Se a receita está aplicada neste jogo (todas as configurações com o valor da receita).</summary>
     public static bool? IsApplied(GamePreset p, bool vrr, int hz)

@@ -27,20 +27,28 @@ public partial class MainWindow
         BtnServers.IsEnabled = true;
     }
 
-    private void BtnUseDns_Click(object sender, RoutedEventArgs e)
+    private async void BtnUseDns_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: DnsResult d } || !RequireAdmin()) return;
         var pub = NetExtra.PublicDns.FirstOrDefault(p => p.Primary == d.Server);
         if (pub.Primary == null) { ServersStatus.Text = "Esse já é o DNS do seu roteador ou provedor. Use \"Voltar ao DNS anterior\" para retornar a ele."; return; }
-        string err = NetExtra.SetDns(pub.Primary, pub.Secondary, _settings);
-        ServersStatus.Text = err.Length == 0 ? $"DNS {pub.Name} em uso ({pub.Primary} e {pub.Secondary}). \"Voltar ao DNS anterior\" desfaz." : $"Não foi possível trocar: {err}";
+        ServersStatus.Text = $"Aplicando DNS {pub.Name}…";
+        await Infrastructure.UiGuard.RunButtonAsync(sender as UIElement, "rede", async () =>
+        {
+            string err = await Task.Run(() => NetExtra.SetDns(pub.Primary, pub.Secondary, _settings));
+            ServersStatus.Text = err.Length == 0 ? $"DNS {pub.Name} em uso ({pub.Primary} e {pub.Secondary}). \"Voltar ao DNS anterior\" desfaz." : $"Não foi possível trocar: {err}";
+        }, ex => ServersStatus.Text = $"Não foi possível trocar: {Err(ex)}");
     }
 
-    private void BtnDnsRestore_Click(object sender, RoutedEventArgs e)
+    private async void BtnDnsRestore_Click(object sender, RoutedEventArgs e)
     {
         if (!RequireAdmin()) return;
-        string err = NetExtra.RestoreDns(_settings);
-        ServersStatus.Text = err.Length == 0 ? "DNS voltou a ser como antes." : err;
+        ServersStatus.Text = "Restaurando DNS anterior…";
+        await Infrastructure.UiGuard.RunButtonAsync(sender as UIElement, "rede", async () =>
+        {
+            string err = await Task.Run(() => NetExtra.RestoreDns(_settings));
+            ServersStatus.Text = err.Length == 0 ? "DNS voltou a ser como antes." : err;
+        }, ex => ServersStatus.Text = $"Não foi possível restaurar: {Err(ex)}");
     }
 
     // ---------------- QoS DSCP 46 ----------------

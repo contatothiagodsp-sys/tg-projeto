@@ -59,8 +59,8 @@ public static class DiskBench
             var seq = new Span<byte>(seqMem, Block);
             new Random(42).NextBytes(seq); // dados incompressíveis (não deixam o controlador "trapacear")
 
-            using var h = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None,
-                                          FileOptions.WriteThrough | (FileOptions)FILE_FLAG_NO_BUFFERING, fileBytes);
+            using var h = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite,
+                                          FileOptions.WriteThrough | FileOptions.Asynchronous | (FileOptions)FILE_FLAG_NO_BUFFERING, fileBytes);
 
             // ---------- Sequencial: escrita ----------
             var sw = Stopwatch.StartNew();
@@ -93,7 +93,7 @@ public static class DiskBench
 
             // ---------- 4 KB aleatório, 8 requisições em paralelo: leitura ----------
             progress("Leitura 4 KB aleatória (8 em paralelo)", 0.80);
-            double q8 = ParallelRead(h, slots, 8, ct, progress);
+            double q8 = ParallelRead(path, slots, 8, ct, progress);
 
             progress("Concluído", 1.0);
             return new DiskBenchResult(driveRoot.TrimEnd('\\'), fileMb, seqRead, seqWrite, readIops, writeIops, readLat, writeLat, q8);
@@ -130,7 +130,7 @@ public static class DiskBench
         return ops / secs;
     }
 
-    private static unsafe double ParallelRead(Microsoft.Win32.SafeHandles.SafeFileHandle h, long slots, int threads,
+    private static unsafe double ParallelRead(string path, long slots, int threads,
                                               CancellationToken ct, Action<string, double> progress)
     {
         long total = 0;
@@ -141,6 +141,8 @@ public static class DiskBench
             int seed = 100 + t;
             tasks[t] = Task.Factory.StartNew(() =>
             {
+                using var th = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
+                                               FileOptions.Asynchronous | (FileOptions)FILE_FLAG_NO_BUFFERING);
                 void* mem = NativeMemory.AlignedAlloc((nuint)Small, 4096);
                 try
                 {
@@ -151,7 +153,7 @@ public static class DiskBench
                     {
                         for (int i = 0; i < 32; i++)
                         {
-                            RandomAccess.Read(h, buf, rng.NextInt64(slots) * Small);
+                            RandomAccess.Read(th, buf, rng.NextInt64(slots) * Small);
                             local++;
                         }
                     }

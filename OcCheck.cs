@@ -8,7 +8,7 @@ public static class OcCheck
 {
     /// <summary>Critérios do registro de eventos: os mesmos na contagem da página e no vigia do overclock.</summary>
     internal const string WheaSelector = "Provider[@Name='Microsoft-Windows-WHEA-Logger']";
-    internal const string GpuResetSelector = "((Provider[@Name='nvlddmkm'] and (EventID=13 or EventID=153)) or (Provider[@Name='Display'] and EventID=4101) or Provider[@Name='amdkmdag'])";
+    internal const string GpuResetSelector = "((Provider[@Name='nvlddmkm'] and (EventID=13 or EventID=153)) or (Provider[@Name='Display'] and EventID=4101) or (Provider[@Name='amdkmdag'] and (EventID=4101 or Level<=2)))";
 
     /// <summary>Conta erros WHEA (CPU/RAM/PCIe) e reinícios do driver de vídeo desde o instante informado.</summary>
     public static HardwareErrors ErrorsSince(DateTime since)

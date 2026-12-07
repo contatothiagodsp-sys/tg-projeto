@@ -340,6 +340,7 @@ public partial class MainWindow
     {
         _aula ??= new AulaHeBackend();
         AulaAuto.IsChecked = _settings.AulaAutoProfile;
+        if (!_settings.AulaAutoProfile && _settings.HardwareCaps?.HasCompatibleKeyboard != true) return;
         _aulaTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         bool busy = false;
         _aulaTimer.Tick += async (_, _) =>
@@ -417,10 +418,8 @@ public partial class MainWindow
         catch (Exception ex) { Diag("Lian Li · falhou: " + Err(ex)); }
     }
 
-    private void BtnDynSettings_Click(object sender, RoutedEventArgs e)
-    {
-        try { Process.Start(new ProcessStartInfo("ms-settings:personalization-lighting") { UseShellExecute = true }); } catch { }
-    }
+    private void BtnDynSettings_Click(object sender, RoutedEventArgs e) =>
+        Unelevated.OpenLauncherUri("ms-settings:personalization-lighting");
 
     private async void BtnLightConnect_Click(object sender, RoutedEventArgs e)
     {
@@ -477,8 +476,33 @@ public partial class MainWindow
     /// driver PawnIO abrir o SMBus. Sem isso o log dele mostra "Permission Denied" e somem as memórias RGB, o RGB de
     /// algumas placas-mãe e o de placas de vídeo.
     /// </summary>
-    private static void StartOrgb(string exe, string args) =>
-        Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) ?? "" });
+    private static bool IsProtectedProgramPath(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return false;
+        string full = Path.GetFullPath(dir).TrimEnd('\\');
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles).TrimEnd('\\');
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86).TrimEnd('\\');
+        string secure = Path.GetFullPath(SecureFolder.Root).TrimEnd('\\');
+        string appDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\');
+        return full.StartsWith(secure, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(pf, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(pf86, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(appDir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void StartOrgb(string exe, string args)
+    {
+        string dir = Path.GetDirectoryName(exe) ?? "";
+        if (IsProtectedProgramPath(dir))
+        {
+            using var p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = dir });
+        }
+        else
+        {
+            var res = Unelevated.TryStart(exe, args, dir);
+            res.Process?.Dispose();
+        }
+    }
 
     private static bool OrgbRunning() => Infrastructure.ProcessUtil.Snapshot().Any(p => p.Name.Equals("OpenRGB", StringComparison.OrdinalIgnoreCase));
 
@@ -545,24 +569,15 @@ public partial class MainWindow
         {
             var dirs = new List<string>
             {
+                OpenRgbInstaller.TargetDir,
                 AppContext.BaseDirectory,
                 Path.Combine(AppContext.BaseDirectory, "OpenRGB"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenRGB"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "OpenRGB"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "OpenRGB"),
             };
-            foreach (var baseDir in new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\\Downloads",
-                                            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) })
-            {
-                if (!Directory.Exists(baseDir)) continue;
-                foreach (var sub in Directory.GetDirectories(baseDir, "OpenRGB*"))
-                {
-                    dirs.Add(sub);
-                    dirs.AddRange(Directory.GetDirectories(sub));
-                }
-            }
             foreach (var d in dirs)
             {
+                if (!Directory.Exists(d) || DduCleaner.PassesThroughReparse(d)) continue;
                 string exe = Path.Combine(d, "OpenRGB.exe");
                 if (File.Exists(exe)) return exe;
             }
@@ -706,6 +721,7 @@ public partial class MainWindow
         try { _orgb?.Shutdown(); } catch (Exception ex) { Infrastructure.AppLog.Error("rgb", ex); }
         try { _razer?.Shutdown(); } catch (Exception ex) { Infrastructure.AppLog.Error("rgb", ex); }
         try { _aula?.Shutdown(); } catch (Exception ex) { Infrastructure.AppLog.Error("rgb", ex); }
+        try { _dyn?.Shutdown(); } catch (Exception ex) { Infrastructure.AppLog.Error("rgb", ex); }
         try { _lianLi?.Shutdown(); } catch (Exception ex) { Infrastructure.AppLog.Error("rgb", ex); }
         if (!stopped) _lightPump.Shutdown(TimeSpan.FromMilliseconds(500));
     }

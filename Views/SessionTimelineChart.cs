@@ -15,16 +15,27 @@ namespace ThgOptimization.Views;
 public sealed class SessionTimelineChart : FrameworkElement
 {
     private const double LeftAxis = 80, TopGap = 6, TrackGap = 14, BottomAxis = 20;
+    private static readonly Typeface UiTypeface = new("Segoe UI");
+    private static readonly DashStyle DashedLineStyle = CreateDashedStyle();
+
+    private static DashStyle CreateDashedStyle()
+    {
+        var s = new DashStyle(new double[] { 2, 3 }, 0);
+        s.Freeze();
+        return s;
+    }
 
     private SessionTimeline? _session;
     private TimelineViewport? _view;
     private double? _cursorX;
     private double? _dragFrom;
     private bool _showLoadTrack, _showResourceTrack, _showNetworkTrack;
+    private DrawingGroup? _staticCache;
+    private (SessionTimeline? Session, long StartMs, long EndMs, bool Load, bool Resource, bool Net, double W, double H, string Theme, bool IsLight) _cacheKey;
 
-    public bool ShowLoadTrack { get => _showLoadTrack; set { if (_showLoadTrack != value) { _showLoadTrack = value; InvalidateVisual(); } } }
-    public bool ShowResourceTrack { get => _showResourceTrack; set { if (_showResourceTrack != value) { _showResourceTrack = value; InvalidateVisual(); } } }
-    public bool ShowNetworkTrack { get => _showNetworkTrack; set { if (_showNetworkTrack != value) { _showNetworkTrack = value; InvalidateVisual(); } } }
+    public bool ShowLoadTrack { get => _showLoadTrack; set { if (_showLoadTrack != value) { _showLoadTrack = value; _staticCache = null; InvalidateVisual(); } } }
+    public bool ShowResourceTrack { get => _showResourceTrack; set { if (_showResourceTrack != value) { _showResourceTrack = value; _staticCache = null; InvalidateVisual(); } } }
+    public bool ShowNetworkTrack { get => _showNetworkTrack; set { if (_showNetworkTrack != value) { _showNetworkTrack = value; _staticCache = null; InvalidateVisual(); } } }
 
     public SessionTimelineChart()
     {
@@ -49,6 +60,7 @@ public sealed class SessionTimelineChart : FrameworkElement
         _session = session;
         _view = session != null ? new TimelineViewport(session.DurationMs) : null;
         _cursorX = null;
+        _staticCache = null;
         InvalidateVisual();
     }
 
@@ -56,18 +68,21 @@ public sealed class SessionTimelineChart : FrameworkElement
     {
         if (_view == null) return;
         _view.Focus((long)(atSeconds * 1000), (long)(windowSeconds * 1000));
+        _staticCache = null;
         InvalidateVisual();
     }
 
     private void ZoomBy(double factor)
     {
         _view?.Zoom(0.5, factor);
+        _staticCache = null;
         InvalidateVisual();
     }
 
     private void ResetView()
     {
         _view?.Reset();
+        _staticCache = null;
         InvalidateVisual();
     }
 
@@ -98,16 +113,23 @@ public sealed class SessionTimelineChart : FrameworkElement
         ReleaseMouseCapture();
     }
 
+    private int _lastCursorPx = int.MinValue;
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         if (_view == null) return;
         double x = e.GetPosition(this).X;
+        bool panned = false;
         if (_dragFrom is double from)
         {
             _view.Pan((from - x) / PlotWidth);
             _dragFrom = x;
+            panned = true;
         }
+        int px = (int)Math.Round(x);
+        if (!panned && px == _lastCursorPx) return;
+        _lastCursorPx = px;
         _cursorX = x;
         InvalidateVisual();
     }
@@ -115,6 +137,7 @@ public sealed class SessionTimelineChart : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
+        _lastCursorPx = int.MinValue;
         _cursorX = null;
         InvalidateVisual();
     }
@@ -122,7 +145,7 @@ public sealed class SessionTimelineChart : FrameworkElement
     private Brush Res(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
 
     private FormattedText Text(string text, Brush brush, double size = 10) =>
-        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, UiTypeface, size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -132,6 +155,23 @@ public sealed class SessionTimelineChart : FrameworkElement
             dc.DrawText(Text("Escolha uma sessão na lista.", Res("Muted"), 13), new Point(LeftAxis, 20));
             return;
         }
+        (SessionTimeline? Session, long StartMs, long EndMs, bool Load, bool Resource, bool Net, double W, double H, string Theme, bool IsLight) key =
+            (_session, _view.StartMs, _view.EndMs, _showLoadTrack, _showResourceTrack, _showNetworkTrack, ActualWidth, ActualHeight, ThemeManager.Mode, ThemeManager.IsLight);
+        if (_staticCache == null || !key.Equals(_cacheKey))
+        {
+            var group = new DrawingGroup();
+            using (var gdc = group.Open())
+                RenderStaticTracks(gdc);
+            group.Freeze();
+            _staticCache = group;
+            _cacheKey = key;
+        }
+        dc.DrawDrawing(_staticCache);
+        DrawCursor(dc);
+    }
+
+    private void RenderStaticTracks(DrawingContext dc)
+    {
         var tracks = new List<(string Title, bool Invert, bool FloorZero, Func<SessionSample, double?>[] Series, Brush[] Colors, Brush? Spikes, bool MarkNetLoss)>
         {
             ("Frametime (ms)", true, true, new[] { (Func<SessionSample, double?>)(s => s.FrametimeMs) }, new[] { Res("Accent") }, Res("Bad"), false),
@@ -162,7 +202,6 @@ public sealed class SessionTimelineChart : FrameworkElement
         }
         DrawMarkers(dc, samples, trackHeight, tracks.Count, gap);
         DrawTimeAxis(dc);
-        DrawCursor(dc);
     }
 
     private void DrawNetLosses(DrawingContext dc, Rect area, List<SessionSample> samples)
@@ -177,9 +216,27 @@ public sealed class SessionTimelineChart : FrameworkElement
     private List<SessionSample> VisibleSamples()
     {
         var all = _session!.Samples;
-        var list = new List<SessionSample>();
-        foreach (var s in all)
-            if (s.TimestampMs >= _view!.StartMs - 1000 && s.TimestampMs <= _view.EndMs + 1000) list.Add(s);
+        int n = all.Count;
+        if (n == 0) return new List<SessionSample>();
+        long loMs = _view!.StartMs - 1000;
+        long hiMs = _view.EndMs + 1000;
+        int lo = 0, hi = n;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (all[mid].TimestampMs < loMs) lo = mid + 1;
+            else hi = mid;
+        }
+        int start = lo;
+        lo = start; hi = n;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (all[mid].TimestampMs <= hiMs) lo = mid + 1;
+            else hi = mid;
+        }
+        var list = new List<SessionSample>(Math.Max(0, lo - start));
+        for (int i = start; i < lo; i++) list.Add(all[i]);
         return list;
     }
 
@@ -235,7 +292,9 @@ public sealed class SessionTimelineChart : FrameworkElement
             geometry.Freeze();
             var pen = new Pen(colors[i], 1.2);
             pen.Freeze();
-            dc.PushClip(new RectangleGeometry(area));
+            var clip = new RectangleGeometry(area);
+            clip.Freeze();
+            dc.PushClip(clip);
             dc.DrawGeometry(null, pen, geometry);
             dc.Pop();
         }
@@ -252,7 +311,7 @@ public sealed class SessionTimelineChart : FrameworkElement
 
     private void DrawMarkers(DrawingContext dc, List<SessionSample> samples, double trackHeight, int trackCount, double gap)
     {
-        var dash = new Pen(Res("Bad"), 1) { DashStyle = new DashStyle(new double[] { 2, 3 }, 0) };
+        var dash = new Pen(Res("Bad"), 1) { DashStyle = DashedLineStyle };
         dash.Freeze();
         double top = TopGap, bottom = TopGap + trackHeight * trackCount + gap * (trackCount - 1);
         foreach (var s in samples)

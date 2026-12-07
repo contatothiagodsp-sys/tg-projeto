@@ -30,6 +30,8 @@ public static class GameLibrary
         try { all.AddRange(Epic()); } catch { }
         try { all.AddRange(Gog()); } catch { }
         try { all.AddRange(Ubisoft()); } catch { }
+        try { all.AddRange(EaApp()); } catch { }
+        try { all.AddRange(BattleNet()); } catch { }
         foreach (var c in custom)
         {
             if (!File.Exists(c.Exe)) continue;
@@ -51,8 +53,14 @@ public static class GameLibrary
         foreach (var lib in SteamInfo.LibraryFolders(steam))
         {
             string apps = Path.Combine(lib, "steamapps");
-            if (!Directory.Exists(apps)) continue;
-            foreach (var acf in Directory.EnumerateFiles(apps, "appmanifest_*.acf"))
+            IEnumerable<string> manifests;
+            try
+            {
+                if (!Directory.Exists(apps)) continue;
+                manifests = Directory.EnumerateFiles(apps, "appmanifest_*.acf").ToList();
+            }
+            catch { continue; }
+            foreach (var acf in manifests)
             {
                 LibGame? g = null;
                 try
@@ -88,7 +96,10 @@ public static class GameLibrary
                 using var doc = JsonDocument.Parse(File.ReadAllText(f));
                 var r = doc.RootElement;
                 string? S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                if (r.TryGetProperty("bIsIncompleteInstall", out var inc) && inc.ValueKind == JsonValueKind.True) continue;
                 string? name = S("DisplayName"), loc = S("InstallLocation"), app = S("AppName"), ns = S("CatalogNamespace"), cat = S("CatalogItemId"), exe = S("LaunchExecutable");
+                string? mainApp = S("MainGameAppName");
+                if (mainApp != null && !string.Equals(mainApp, app, StringComparison.OrdinalIgnoreCase)) continue; // DLC
                 if (name == null || loc == null || app == null || !Directory.Exists(loc)) continue;
                 string? exePath = !string.IsNullOrEmpty(exe) ? Path.Combine(loc, exe) : null;
                 g = new LibGame
@@ -149,6 +160,55 @@ public static class GameLibrary
             if (g != null) yield return g;
         }
     }
+
+    // ---------------- EA App ----------------
+
+    private static IEnumerable<LibGame> EaApp()
+    {
+        foreach (string regPath in new[] { @"SOFTWARE\WOW6432Node\EA Games", @"SOFTWARE\EA Games" })
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(regPath);
+            if (root == null) continue;
+            foreach (var sub in root.GetSubKeyNames())
+            {
+                LibGame? g = null;
+                try
+                {
+                    using var k = root.OpenSubKey(sub);
+                    string? dir = (k?.GetValue("Install Dir") as string)?.TrimEnd('\\');
+                    string name = (k?.GetValue("DisplayName") as string) ?? sub;
+                    if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+                    g = new LibGame { Store = "EA App", Id = sub, Name = name, InstallDir = dir };
+                }
+                catch { }
+                if (g != null) yield return g;
+            }
+        }
+    }
+
+    // ---------------- Battle.net ----------------
+
+    private static IEnumerable<LibGame> BattleNet()
+    {
+        using var root = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall");
+        if (root == null) yield break;
+        foreach (var sub in root.GetSubKeyNames())
+        {
+            LibGame? g = null;
+            try
+            {
+                using var k = root.OpenSubKey(sub);
+                string? pub = k?.GetValue("Publisher") as string;
+                if (pub == null || !pub.Contains("Blizzard Entertainment", StringComparison.OrdinalIgnoreCase)) continue;
+                string? name = k?.GetValue("DisplayName") as string, dir = (k?.GetValue("InstallLocation") as string)?.TrimEnd('\\');
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+                if (name.Equals("Battle.net", StringComparison.OrdinalIgnoreCase)) continue;
+                g = new LibGame { Store = "Battle.net", Id = sub, Name = name, InstallDir = dir };
+            }
+            catch { }
+            if (g != null) yield return g;
+        }
+    }
 }
 
 /// <summary>Informações da instalação da Steam e edição das "Opções de inicialização" (localconfig.vdf).</summary>
@@ -158,8 +218,14 @@ public static class SteamInfo
     {
         try
         {
-            string? p = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam")?.GetValue("SteamPath") as string;
-            p ??= Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam")?.GetValue("InstallPath") as string;
+            string? p = null;
+            using (var cu = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                p = cu?.GetValue("SteamPath") as string;
+            if (p == null)
+            {
+                using var lm = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam");
+                p = lm?.GetValue("InstallPath") as string;
+            }
             if (p != null) p = Path.GetFullPath(p.Replace('/', '\\'));
             if (p != null && Directory.Exists(p)) return p;
         }
@@ -181,7 +247,11 @@ public static class SteamInfo
                     foreach (var (_, c) in root.Children)
                     {
                         string? p = c.Get("path");
-                        if (p != null && Directory.Exists(p.Replace('/', '\\')) && !list.Contains(p, StringComparer.OrdinalIgnoreCase)) list.Add(p.Replace('/', '\\'));
+                        if (p != null)
+                        {
+                            string norm = Path.GetFullPath(p.Replace('/', '\\')).TrimEnd('\\');
+                            if (Directory.Exists(norm) && !list.Contains(norm, StringComparer.OrdinalIgnoreCase)) list.Add(norm);
+                        }
                     }
             }
         }
@@ -236,8 +306,11 @@ public static class SteamInfo
             var apps = AppsNode(root, true)!;
             var app = apps.GetOrAddChild(appId);
             if (string.IsNullOrWhiteSpace(options)) app.Remove("LaunchOptions"); else app.Set("LaunchOptions", options.Trim());
-            File.Copy(f, f + ".resetexplode.bak", true); // cópia de segurança do arquivo original
-            File.WriteAllText(f, Vdf.Serialize(root), new System.Text.UTF8Encoding(false));
+            string bak = f + ".thg.bak";
+            if (!File.Exists(bak)) File.Copy(f, bak, overwrite: false); // backup único do original
+            string tmp = f + ".tmp." + Environment.ProcessId;
+            File.WriteAllText(tmp, Vdf.Serialize(root), new System.Text.UTF8Encoding(false));
+            File.Move(tmp, f, overwrite: true);
             return null;
         }
         catch (Exception ex) { return "Não consegui gravar: " + ex.Message; }

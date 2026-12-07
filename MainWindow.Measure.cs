@@ -84,8 +84,8 @@ public partial class MainWindow
                 "Continuar", "Cancelar")) return;
         SaveMeasurement("hvci", baseline, stateAtStart: true);
         c.Status = "Desligue a Integridade de Memória na tela do Windows, reinicie o PC e abra o tHg de novo.";
-        try { Process.Start(new ProcessStartInfo("windowsdefender://coreisolation") { UseShellExecute = true }); }
-        catch (Exception ex) { c.Status = $"Não foi possível abrir: {Err(ex)}"; }
+        var res = Unelevated.OpenLauncherUri("windowsdefender://coreisolation");
+        if (!res.Started) c.Status = $"Não foi possível abrir: {res.Error}";
     }
 
     private void SaveMeasurement(string kind, BenchRecord baseline, bool stateAtStart)

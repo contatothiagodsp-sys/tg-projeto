@@ -30,7 +30,7 @@ public partial class MainWindow
         }
         await Task.Delay(20_000); // depois da abertura, sem disputar com os diagnósticos
         bool first = true; // ao abrir o app (ou o PC ligar) confere sempre, sem esperar as 6 horas
-        while (!_updating)
+        while (!_updating && !_closed)
         {
             bool due = first || !(_settings.LastUpdateCheck is DateTime last && DateTime.Now - last < UpdateInterval);
             first = false;
@@ -45,14 +45,20 @@ public partial class MainWindow
                 }
                 catch (Exception ex) { Infrastructure.AppLog.Error("atualização", ex); }
             }
+            if (_closed) break;
             await Task.Delay(TimeSpan.FromMinutes(_update != null ? 10 : 60));
         }
     }, ex => Toast("Atualização", "Não foi possível concluir: " + Err(ex), ""));
 
-    /// <summary>Instala sem perguntar, exceto com jogo aberto ou se esta mesma versão já foi tentada e não pegou.</summary>
+    /// <summary>Instala sem perguntar, exceto com jogo aberto, build sem assinatura digital ou se esta mesma versão já foi tentada e não pegou.</summary>
     private async Task AutoInstallAsync(UpdateInfo u)
     {
         if (_updating || _gm?.Active == true) return; // com jogo aberto, tenta de novo daqui a 10 minutos
+        if (Environment.ProcessPath is { Length: > 0 } self && Infrastructure.BinaryTrust.Inspect(self).State == Infrastructure.SignatureState.Unsigned)
+        {
+            SideVersion.ToolTip = $"Atualização {u.Version} disponível (build sem assinatura digital: clique para confirmar a instalação).";
+            return;
+        }
         if (_settings.UpdateTriedVersion == u.Version.ToString())
         {
             // O instalador desta versão já rodou e o app continua na anterior: não entra em ciclo de reinstalar.

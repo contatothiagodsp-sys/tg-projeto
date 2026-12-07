@@ -22,6 +22,7 @@ public sealed class FanSensorReader
     }
 
     public TimeSpan HoldLastValid { get; set; } = TimeSpan.FromSeconds(15);
+    public bool IsGpuPaused => _gpuPaused();
 
     /// <summary>false = sensores fechados: a rodada é pulada, sem mexer nas fans.</summary>
     public bool TryRead(bool needCpu, bool needGpu, bool board, out float? cpu, out float? gpu)
@@ -49,12 +50,13 @@ public sealed class FanSensorReader
 /// <summary>Aplica as curvas nas saídas. Depois de cancelado, nenhuma saída recebe comando: quem encerrou já pode devolver a fan à BIOS.</summary>
 public sealed class FanOutputController
 {
-    public void Apply(FanChannelView[] channels, FanSettings settings, float? cpu, float? gpu, double dt, CancellationToken cancel)
+    public void Apply(FanChannelView[] channels, FanSettings settings, float? cpu, float? gpu, double dt, CancellationToken cancel, bool gpuPaused = false)
     {
         foreach (var v in channels)
         {
             if (cancel.IsCancellationRequested) return;
-            try { v.EngineLive = FanCurves.Step(v, settings, cpu, gpu, dt); }
+            double floor = gpuPaused && v.Config.Source is "gpu" or "max" ? 75 : 0;
+            try { v.EngineLive = FanCurves.Step(v, settings, cpu, gpu, dt, floor); }
             catch (Exception ex) { AppLog.Error("fans", ex); } // uma saída com erro não impede as outras
         }
     }
@@ -272,8 +274,18 @@ public sealed class FanControlEngine : IDisposable
             if (needCpu) OnSensorFailure(channels, ct);
             return;
         }
-        OnSensorRead();
-        _outputs.Apply(channels, _settings(), cpu, gpu, dt, ct);
+        bool gpuPaused = needGpu && _sensors.IsGpuPaused;
+        bool missingRequired = (needCpu && cpu == null) || (needGpu && !gpuPaused && gpu == null);
+        if (missingRequired)
+        {
+            OnSensorFailure(channels, ct);
+            if (_sensorUnavailable) return;
+        }
+        else
+        {
+            OnSensorRead();
+        }
+        _outputs.Apply(channels, _settings(), cpu, gpu, dt, ct, gpuPaused);
     }
 
     private void OnSensorFailure(FanChannelView[] channels, CancellationToken ct)

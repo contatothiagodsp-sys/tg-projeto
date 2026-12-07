@@ -116,10 +116,11 @@ public sealed class IntelligenceOrchestrator
     {
         foreach (var rec in data.Journal.Where(r => r.IsActive && r.Evaluation == null && r.GameKey == profile.Key).ToList())
         {
-            // Só sessões aceitas e nas mesmas condições da aplicação: uma sessão anormal não decide o destino de um ajuste.
-            var comparable = profile.History.Where(h => !h.Outlier && h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
-            var before = comparable.Where(h => h.Start < rec.At).Take(5).ToList();
-            var after = comparable.Where(h => h.Start >= rec.At).Take(5).ToList();
+            // Só sessões aceitas antes da mudança; depois da aplicação, sessões válidas do experimento são avaliadas mesmo se variarem bastante.
+            var comparableBefore = profile.History.Where(h => !h.Outlier && h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
+            var comparableAfter = profile.History.Where(h => h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
+            var before = comparableBefore.Where(h => h.Start < rec.At).Take(5).ToList();
+            var after = comparableAfter.Where(h => h.Start >= rec.At).Take(5).ToList();
             var result = ExperimentEvaluator.Evaluate(before, after);
             if (result.Verdict is ExperimentVerdict.Inconclusive or ExperimentVerdict.Invalid) continue;
 

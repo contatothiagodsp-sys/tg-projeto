@@ -13,6 +13,7 @@ public sealed class FrametimeDistributionChart : FrameworkElement
 {
     private const double LeftPad = 48, RightPad = 16, TopPad = 24, BottomPad = 28;
     private static readonly CultureInfo Pt = CultureInfo.GetCultureInfo("pt-BR");
+    private static readonly Typeface UiTypeface = new("Segoe UI");
 
     private AbComparison? _result;
 
@@ -30,7 +31,7 @@ public sealed class FrametimeDistributionChart : FrameworkElement
     private Brush Res(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
 
     private FormattedText Text(string text, Brush brush, double size = 10) =>
-        new(text, Pt, FlowDirection.LeftToRight, new Typeface("Segoe UI"), size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        new(text, Pt, FlowDirection.LeftToRight, UiTypeface, size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     protected override void OnRender(DrawingContext dc)
     {

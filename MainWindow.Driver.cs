@@ -18,7 +18,8 @@ public partial class MainWindow
     /// com o do AMD Software, então não dá para saber se é novo, e a confirmação mostra a versão. Reinstalar uma NVIDIA igual segue no botão de cada um.
     /// </summary>
     internal static List<GpuDriverStatus> DriversToInstall(IEnumerable<GpuDriverStatus> gpus) =>
-        gpus.Where(g => g.CanAutoInstall && (g.UpdateAvailable || g.NoDriver || g.Vendor == "AMD")).ToList();
+        gpus.Where(g => g.CanAutoInstall && (g.UpdateAvailable || g.NoDriver
+            || (g.Vendor == "AMD" && g.Latest.Length > 0 && !string.Equals(g.Installed, g.Latest, StringComparison.OrdinalIgnoreCase)))).ToList();
 
     private void InitDriver()
     {
@@ -126,7 +127,7 @@ public partial class MainWindow
                 DrvSet($"Consultando {g.Vendor.ToUpperInvariant()} para {g.GpuName}…", 0.4 + 0.5 * i / Math.Max(1, _drvGpus.Count));
                 if (g.Vendor == "NVIDIA") await DriverManager.CheckNvidiaAsync(g, studio, _drvCts.Token);
                 else if (g.Vendor == "AMD") await DriverManager.CheckAmdAsync(g, _drvCts.Token);
-                else if (g.Vendor == "Intel") g.Message = $"{g.Vendor}: use a página oficial para ver a versão mais recente (instalado: {g.Installed}).";
+                else if (g.Vendor == "Intel") await DriverManager.CheckIntelAsync(g, _drvCts.Token);
                 else g.Message = "Fabricante não reconhecido.";
                 i++;
             }
@@ -148,7 +149,8 @@ public partial class MainWindow
 
     private void BtnDrvGpuPage_Click(object sender, RoutedEventArgs e)
     {
-        var g = _drvGpus.FirstOrDefault(x => x.OfficialPage.Length > 0 && x.Vendor != "Intel") ?? _drvGpus.FirstOrDefault(x => x.OfficialPage.Length > 0);
+        var g = _drvGpus.FirstOrDefault(x => x.OfficialPage.Length > 0 && Core.Hardware.GpuCapabilities.Detect(x.GpuName, x.Vendor, null, 0).IsDiscrete)
+             ?? _drvGpus.FirstOrDefault(x => x.OfficialPage.Length > 0);
         OpenUrl(g?.OfficialPage ?? "https://www.nvidia.com/Download/index.aspx");
     }
 

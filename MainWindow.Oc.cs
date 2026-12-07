@@ -18,11 +18,9 @@ public partial class MainWindow
     {
         get
         {
-            if (_gpus.Count <= 0)
-            {
-                return IntPtr.Zero;
-            }
-            return _gpus[0].NvmlHandle;
+            foreach (var g in _gpus)
+                if (g.NvmlHandle != IntPtr.Zero) return g.NvmlHandle;
+            return IntPtr.Zero;
         }
     }
 
@@ -32,7 +30,9 @@ public partial class MainWindow
         OcGpuTitle.Text = ((_gpus.Count > 0) ? ("GPU · " + GameCatalog.ShortGpuName(_gpus[0].Name).ToUpperInvariant()) : "GPU");
         if (ocGpu == IntPtr.Zero)
         {
-            OcGpuState.Text = "Ajustes disponíveis só para placas NVIDIA (via driver oficial).";
+            OcGpuState.Text = _gpus.Count > 0
+                ? Core.Oc.OcSetupAdvisor.GpuAdvice(_gpus[0].Name)
+                : "Ajustes automáticos disponíveis só para placas NVIDIA (via NVML oficial).";
             Slider ocPower = OcPower;
             bool isEnabled = (BtnOcApply.IsEnabled = false);
             ocPower.IsEnabled = isEnabled;
@@ -362,7 +362,7 @@ public partial class MainWindow
             if (cpu)
             {
                 OcStatus.Text = "Medindo a nota da CPU (render multi-core)…";
-                BenchResult benchResult = await Task.Run(() => _bench.Run(Environment.ProcessorCount, TimeSpan.Zero, ct), ct);
+                BenchResult benchResult = await Task.Run(() => EnsureBenchRenderer().Run(Environment.ProcessorCount, TimeSpan.Zero, ct), ct);
                 if (!ct.IsCancellationRequested)
                 {
                     cpuScore = benchResult.Score;

@@ -112,8 +112,9 @@ public static class GameLauncher
             bool keep = false;
             try
             {
-                // Valorant/Vanguard: nunca abertos. Os demais só com QUERY_LIMITED (MainModule lê a memória, o que anti-cheats registram).
-                if (CompetitiveProfiles.IsVanguardProtected(pr.ProcessName)) { pr.Dispose(); continue; }
+                // Valorant/Vanguard: nunca abertos. Launchers auxiliares também são ignorados.
+                if (CompetitiveProfiles.IsVanguardProtected(pr.ProcessName) || GameModeEngine.IsIgnoredLauncherProcess(pr.ProcessName))
+                { pr.Dispose(); continue; }
                 string? path = Infrastructure.ProcessUtil.ImagePath(pr);
                 if (found == null && path != null &&
                     ((exe != null && path.Equals(exe, StringComparison.OrdinalIgnoreCase)) || path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)))
@@ -132,18 +133,29 @@ public static class GameLauncher
     public static async Task RunAsync(LibGame g, GameProfile p, Action<string> status, Action<string> learnedExe, CancellationToken ct)
     {
         string? oldPlan = null;
+        string? oldOverlay = null;
+        bool keepApplied = false;
         var helpers = new List<(Process Proc, bool Close)>();
+        Process? game = null;
         try
         {
             status("Aplicando o perfil…");
-            if (p.HighPerfPlan)
+            if (p.HighPerfPlan && !Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache)
             {
-                oldPlan = ActiveScheme();
-                if (!PowerPlan.IsGamingPlan(oldPlan))
+                if (PowerPlan.IsModernStandby)
                 {
-                    if (PowerPlan.ActivateBest() is { Length: > 0 } err) { status(err); oldPlan = null; }
+                    oldOverlay = PowerPlan.ActiveOverlay();
+                    PowerPlan.SetBestPerformanceOverlay();
                 }
-                else oldPlan = null; // já estava num plano de desempenho: nada a restaurar
+                else
+                {
+                    oldPlan = ActiveScheme();
+                    if (!PowerPlan.IsGamingPlan(oldPlan))
+                    {
+                        if (PowerPlan.ActivateBest() is { Length: > 0 } err) { status(err); oldPlan = null; }
+                    }
+                    else oldPlan = null; // já estava num plano de desempenho: nada a restaurar
+                }
             }
 
             string? exe = p.ExePath ?? g.ExePath ?? FindMainExe(g.InstallDir, g.Name);
@@ -168,24 +180,30 @@ public static class GameLauncher
             if (g.IsSteam || g.LaunchUri != null)
             {
                 var opened = Unelevated.OpenLauncherUri(g.IsSteam ? $"steam://rungameid/{g.Id}" : g.LaunchUri!);
+                opened.Process?.Dispose();
                 if (!opened.Started) throw new InvalidOperationException(opened.Error);
             }
             else if (exe != null)
             {
                 // Sem privilégio de administrador, também com argumentos. Se não der, o jogo não abre elevado: a falha aparece.
                 var started = Unelevated.TryStart(exe, args, Path.GetDirectoryName(exe));
+                started.Process?.Dispose();
                 if (!started.Started) throw new InvalidOperationException(started.Error);
             }
             else throw new InvalidOperationException("Não achei o executável deste jogo. Escolha o .exe na seção Desempenho.");
 
             // Espera o processo do jogo aparecer (até 3 min) e acompanha até fechar
-            Process? game = null;
             for (int i = 0; i < 120 && game == null; i++)
             {
                 await Task.Delay(1500, ct);
                 game = FindGameProcess(g.InstallDir, p.ExePath ?? g.ExePath);
             }
-            if (game == null) { status("Não detectei o processo do jogo (ele pode ter demorado a abrir). Os ajustes continuam aplicados."); return; }
+            if (game == null)
+            {
+                keepApplied = true;
+                status("Não detectei o processo do jogo (ele pode ter demorado a abrir). Os ajustes continuam aplicados.");
+                return;
+            }
 
             while (game != null)
             {
@@ -219,11 +237,20 @@ public static class GameLauncher
         catch (Exception ex) { status("Falhou: " + ex.Message); }
         finally
         {
-            if (oldPlan != null) { try { PowerCfg($"/setactive {oldPlan}"); } catch { } }
-            foreach (var (proc, close) in helpers)
+            try { game?.Dispose(); } catch { }
+            if (!keepApplied)
             {
-                if (!close) continue;
-                try { if (!proc.HasExited) { proc.CloseMainWindow(); if (!proc.WaitForExit(1500)) proc.Kill(); } } catch { }
+                if (oldPlan != null) { try { PowerCfg($"/setactive {oldPlan}"); } catch { } }
+                if (oldOverlay != null) { try { PowerPlan.SetOverlay(oldOverlay); } catch { } }
+                foreach (var (proc, close) in helpers)
+                {
+                    if (!close) continue;
+                    try { if (!proc.HasExited) { proc.CloseMainWindow(); if (!proc.WaitForExit(1500)) proc.Kill(); } } catch { }
+                }
+            }
+            foreach (var (proc, _) in helpers)
+            {
+                try { proc.Dispose(); } catch { }
             }
         }
     }

@@ -43,27 +43,35 @@ public partial class MainWindow
 
     // ================= Benchmark de disco =================
 
-    private void InitDiskBench()
+    private bool _diskScanBusy;
+
+    private async void InitDiskBench()
     {
-        if (_gameBenchRunning) return; // não mexe nos botões durante um teste
-        string? keep = CheckedTag(DiskDrivePanel);
-        DiskDrivePanel.Children.Clear();
-        var drives = DiskBench.Drives();
-        if (drives.Count == 0)
+        if (_gameBenchRunning || _diskScanBusy) return; // não mexe nos botões durante um teste
+        _diskScanBusy = true;
+        try
         {
-            DiskStatus.Text = "Nenhuma unidade com espaço livre suficiente (1,5 GB).";
-            BtnDiskBench.IsEnabled = false;
-            return;
-        }
-        BtnDiskBench.IsEnabled = true;
-        string pick = keep != null && drives.Any(d => d.Root == keep) ? keep
-                    : drives.FirstOrDefault(d => d.Root.StartsWith("C", StringComparison.OrdinalIgnoreCase)).Root ?? drives[0].Root;
-        foreach (var (root, text) in drives)
-            DiskDrivePanel.Children.Add(new RadioButton
+            string? keep = CheckedTag(DiskDrivePanel);
+            var drives = await Task.Run(DiskBench.Drives);
+            if (_closed || _gameBenchRunning) return;
+            DiskDrivePanel.Children.Clear();
+            if (drives.Count == 0)
             {
-                Content = text, Tag = root, GroupName = "DiskDrive",
-                Style = (Style)FindResource("Chip"), IsChecked = root == pick,
-            });
+                DiskStatus.Text = "Nenhuma unidade com espaço livre suficiente (1,5 GB).";
+                BtnDiskBench.IsEnabled = false;
+                return;
+            }
+            BtnDiskBench.IsEnabled = true;
+            string pick = keep != null && drives.Any(d => d.Root == keep) ? keep
+                        : drives.FirstOrDefault(d => d.Root.StartsWith("C", StringComparison.OrdinalIgnoreCase)).Root ?? drives[0].Root;
+            foreach (var (root, text) in drives)
+                DiskDrivePanel.Children.Add(new RadioButton
+                {
+                    Content = text, Tag = root, GroupName = "DiskDrive",
+                    Style = (Style)FindResource("Chip"), IsChecked = root == pick,
+                });
+        }
+        finally { _diskScanBusy = false; }
     }
 
     private async void BtnDiskBench_Click(object sender, RoutedEventArgs e)
@@ -210,8 +218,10 @@ public partial class MainWindow
         try
         {
             var info = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/logo-badge.png"));
+            if (info == null) return null;
+            using var s = info.Stream;
             using var ms = new MemoryStream();
-            info.Stream.CopyTo(ms);
+            s.CopyTo(ms);
             return Convert.ToBase64String(ms.ToArray());
         }
         catch { return null; }

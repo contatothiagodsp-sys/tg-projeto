@@ -2,6 +2,23 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [2.2.0] - 2026-12-07
+
+Reestruturação completa de segurança, paridade GPU multi-fabricante, UX acessível e otimização de memória e responsividade:
+
+### Segurança, Criptografia & Guardião NIST
+- **Auto-proteção e criptografia local (`Infrastructure/ProcessHardening.cs`, `Infrastructure/CryptoVault.cs`):** proteção contra DLL/PATH hijacking, verificação rigorosa de certificados (`WTD_REVOKE_WHOLECHAIN`), travamento `SecureFolder` com ACL restrita, e criptografia autenticada `AES-256-GCM` + `HKDF-SHA256` + DPAPI em configurações e dados locais.
+- **Guardião de Ameaças NIST CSF 2.0 (`Core/Security/NistThreatGuardian.cs`, `MainWindow.Shield.cs`):** scanner sob demanda no SHIELD para exclusões suspeitas do Defender, conexões externas (`Tcp4`/`Tcp6`) de executáveis não assinados em pastas de risco, persistência `Run`/`RunOnce`, `hosts`, drivers BYOVD (`WinRing0` etc.) e guarda contra BitLocker/PIN antes do Modo de Segurança no DDU.
+
+### Paridade GPU (NVIDIA, AMD & Intel) & Base de Softwares
+- **Telemetria e capacidades unificadas (`Core/Hardware/GpuCapabilities.cs`, `Core/Hardware/GpuTelemetryBridge.cs`):** suporte completo da GTX 750 Ti até RTX 50, AMD Polaris/Vega/RDNA 1–4/RDNA 3.5 e Intel Arc Alchemist/Battlemage/Xe2-LPG, sem aplicar `DLSS Override` em GTX e com ReBAR via WMI e leitura ao vivo no Dashboard/Overlay para AMD e Intel.
+- **Base unificada de softwares (`Core/Software/SoftwareKnowledgeDb.cs`, `Core/Software/SoftwareConflictEngine.cs`):** reconhecimento de drivers, overlays, capturadores, anti-cheats (Vanguard-safe), suítes RGB/OEM, antivírus e conflitos ativos de overlay/GPU OC/Super I/O/WinRing0.
+- **Drivers, Jogos & Guia OC (`DriverManager.cs`, `GpuSpecDb.cs`, `GameCatalog.cs`, `MainWindow.GameMode.cs`, `OcSetupAdvisor.cs`):** catálogo ampliado (Laptops, APUs e Intel Arc), escala mobile corrigida, guias dedicados Adrenalin/Intel Arc e limpeza ampliada de shader cache.
+
+### UX, Lojas, Memória & Desempenho
+- **Modo Fácil vs. Modo Avançado (`MainWindow.xaml`, `MainWindow.Areas.cs`, `MainWindow.Settings.cs`):** navegação limpa para iniciantes, módulos Maker ocultos quando não há hardware compatível, busca `Ctrl+K` aprimorada e descoberta expandida no `GameLibrary` (Steam, Epic, GOG, Ubisoft, EA App e Battle.net).
+- **Memória e UI sem travamentos (`tHgOptimization.csproj`, `Optimizer.cs`, `WindowsTweaks.cs`, `Views/SessionTimelineChart.cs`):** Workstation GC explícito (`ServerGarbageCollection=false`), medição real Standby → Free, espera paralela ao fechar apps, checagem de código de saída em tweaks e operações de DNS/Inicialização/Apps/USB/Discos executadas de forma assíncrona fora da thread da interface.
+
 ## [2.1.0] - 2026-11-22
 
 Elevação geral do tHg Optimization: telemetria real de disco e paginação no Intelligence, índice auditável de saúde da sessão, gráficos de tendência e percentis, Overlay 2.1, estatística por bootstrap no Performance Lab, comparador no Histórico, tema Obsidian (OLED) e busca global expandida. Detalhes e escopo validado em [docs/RELATORIO-RELEASE-2.1.md](docs/RELATORIO-RELEASE-2.1.md).

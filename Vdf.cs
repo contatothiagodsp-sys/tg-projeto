@@ -41,7 +41,7 @@ public static class Vdf
 {
     public static VdfNode Parse(string text)
     {
-        int i = 0;
+        int i = text.Length > 0 && text[0] == '\uFEFF' ? 1 : 0;
         return Block(text, ref i);
     }
 
@@ -94,9 +94,9 @@ public static class Vdf
                 if (s[i] == '\\' && i + 1 < s.Length)
                 {
                     i++;
-                    sb.Append(s[i] switch { 'n' => '\n', 't' => '\t', '\\' => '\\', '"' => '"', var c => c });
+                    sb.Append(s[i] switch { 'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', '"' => '"', var c => c });
                 }
-                else sb.Append(s[i]);
+                else if (s[i] != '\r') sb.Append(s[i]);
                 i++;
             }
             i++; // aspas finais

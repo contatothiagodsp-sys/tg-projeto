@@ -51,7 +51,7 @@ public static class CorsairSdkInstaller
             urls.Add(("código-fonte " + tag, zip));
         if (urls.Count == 0) throw new InvalidOperationException("A release não tem nenhum arquivo .zip para baixar.");
 
-        string tmpDir = Path.Combine(Path.GetTempPath(), "tHgOptimization-cue-" + Guid.NewGuid().ToString("N"));
+        string tmpDir = Path.Combine(SecureFolder.Get("tmp"), "cue-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
         try
         {
@@ -62,15 +62,20 @@ public static class CorsairSdkInstaller
                 using (var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
                 {
                     resp.EnsureSuccessStatusCode();
+                    if (resp.RequestMessage?.RequestUri is { } final && !AppUpdater.IsGitHub(final.AbsoluteUri))
+                        throw new InvalidOperationException("O download do SDK foi redirecionado para fora do GitHub: recusado por segurança.");
+                    const long MaxSdkBytes = 64L * 1024 * 1024;
                     long total = resp.Content.Headers.ContentLength ?? 0;
+                    if (total > MaxSdkBytes) throw new InvalidOperationException("O pacote do SDK é maior que o limite esperado (64 MB).");
                     await using var src = await resp.Content.ReadAsStreamAsync(ct);
                     await using var dst = File.Create(zipPath);
                     var buf = new byte[81920];
                     long done = 0; int n; long lastReport = 0;
                     while ((n = await src.ReadAsync(buf, ct)) > 0)
                     {
-                        await dst.WriteAsync(buf.AsMemory(0, n), ct);
                         done += n;
+                        if (done > MaxSdkBytes) throw new InvalidOperationException("O pacote do SDK excedeu 64 MB durante o download.");
+                        await dst.WriteAsync(buf.AsMemory(0, n), ct);
                         if (done - lastReport > 1_000_000)
                         {
                             lastReport = done;
@@ -82,17 +87,17 @@ public static class CorsairSdkInstaller
                 string? extracted = ExtractDll(zipPath, tmpDir);
                 if (extracted == null) continue; // não está neste pacote: tenta o próximo
 
-                // Copia para a pasta protegida e verifica a cópia final (a que será carregada), não a da pasta temporária.
+                // Verifica a assinatura ANTES de substituir a cópia em produção na pasta protegida.
                 progress("Verificando a assinatura digital…");
-                Directory.CreateDirectory(AppSettings.Folder);
-                File.Copy(extracted, TargetPath, true);
                 string verdict;
-                try { verdict = Verify(TargetPath); }
+                try { verdict = Verify(extracted); }
                 catch (Exception ex)
                 {
-                    try { File.Delete(TargetPath); } catch { }
+                    try { File.Delete(extracted); } catch { }
                     throw new InvalidOperationException(ex.Message + " O arquivo foi descartado.", ex);
                 }
+                Directory.CreateDirectory(AppSettings.Folder);
+                File.Move(extracted, TargetPath, overwrite: true);
                 return $"SDK {tag} instalado em {TargetPath}. {verdict}";
             }
             throw new InvalidOperationException($"Não achei o {DllName} dentro da última release ({tag}). Baixe o SDK manualmente em github.com/{Repo}/releases.");
@@ -137,7 +142,8 @@ public static class CorsairSdkInstaller
         {
 #pragma warning disable SYSLIB0057
             using var cert = X509Certificate.CreateFromSignedFile(path);
-            signer = new X509Certificate2(cert).Subject;
+            using var cert2 = new X509Certificate2(cert);
+            signer = cert2.Subject;
 #pragma warning restore SYSLIB0057
         }
         catch { }
@@ -177,36 +183,54 @@ public static class CorsairSdkInstaller
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
     private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
 
-    internal static int WinVerifyTrustFile(string path)
+    internal static int WinVerifyTrustFile(string path) => WinVerifyTrustFile(path, cacheOnlyRevocation: false);
+
+    internal static int WinVerifyTrustFile(string path, bool cacheOnlyRevocation)
     {
-        var file = new WINTRUST_FILE_INFO { pcwszFilePath = path };
-        file.cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>();
-        IntPtr pFile = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
-        try
+        const int CertERevocationFailure = unchecked((int)0x800B010E);
+        const uint WtdRevokeWholeChain = 1;
+        const uint WtdRevocationCheckChain = 0x40;
+        const uint WtdLifetimeSigningFlag = 0x800;
+        const uint WtdCacheOnlyUrlRetrieval = 0x1000;
+
+        int Invoke(uint flags)
         {
-            Marshal.StructureToPtr(file, pFile, false);
-            var data = new WINTRUST_DATA
+            var file = new WINTRUST_FILE_INFO { pcwszFilePath = path };
+            file.cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>();
+            IntPtr pFile = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
+            try
             {
-                dwUIChoice = 2,          // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
-                dwUnionChoice = 1,       // WTD_CHOICE_FILE
-                pFile = pFile,
-                dwStateAction = 1,       // WTD_STATEACTION_VERIFY: o estado aberto aqui é fechado no finally
-                dwProvFlags = 0x10,      // WTD_REVOCATION_CHECK_NONE
-            };
-            data.cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>();
-            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
-            try { return WinVerifyTrust(new IntPtr(-1), action, ref data); }
+                Marshal.StructureToPtr(file, pFile, false);
+                var data = new WINTRUST_DATA
+                {
+                    dwUIChoice = 2,                     // WTD_UI_NONE
+                    fdwRevocationChecks = WtdRevokeWholeChain,
+                    dwUnionChoice = 1,                  // WTD_CHOICE_FILE
+                    pFile = pFile,
+                    dwStateAction = 1,                  // WTD_STATEACTION_VERIFY
+                    dwProvFlags = flags,
+                };
+                data.cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>();
+                var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+                try { return WinVerifyTrust(new IntPtr(-1), action, ref data); }
+                finally
+                {
+                    data.dwStateAction = 2; // WTD_STATEACTION_CLOSE
+                    WinVerifyTrust(new IntPtr(-1), action, ref data);
+                }
+            }
             finally
             {
-                data.dwStateAction = 2; // WTD_STATEACTION_CLOSE
-                WinVerifyTrust(new IntPtr(-1), action, ref data);
+                Marshal.DestroyStructure<WINTRUST_FILE_INFO>(pFile);
+                Marshal.FreeHGlobal(pFile);
             }
         }
-        finally
-        {
-            Marshal.DestroyStructure<WINTRUST_FILE_INFO>(pFile);
-            Marshal.FreeHGlobal(pFile);
-        }
+
+        uint baseFlags = WtdRevocationCheckChain | WtdLifetimeSigningFlag | (cacheOnlyRevocation ? WtdCacheOnlyUrlRetrieval : 0u);
+        int hr = Invoke(baseFlags);
+        // Sem acesso à CRL/OCSP online: tenta só com cache local antes de devolver erro técnico, sem jamais ignorar certificado revogado (0x800B010C).
+        if (!cacheOnlyRevocation && hr == CertERevocationFailure)
+            hr = Invoke(baseFlags | WtdCacheOnlyUrlRetrieval);
+        return hr;
     }
 }

@@ -11,6 +11,8 @@ namespace ThgOptimization.Infrastructure;
 /// </summary>
 public static class CrashReporter
 {
+    private static readonly object LogLock = new();
+
     public static string LogPath => Path.Combine(AppSettings.Folder, "falhas.txt");
 
     public static void Log(Exception? ex, string where)
@@ -19,10 +21,14 @@ public static class CrashReporter
         {
             Directory.CreateDirectory(AppSettings.Folder);
             using var me = Process.GetCurrentProcess();
-            File.AppendAllText(LogPath,
+            string entry =
                 $"===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} · falha na {where} · tHg {AppUpdater.Current} · " +
                 $"Windows {Environment.OSVersion.Version} · aberto há {(DateTime.Now - me.StartTime).TotalMinutes:0} min · " +
-                $"memória {me.WorkingSet64 >> 20} MB\r\n{ex}\r\n\r\n");
+                $"memória {me.WorkingSet64 >> 20} MB\r\n{ex}\r\n\r\n";
+            lock (LogLock)
+            {
+                File.AppendAllText(LogPath, entry);
+            }
         }
         catch { }
     }
@@ -32,14 +38,21 @@ public static class CrashReporter
     {
         try
         {
-            var fi = new FileInfo(LogPath);
-            if (!fi.Exists) { st.CrashLogSeen = 0; return null; }
-            long from = st.CrashLogSeen <= fi.Length ? st.CrashLogSeen : 0; // arquivo apagado/recriado: lê do começo
-            if (fi.Length == from) return null;
-            using var f = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            f.Seek(from, SeekOrigin.Begin);
-            string text = new StreamReader(f, Encoding.UTF8).ReadToEnd();
-            st.CrashLogSeen = fi.Length;
+            string text;
+            long len;
+            lock (LogLock)
+            {
+                var fi = new FileInfo(LogPath);
+                if (!fi.Exists) { st.CrashLogSeen = 0; return null; }
+                long from = st.CrashLogSeen <= fi.Length ? st.CrashLogSeen : 0; // arquivo apagado/recriado: lê do começo
+                if (fi.Length == from) return null;
+                using var f = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                f.Seek(from, SeekOrigin.Begin);
+                using var sr = new StreamReader(f, Encoding.UTF8);
+                text = sr.ReadToEnd();
+                len = fi.Length;
+            }
+            st.CrashLogSeen = len;
             st.Save();
             return text.Trim().Length > 0 ? text.Trim() : null;
         }

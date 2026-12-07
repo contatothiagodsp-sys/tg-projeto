@@ -50,7 +50,9 @@ public static class Unelevated
     public static UnelevatedResult OpenInShell(string target)
     {
         if (!IsShellTarget(target)) return UnelevatedResult.Fail("O endereço não pode ser aberto pelo Windows (vazio, longo demais ou com caracteres inválidos).");
-        return TryStart(ExplorerPath, $"\"{target}\"", null);
+        var res = TryStart(ExplorerPath, $"\"{target}\"", null);
+        try { res.Process?.Dispose(); } catch { }
+        return res with { Process = null };
     }
 
     /// <summary>Página da internet no navegador padrão, sem administrador. Só http e https: nada que o Windows possa executar.</summary>
@@ -61,17 +63,25 @@ public static class Unelevated
     public static UnelevatedResult OpenLauncherUri(string uri) =>
         IsLauncherUri(uri) ? OpenInShell(uri) : UnelevatedResult.Fail("O endereço do jogo não é um endereço de launcher válido.");
 
+    private static readonly HashSet<string> AllowedLauncherSchemes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "steam", "com.epicgames.launcher", "uplay", "battlenet", "origin", "origin2",
+        "ea", "riotclient", "goggalaxy", "xbox", "ms-windows-store", "windowsdefender", "ms-settings",
+    };
+
     /// <summary>Aspas fechariam o argumento; barra ou hífen no começo seriam lidos pelo Explorer como opção dele.</summary>
     internal static bool IsShellTarget(string? target) =>
         !string.IsNullOrWhiteSpace(target) && target.Length <= MaxShellTarget && target == target.Trim()
-        && target.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) < 0 && target[0] is not ('/' or '-');
+        && target.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) < 0 && target[0] is not ('/' or '-')
+        && (!target.EndsWith('\\') || (target.Length == 3 && target[1] == ':'));
 
     internal static bool IsWebUrl(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp) && u.Host.Length > 0;
 
     internal static bool IsLauncherUri(string? uri) =>
-        Uri.TryCreate(uri, UriKind.Absolute, out var u) && uri!.Contains("://") && u.Scheme.Length > 1 // 1 letra é unidade de disco (C:)
-        && u.Scheme is not ("file" or "http" or "https" or "ftp" or "javascript" or "vbscript" or "data" or "shell" or "search-ms" or "ms-msdt");
+        Uri.TryCreate(uri, UriKind.Absolute, out var u)
+        && (uri!.Contains("://") || u.Scheme.Equals("ms-settings", StringComparison.OrdinalIgnoreCase))
+        && AllowedLauncherSchemes.Contains(u.Scheme);
 
     internal static string SafeName(string exe)
     {
@@ -101,7 +111,8 @@ public static class Unelevated
         IntPtr shellToken = IntPtr.Zero, token = IntPtr.Zero;
         try
         {
-            if (!OpenProcessToken(hProc, 0x0002 /* DUPLICATE */, out shellToken)) throw new Win32Exception();
+            if (!OpenProcessToken(hProc, 0x000A /* QUERY | DUPLICATE */, out shellToken)) throw new Win32Exception();
+            if (IsTokenElevated(shellToken)) throw new ShellUnavailableException();
             const uint access = 0x0008 | 0x0001 | 0x0002 | 0x0080 | 0x0100; // QUERY | ASSIGN_PRIMARY | DUPLICATE | ADJUST_DEFAULT | ADJUST_SESSIONID
             if (!DuplicateTokenEx(shellToken, access, IntPtr.Zero, 2 /* Impersonation */, 1 /* Primary */, out token)) throw new Win32Exception();
             var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>() };
@@ -138,5 +149,14 @@ public static class Unelevated
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CreateProcessWithTokenW(IntPtr token, int logonFlags, string app, string cmd, int flags, IntPtr env, string? dir,
                                                        ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+    private static bool IsTokenElevated(IntPtr token)
+    {
+        int elevated = 0;
+        return GetTokenInformation(token, 20 /* TokenElevation */, out elevated, 4, out _) && elevated != 0;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returnLength);
+
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
 }

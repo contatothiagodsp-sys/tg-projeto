@@ -121,7 +121,13 @@ public static class AmdChipset
             if (!stillRunning)
             {
                 try { File.Delete(file); } catch { } // ~80 MB: não fica ocupando espaço
-                try { Directory.Delete(@"C:\AMD\Chipset_Software", true); } catch { }
+                try
+                {
+                    const string amdChipsetDir = @"C:\AMD\Chipset_Software";
+                    if (Directory.Exists(amdChipsetDir) && !DduCleaner.PassesThroughReparse(amdChipsetDir))
+                        DduCleaner.DeleteTree(amdChipsetDir, _ => { }, _ => { });
+                }
+                catch { }
             }
         }
     }

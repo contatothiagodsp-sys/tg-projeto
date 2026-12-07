@@ -393,5 +393,7 @@ public sealed class IntelligenceService : IDisposable
         Controller.Shutdown();
         try { pending.Wait(TimeSpan.FromSeconds(3)); }
         catch (AggregateException ex) { AppLog.Warn("intelligence", ex); }
+        try { Store.Dispose(); }
+        catch (Exception ex) { AppLog.Warn("intelligence", ex); }
     }
 }

@@ -345,8 +345,9 @@ public sealed class SessionRecorder : IDisposable
 
     private static (double? CpuClock, double? GpuClock, double? GpuPower, double? VramPct, double? RamPct, double? MaxCore) ReadRows(SensorMonitor monitor)
     {
-        double? cpuClock = null, cpuAverage = null, gpuClock = null, gpuPower = null, ram = null, maxCore = null;
+        double? cpuClock = null, cpuAverage = null, gpuClock = null, gpuPower = null, ram = null, maxCore = null, directMaxCore = null;
         double? vramUsed = null, vramTotal = null;
+        Dictionary<string, (double Sum, int Count)>? threadAgg = null;
         foreach (var row in monitor.Rows)
         {
             if (row.RawValue is not float value) continue;
@@ -356,15 +357,30 @@ public sealed class SessionRecorder : IDisposable
                     if (row.Name.Contains("Average", StringComparison.OrdinalIgnoreCase) || row.Name.Contains("Médio", StringComparison.OrdinalIgnoreCase)) cpuAverage ??= value;
                     else if (row.Name.StartsWith("Core #", StringComparison.Ordinal) && !row.Name.Contains("Effective", StringComparison.Ordinal)) cpuClock = Math.Max(cpuClock ?? 0, value);
                     break;
-                // O núcleo mais ocupado, pelo mesmo critério do painel de gargalo: "CPU Core #n", sem as threads lógicas.
-                case LibreHardwareMonitor.Hardware.HardwareType.Cpu when row.Type == LibreHardwareMonitor.Hardware.SensorType.Load
-                                                                         && row.Name.StartsWith("CPU Core #", StringComparison.Ordinal) && !row.Name.Contains("Thread", StringComparison.Ordinal):
-                    maxCore = Math.Max(maxCore ?? 0, value);
+                case LibreHardwareMonitor.Hardware.HardwareType.Cpu when row.Type == LibreHardwareMonitor.Hardware.SensorType.Load:
+                    if (row.Name.Equals("CPU Core Max", StringComparison.OrdinalIgnoreCase))
+                        directMaxCore = value;
+                    else if (row.Name.StartsWith("CPU Core #", StringComparison.Ordinal))
+                    {
+                        if (!row.Name.Contains("Thread", StringComparison.Ordinal))
+                            maxCore = Math.Max(maxCore ?? 0, value);
+                        else
+                        {
+                            int tIdx = row.Name.IndexOf(" Thread #", StringComparison.Ordinal);
+                            if (tIdx > 0)
+                            {
+                                string coreKey = row.Name[..tIdx];
+                                threadAgg ??= new Dictionary<string, (double, int)>(StringComparer.Ordinal);
+                                var prev = threadAgg.TryGetValue(coreKey, out var cur) ? cur : (0.0, 0);
+                                threadAgg[coreKey] = (prev.Item1 + value, prev.Item2 + 1);
+                            }
+                        }
+                    }
                     break;
                 case LibreHardwareMonitor.Hardware.HardwareType.GpuAmd or LibreHardwareMonitor.Hardware.HardwareType.GpuNvidia or LibreHardwareMonitor.Hardware.HardwareType.GpuIntel:
                     if (row.Type == LibreHardwareMonitor.Hardware.SensorType.Clock && row.Name.Contains("Core", StringComparison.OrdinalIgnoreCase)) gpuClock ??= value;
                     else if (row.Type == LibreHardwareMonitor.Hardware.SensorType.Power) gpuPower ??= value;
-                    else if (row.Type == LibreHardwareMonitor.Hardware.SensorType.SmallData && row.Name == "GPU Memory Used") vramUsed = value;
+                    else if (row.Type == LibreHardwareMonitor.Hardware.SensorType.SmallData && (row.Name == "GPU Memory Used" || (vramUsed == null && row.Name == "D3D Dedicated Memory Used"))) vramUsed = value;
                     else if (row.Type == LibreHardwareMonitor.Hardware.SensorType.SmallData && row.Name == "GPU Memory Total") vramTotal = value;
                     break;
                 case LibreHardwareMonitor.Hardware.HardwareType.Memory when row.Type == LibreHardwareMonitor.Hardware.SensorType.Load && row.Name == "Memory":
@@ -372,7 +388,15 @@ public sealed class SessionRecorder : IDisposable
                     break;
             }
         }
-        return (cpuAverage ?? cpuClock, gpuClock, gpuPower, vramUsed / vramTotal * 100, ram, maxCore);
+        double? busiestCore = directMaxCore ?? maxCore;
+        if (busiestCore == null && threadAgg is { Count: > 0 })
+        {
+            double best = 0;
+            foreach (var (_, (sum, count)) in threadAgg) best = Math.Max(best, sum / count);
+            busiestCore = best;
+        }
+        double? vramPct = vramTotal is > 0 && vramUsed != null ? vramUsed.Value / vramTotal.Value * 100.0 : null;
+        return (cpuAverage ?? cpuClock, gpuClock, gpuPower, vramPct, ram, busiestCore);
     }
 
     /// <summary>
@@ -408,13 +432,14 @@ public sealed class SessionRecorder : IDisposable
     internal static float[] ToDurations(IReadOnlyList<double> instants)
     {
         var frames = new float[instants.Count - 1];
-        for (int i = 0; i < frames.Length; i++) frames[i] = (float)(instants[i + 1] - instants[i]);
+        for (int i = 0; i < frames.Length; i++) frames[i] = Math.Max(0f, (float)(instants[i + 1] - instants[i]));
         return frames;
     }
 
     /// <summary>Pior frame e engasgos de cada segundo. Critério de engasgo: o mesmo das sessões salvas (2,5 × a mediana e mais de 25 ms).</summary>
     internal static List<SessionSample> MergeFrames(List<SessionSample> samples, float[] frames)
     {
+        if (samples.Count == 0 || frames.Length == 0) return samples;
         var sorted = (float[])frames.Clone();
         Array.Sort(sorted);
         double median = sorted[sorted.Length / 2];

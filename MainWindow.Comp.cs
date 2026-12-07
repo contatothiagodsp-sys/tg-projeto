@@ -150,6 +150,8 @@ public partial class MainWindow
                 {
                     // A pasta da Steam costuma aceitar escrita de qualquer usuário: atalhos de pasta (junctions) não são atravessados.
                     if (new DirectoryInfo(d).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                    string? root = Path.GetPathRoot(d);
+                    if (root != null && DduCleaner.HasReparseAncestor(d, new[] { root })) continue;
                     foreach (var f in new DirectoryInfo(d).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint }))
                         try { long l = f.Length; f.Delete(); total += l; } catch { }
                 }

@@ -67,7 +67,7 @@ public static partial class WindowsTweaks
     /// durante o jogo. Alto desempenho e núcleos sempre acordados atrapalham isso; a AMD recomenda o plano Equilibrado.
     /// </summary>
     public static bool IsDualCcdX3D(string cpu) =>
-        System.Text.RegularExpressions.Regex.IsMatch(cpu ?? "", @"\b(7900|7950|9900|9950)X3D\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        System.Text.RegularExpressions.Regex.IsMatch(cpu ?? "", @"\b((7900|7950|9900|9950)X3D|(7945|9955)HX3D)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private const string X3DReason = "Ryzen X3D com dois CCDs: a AMD recomenda o plano Equilibrado para o driver mandar o jogo ao CCD com 3D V-Cache.";
 
@@ -95,10 +95,10 @@ public static partial class WindowsTweaks
                     if (err.Length > 0) throw new InvalidOperationException(err);
                 }
                 else if (s.TweakBackup["power"] is string prev && !PowerPlan.IsGamingPlan(prev))
-                    PowerCfg($"/setactive {SafeGuid(prev)}");
-                else PowerCfg($"/setactive {PowerPlan.Balanced}");
+                    PowerCfgChecked($"/setactive {SafeGuid(prev)}");
+                else PowerCfgChecked($"/setactive {PowerPlan.Balanced}");
             },
-            Restore = s => { if (SafeGuid(s.TweakBackup.GetValueOrDefault("power")) is string prev) PowerCfg($"/setactive {prev}"); },
+            Restore = s => { if (SafeGuid(s.TweakBackup.GetValueOrDefault("power")) is string prev) PowerCfgChecked($"/setactive {prev}"); },
         },
         RegTweak("gamemode", "Modo de Jogo",
             "Dá prioridade ao jogo e evita que o Windows Update instale ou reinicie durante a partida.",
@@ -133,25 +133,8 @@ public static partial class WindowsTweaks
             Description = "Faz jogos DirectX 10/11 em janela ou \"sem bordas\" usarem o modelo de apresentação moderno (flip).",
             Effect = "Menor latência e suporte a VRR/G-Sync em janela. Recurso do Windows 11.",
             Read = () => DxSettings().GetValueOrDefault("SwapEffectUpgradeEnable") == "1",
-            Write = (on, s) =>
-            {
-                if (!s.TweakBackup.ContainsKey("windowed"))
-                {
-                    using var read = Registry.CurrentUser.OpenSubKey(DxPath);
-                    s.TweakBackup["windowed"] = read?.GetValue("DirectXUserGlobalSettings") as string ?? "<ausente>";
-                }
-                var d = DxSettings();
-                d["SwapEffectUpgradeEnable"] = on ? "1" : "0";
-                using var k = Registry.CurrentUser.CreateSubKey(DxPath);
-                k.SetValue("DirectXUserGlobalSettings", string.Concat(d.Select(kv => $"{kv.Key}={kv.Value};")));
-            },
-            Restore = s =>
-            {
-                if (s.TweakBackup.GetValueOrDefault("windowed") is not string prev) return;
-                using var k = Registry.CurrentUser.CreateSubKey(DxPath);
-                if (prev == "<ausente>") k.DeleteValue("DirectXUserGlobalSettings", false);
-                else k.SetValue("DirectXUserGlobalSettings", prev);
-            },
+            Write = (on, s) => SetDxFlag(s, "windowed", "SwapEffectUpgradeEnable", on),
+            Restore = s => RestoreDxFlag(s, "windowed", "SwapEffectUpgradeEnable"),
         },
         new Tweak
         {
@@ -218,8 +201,8 @@ public static partial class WindowsTweaks
             }),
         MultiRegTweak("powerthrottling", "Desligar o limitador de energia de processos",
             "Desliga o Power Throttling (EcoQoS), que joga processos em segundo plano para os núcleos mais lentos e econômicos.",
-            "Evita o jogo, o Discord ou o OBS serem rebaixados quando a janela perde o foco. Mais consumo em notebooks.",
-            weight: 2, needsRestart: true, laptopCaution: true, values: new[]
+            "Evita processos serem rebaixados em segundo plano, mas desativa o EcoQoS do Modo Jogo e o thread director em CPUs híbridas. Recomendado manter desligado apenas se notar problema específico.",
+            weight: 0, needsRestart: true, laptopCaution: true, values: new[]
             {
                 new RegValue(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", 1, null),
             }),
@@ -440,21 +423,39 @@ public static partial class WindowsTweaks
             if (!s.TweakBackup.ContainsKey(id)) { s.TweakBackup[id] = ReadDword(Registry.LocalMachine, path, "Start")?.ToString() ?? "2"; s.Save(); }
             if (on)
             {
-                SecurityAudit.Run("sc.exe", $"stop {service}", 20_000);
-                SecurityAudit.Run("sc.exe", $"config {service} start= disabled", 20_000);
+                var (stopCode, stopOut) = SecurityAudit.Run("sc.exe", $"stop {service}", 20_000);
+                if (stopCode is not (0 or 1062))
+                    throw new InvalidOperationException($"sc stop {service} falhou ({stopCode}): {stopOut}");
+                var (cfgCode, cfgOut) = SecurityAudit.Run("sc.exe", $"config {service} start= disabled", 20_000);
+                if (cfgCode != 0)
+                    throw new InvalidOperationException($"sc config {service} falhou ({cfgCode}): {cfgOut}");
             }
             else
             {
                 string prev = s.TweakBackup[id] ?? "2";
-                SecurityAudit.Run("sc.exe", $"config {service} start= {(prev == "3" ? "demand" : prev == "4" ? "disabled" : "auto")}", 20_000);
-                if (prev != "4") SecurityAudit.Run("sc.exe", $"start {service}", 20_000);
+                var (cfgCode, cfgOut) = SecurityAudit.Run("sc.exe", $"config {service} start= {(prev == "3" ? "demand" : prev == "4" ? "disabled" : "auto")}", 20_000);
+                if (cfgCode != 0)
+                    throw new InvalidOperationException($"sc config {service} falhou ({cfgCode}): {cfgOut}");
+                if (prev != "4")
+                {
+                    var (startCode, startOut) = SecurityAudit.Run("sc.exe", $"start {service}", 20_000);
+                    if (startCode is not (0 or 1056))
+                        throw new InvalidOperationException($"sc start {service} falhou ({startCode}): {startOut}");
+                }
             }
         },
         Restore = s =>
         {
             if (s.TweakBackup.GetValueOrDefault(id) is not string prev) return;
-            SecurityAudit.Run("sc.exe", $"config {service} start= {(prev == "3" ? "demand" : prev == "4" ? "disabled" : "auto")}", 20_000);
-            if (prev != "4") SecurityAudit.Run("sc.exe", $"start {service}", 20_000);
+            var (cfgCode, cfgOut) = SecurityAudit.Run("sc.exe", $"config {service} start= {(prev == "3" ? "demand" : prev == "4" ? "disabled" : "auto")}", 20_000);
+            if (cfgCode != 0)
+                throw new InvalidOperationException($"sc config {service} falhou ({cfgCode}): {cfgOut}");
+            if (prev != "4")
+            {
+                var (startCode, startOut) = SecurityAudit.Run("sc.exe", $"start {service}", 20_000);
+                if (startCode is not (0 or 1056))
+                    throw new InvalidOperationException($"sc start {service} falhou ({startCode}): {startOut}");
+            }
         },
     };
 
@@ -667,8 +668,8 @@ public static partial class WindowsTweaks
             if (!s.TweakBackup.ContainsKey(bk) && AcIndex(scheme, sub, setting) is int cur) { s.TweakBackup[bk] = cur.ToString(); s.Save(); }
             // TryParse: a cópia vem de um arquivo; valor ilegível volta ao padrão do Windows em vez de derrubar o ajuste.
             int value = enable ? on : (int.TryParse(s.TweakBackup.GetValueOrDefault(bk), out int prev) && prev != on ? prev : DefaultOff(on));
-            PowerCfg($"/setacvalueindex {scheme} {sub} {setting} {value}");
-            PowerCfg("/setactive scheme_current"); // aplica na hora
+            PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {value}");
+            PowerCfgChecked("/setactive scheme_current"); // aplica na hora
         },
         Restore = s =>
         {
@@ -676,9 +677,9 @@ public static partial class WindowsTweaks
             {
                 if (prev is null) continue;
                 if (SafeGuid(key[(id.Length + 1)..]) is not string scheme || !int.TryParse(prev, out int v)) continue; // valor alterado fora do app
-                PowerCfg($"/setacvalueindex {scheme} {sub} {setting} {v}");
+                PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {v}");
             }
-            PowerCfg("/setactive scheme_current");
+            PowerCfgChecked("/setactive scheme_current");
         },
     };
 
@@ -748,8 +749,7 @@ public static partial class WindowsTweaks
     {
         if (!s.TweakBackup.ContainsKey(id))
         {
-            using var read = Registry.CurrentUser.OpenSubKey(DxPath);
-            s.TweakBackup[id] = read?.GetValue("DirectXUserGlobalSettings") as string ?? "<ausente>";
+            s.TweakBackup[id] = DxSettings().GetValueOrDefault(flag) ?? "<ausente>";
             s.Save();
         }
         var d = DxSettings();
@@ -758,12 +758,23 @@ public static partial class WindowsTweaks
         k.SetValue("DirectXUserGlobalSettings", string.Concat(d.Select(kv => $"{kv.Key}={kv.Value};")));
     }
 
-    private static void RestoreDx(AppSettings s, string id)
+    private static void RestoreDx(AppSettings s, string id) => RestoreDxFlag(s, id, "VRROptimizeEnable");
+
+    private static void RestoreDxFlag(AppSettings s, string id, string flag)
     {
         if (s.TweakBackup.GetValueOrDefault(id) is not string prev) return;
         using var k = Registry.CurrentUser.CreateSubKey(DxPath);
-        if (prev == "<ausente>") k.DeleteValue("DirectXUserGlobalSettings", false);
-        else k.SetValue("DirectXUserGlobalSettings", prev);
+        if (prev.Contains('='))
+        {
+            // Backup legado com a string inteira: preserva compatibilidade ao restaurar.
+            k.SetValue("DirectXUserGlobalSettings", prev);
+            return;
+        }
+        var d = DxSettings();
+        if (prev == "<ausente>") d.Remove(flag);
+        else d[flag] = prev;
+        if (d.Count == 0) k.DeleteValue("DirectXUserGlobalSettings", false);
+        else k.SetValue("DirectXUserGlobalSettings", string.Concat(d.Select(kv => $"{kv.Key}={kv.Value};")));
     }
 
     // ------------------------------------------------------------------ interrupções da placa de vídeo (MSI)
@@ -898,6 +909,12 @@ public static partial class WindowsTweaks
     }
 
     private static string PowerCfg(string args) => Infrastructure.ProcessRunner.Run("powercfg.exe", args);
+
+    private static void PowerCfgChecked(string args)
+    {
+        var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("powercfg.exe"), args, 10_000);
+        if (code != 0) throw new InvalidOperationException($"powercfg {args} falhou ({code}): {output}".Trim());
+    }
 
     [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint action, uint param, int[] data, uint winIni);
 }

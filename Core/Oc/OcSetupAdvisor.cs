@@ -75,6 +75,8 @@ public static class OcSetupAdvisor
             return $"NVIDIA: limite de energia e teto de clock já funcionam nesta página. Referência para offset: até +{OcLimits.NvidiaMaxOffsetMhz} MHz e {OcLimits.NvidiaMaxTempC:0} °C.";
         if (g.Contains("Radeon", StringComparison.OrdinalIgnoreCase) || g.StartsWith("AMD", StringComparison.OrdinalIgnoreCase))
             return $"AMD: ajuste pelo painel do Adrenalin (Desempenho → Ajuste). Referência: até +{OcLimits.AmdGpuMaxSafeOcMhz} MHz, abaixo de {OcLimits.AmdGpuMaxTempC:0} °C.";
+        if (g.Contains("Intel", StringComparison.OrdinalIgnoreCase) || g.Contains("Arc", StringComparison.OrdinalIgnoreCase))
+            return "Intel Arc: ajuste via Intel Graphics Software → Performance Tuning (Power Limit + curva de tensão/clock). Mantenha o Resizable BAR ativo na BIOS.";
         return "GPU sem ajuste por software nesta versão.";
     }
 

@@ -221,6 +221,24 @@ public partial class MainWindow
 
         if (safe)
         {
+            var readiness = await Task.Run(DduCleaner.CheckSafeModeReadiness);
+            if (readiness.BitLockerActive && readiness.BitLockerDrive is string blDrive)
+            {
+                bool suspend = ThgDialog.Confirm("BitLocker ativo",
+                    readiness.WarningMessage + "\n\nSuspender o BitLocker por 1 reinicialização automaticamente (recomendado) para evitar a tela de chave de recuperação?",
+                    "Suspender por 1 reboot", "Cancelar", MessageBoxImage.Warning);
+                if (!suspend) return;
+                if (!await Task.Run(() => DduCleaner.SuspendBitLockerOneReboot(blDrive)))
+                {
+                    ThgDialog.Info("DDU", "Não foi possível suspender o BitLocker automaticamente. Tenha sua chave de recuperação em mãos antes de tentar de novo.", MessageBoxImage.Warning);
+                    return;
+                }
+            }
+            else if (readiness.WarningMessage != null)
+            {
+                if (!ThgDialog.Confirm("Aviso do Modo de Segurança", readiness.WarningMessage + "\n\nContinuar?", "Reiniciar no Modo de Segurança", "Cancelar", MessageBoxImage.Information))
+                    return;
+            }
             string err = DduCleaner.ScheduleSafeMode(_dduVendor, o, _settings);
             if (err.Length > 0) ThgDialog.Info("DDU", err, MessageBoxImage.Warning);
             return;

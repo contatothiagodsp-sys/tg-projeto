@@ -32,6 +32,13 @@ public partial class MainWindow
     private List<ProRow> _proRows = new();
     private bool _gmPageInit;
 
+    /// <summary>Liga o motor do Modo Jogo apenas se AutoGameMode estiver ativado.</summary>
+    private void StartGameModeEngineIfEnabled()
+    {
+        if (_settings.AutoGameMode && _gm == null)
+            StartGameModeEngine();
+    }
+
     /// <summary>Liga o motor do Modo Jogo na abertura do app (depois que o hardware e a biblioteca foram lidos).</summary>
     private async void StartGameModeEngine() =>
         await Infrastructure.UiGuard.RunAsync("gamemode", StartGameModeEngineAsync, ex => Toast("Modo Jogo", "Não foi possível iniciar: " + Err(ex), ""));
@@ -184,7 +191,7 @@ public partial class MainWindow
     {
         _settings.AutoGameMode = !_settings.AutoGameMode;
         _settings.Save();
-        StartGameModeEngine();
+        StartGameModeEngineIfEnabled();
         UpdateGameModeStatus();
     }
 
@@ -213,7 +220,8 @@ public partial class MainWindow
 
     private async Task InitDriverProfilesAsync()
     {
-        string vendor = _gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD")?.Vendor ?? "";
+        string vendor = _gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD")?.Vendor
+                     ?? _gpus.FirstOrDefault()?.Vendor ?? "";
         if (vendor == "AMD")
         {
             ProTitle.Text = "AJUSTES PRO NO AMD SOFTWARE: ADRENALIN EDITION";
@@ -224,9 +232,13 @@ public partial class MainWindow
         }
         if (vendor != "NVIDIA")
         {
-            ProIntro.Text = _gpus.Count == 0 ? "Placa de vídeo ainda sendo detectada. Abra esta página de novo em alguns segundos."
-                                             : "Perfis automáticos disponíveis para placas NVIDIA. Para AMD, esta página mostra o passo a passo no Adrenalin.";
-            ProList.Visibility = BtnProApply.Visibility = BtnProRestore.Visibility = Visibility.Collapsed;
+            ProTitle.Text = vendor == "Intel" ? "AJUSTES PRO NO INTEL GRAPHICS SOFTWARE (ARC)" : "PERFIS DO DRIVER DE VÍDEO";
+            ProIntro.Text = _gpus.Count == 0
+                ? "Placa de vídeo ainda sendo detectada. Abra esta página de novo em alguns segundos."
+                : vendor == "Intel"
+                    ? IntelGuide(_settings.HasVrr, PrimaryHz())
+                    : "Perfis automáticos disponíveis para placas NVIDIA. Para AMD/Intel, esta página mostra as recomendações no painel oficial.";
+            ProList.Visibility = BtnProApply.Visibility = BtnProRestore.Visibility = ProDlss.Visibility = Visibility.Collapsed;
             _gmPageInit = _gpus.Count > 0;
             return;
         }
@@ -254,7 +266,7 @@ public partial class MainWindow
         bool vrr = _settings.HasVrr; int hz = PrimaryHz();
         ProVrrText.Text = $"Meu monitor tem G-SYNC / FreeSync e está ligado (monitor a {hz} Hz{(vrr ? $": trava em {NvDriverProfiles.VrrCap(hz)} FPS" : "")})";
         foreach (var r in _proRows) r.Recipe = NvDriverProfiles.Describe(r.Preset, vrr, hz);
-        var states = await Task.Run(() => _proRows.Select(r => NvDriverProfiles.IsApplied(r.Preset, vrr, hz)).ToList());
+        var states = await Task.Run(() => NvDriverProfiles.AreApplied(_proRows.Select(r => r.Preset), vrr, hz));
         for (int i = 0; i < _proRows.Count; i++)
             _proRows[i].State = states[i] == true ? "PERFIL PRO ATIVO" : _proRows[i].Installed ? "INSTALADO" : "";
         if (NvDriverProfiles.Init() is string err) ProResult.Text = err;
@@ -269,7 +281,11 @@ public partial class MainWindow
             NvDriverProfiles.ForceLatestDlss = _settings.NvDlssLatest && _gpus.Any(g => g.Name.Contains("RTX", StringComparison.OrdinalIgnoreCase));
             _settings.Save();
             if (_proRows.Count > 0) await RefreshDriverStatesAsync();
-            else if (ProList.Visibility != Visibility.Visible) ProIntro.Text = AmdGuide(_settings.HasVrr, PrimaryHz());
+            else if (ProList.Visibility != Visibility.Visible)
+            {
+                string vendor = _gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD")?.Vendor ?? _gpus.FirstOrDefault()?.Vendor ?? "";
+                ProIntro.Text = vendor == "Intel" ? IntelGuide(_settings.HasVrr, PrimaryHz()) : AmdGuide(_settings.HasVrr, PrimaryHz());
+            }
         }, ex => ProResult.Text = "Não foi possível atualizar: " + Err(ex));
     }
 
@@ -328,7 +344,8 @@ public partial class MainWindow
                 text += $"\n\nAtenção: {string.Join(", ", custom)} tem perfil próprio no AMD Software, que ignora o global. Em Jogos → " +
                         $"{custom[0]}, use \"Redefinir\" (ou desligue Chill, Boost, Fluid Motion Frames e Enhanced Sync nele).";
             AmdSnapResult.Text = text;
-            try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{output}\""); } catch { }
+            var exp = Unelevated.TryStart(Unelevated.ExplorerPath, $"/select,\"{output}\"", null);
+            exp.Process?.Dispose();
         }
         catch (Exception ex)
         {
@@ -351,6 +368,18 @@ public partial class MainWindow
         "  • Anti-Lag: Ligado · Qualidade da filtragem de textura: Padrão\n" +
         (vrr ? $"  • FreeSync ligado com V-Sync e FPS travado em {NvDriverProfiles.VrrCap(hz)}\n" : "  • V-Sync: como o jogo pedir\n") +
         "  • FSR / HYPR-RX: use pelo menu do jogo quando ele tiver FSR 3/4 (fica melhor que forçar pelo driver)";
+
+    private static string IntelGuide(bool vrr, int hz) =>
+        "A Intel não expõe API de perfis por jogo para terceiros, então configure diretamente no Intel Graphics Software / Arc Control:\n\n" +
+        "COMPETITIVO (CS2, Valorant, Fortnite, Apex…)\n" +
+        "  • Low Latency Mode: Ligado + Boost (quando disponível no driver/jogo)\n" +
+        (vrr
+            ? $"  • Adaptive Sync / VRR: Ligado com limite de {NvDriverProfiles.VrrCap(hz)} FPS (Adaptive Sync Plus)\n"
+            : "  • Sync Mode / V-Sync: Desligado · priorize menor latência no jogo\n") +
+        "  • Tessellation / Texture Filtering: Desempenho (Equilibrado para nitidez)\n\n" +
+        "ALTA FIDELIDADE (Cyberpunk, Alan Wake 2…)\n" +
+        "  • XeSS / XeSS Frame Generation: ative dentro do menu gráfico do jogo sempre que disponível\n" +
+        "  • Resizable BAR na BIOS: essencial nas placas Intel Arc para evitar perda severa de desempenho";
 
     // ---------------- cache de shaders ----------------
 
@@ -377,7 +406,8 @@ public partial class MainWindow
         string? ver = _gpus.SelectMany(g => g.Sections).Where(s => s.Header == "DRIVER E BIOS")
                            .SelectMany(s => s.Children).FirstOrDefault(n => n.Header == "Versão do driver")?.Value;
         if (ver == null) return;
-        if (_settings.LastGpuDriver != null && _settings.LastGpuDriver != ver)
+        if (string.Equals(_settings.LastGpuDriver, ver, StringComparison.OrdinalIgnoreCase)) return;
+        if (_settings.LastGpuDriver != null)
         {
             ShaderHint.Text = "O driver de vídeo foi atualizado desde a última vez: limpar o cache agora evita engasgos nas primeiras partidas.";
             Toast("Driver de vídeo atualizado", "Limpe o cache de shaders em GAME › Modo Jogo para evitar engasgos.", "");

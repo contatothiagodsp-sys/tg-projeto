@@ -57,6 +57,7 @@ public partial class MainWindow
         {
             var custom = _settings.CustomGames.ToList();
             _libGames = await Task.Run(() => GameLibrary.Scan(custom));
+            _gm?.SetLibrary(_libGames);
             ApplyGameFilter();
             var byStore = _libGames.GroupBy(g => g.Store).Select(x => $"{x.Key} {x.Count()}");
             LGameCount.Text = _libGames.Count == 0

@@ -15,6 +15,26 @@ public sealed class GpuInfo
     internal IntPtr NvmlHandle { get; set; }
     internal ulong VramBytes { get; set; }
 
+    /// <summary>Leituras dinâmicas usando o snapshot unificado (NVML + LibreHardwareMonitor para NVIDIA, AMD e Intel).</summary>
+    public List<KeyValuePair<string, string>> LiveExtrasFromSnapshot(Core.Hardware.GpuTelemetrySnapshot snap)
+    {
+        var list = new List<KeyValuePair<string, string>>();
+        if (snap.PState is int p) list.Add(new("Estado de desempenho", $"P{p}"));
+        if (!string.IsNullOrWhiteSpace(snap.PerfCapText)) list.Add(new("PerfCap (limitador)", snap.PerfCapText));
+        if (snap.PowerWatts is float pw && snap.PowerLimitWatts is float lim && lim > 0)
+            list.Add(new("Consumo / limite", $"{pw:0.0} W · {100.0 * pw / lim:0} %"));
+        else if (snap.PowerWatts is float pwOnly)
+            list.Add(new("Consumo atual", $"{pwOnly:0.0} W"));
+        if (snap.CoreClockMhz is uint cc) list.Add(new("Clock GPU (ao vivo)", $"{cc:N0} MHz"));
+        if (snap.MemClockMhz is uint mc) list.Add(new("Clock memória (ao vivo)", $"{mc:N0} MHz"));
+        if (snap.HotspotTemp is float hs) list.Add(new("Hotspot", $"{hs:0.0} °C"));
+        if (snap.MemoryUtilPercent is uint mu) list.Add(new("Controlador de memória", $"{mu} %"));
+        if (snap.EncoderPercent is uint enc) list.Add(new("Encoder", $"{enc} %"));
+        if (snap.DecoderPercent is uint dec) list.Add(new("Decoder", $"{dec} %"));
+        if (!string.IsNullOrWhiteSpace(snap.PcieLink)) list.Add(new("PCIe em uso", snap.PcieLink!));
+        return list.Count > 0 ? list : LiveExtras();
+    }
+
     /// <summary>Leituras dinâmicas que o LibreHardwareMonitor não traz (P-state, PerfCap...).</summary>
     public List<KeyValuePair<string, string>> LiveExtras()
     {
@@ -90,6 +110,7 @@ public static class GpuInfoCollector
 
         string vendor = ven switch { "10DE" => "NVIDIA", "1002" => "AMD", "8086" => "Intel", _ => ven };
         var spec = GpuSpecDb.Find(ven, dev, name);
+        var caps = Core.Hardware.GpuCapabilities.Detect(name, vendor, spec?.Arch, 0);
         var dx = adapters.FirstOrDefault(a => a.VendorId.ToString("X4") == ven && a.DeviceId.ToString("X4") == dev);
 
         IntPtr h = IntPtr.Zero;
@@ -124,15 +145,15 @@ public static class GpuInfoCollector
         if (shaders > 0)
         {
             bool nv = ven == "10DE";
-            int perUnit = nv ? 128 : 64;
-            units.Add(nv ? "CUDA cores" : "Stream processors", $"{shaders:N0}");
-            units.Add(nv ? "SMs" : "Compute units", $"{shaders / perUnit}");
-            if (nv && spec != null && spec.Arch is "Blackwell" or "Ada Lovelace" or "Ampere")
+            int perUnit = caps.CoresPerUnit;
+            units.Add(nv ? "CUDA cores" : ven == "8086" ? "Xe Vector Engines" : "Stream processors", $"{shaders:N0}");
+            units.Add(caps.UnitLabel, $"{shaders / perUnit}");
+            if (nv && caps.IsRtx && spec != null && spec.Arch is "Blackwell" or "Ada Lovelace" or "Ampere" or "Turing")
             {
                 units.Add("Tensor cores", $"{shaders / perUnit * 4}");
                 units.Add("RT cores", $"{shaders / perUnit}");
             }
-            else if (!nv && spec != null && spec.Arch.StartsWith("RDNA"))
+            else if (!nv && caps.SupportsDxr && spec != null && (spec.Arch.StartsWith("RDNA") && spec.Arch != "RDNA 1" || spec.Arch.StartsWith("Xe")))
                 units.Add("Ray accelerators", $"{shaders / perUnit}");
         }
         if (spec != null)
@@ -151,7 +172,8 @@ public static class GpuInfoCollector
         if (vram == 0 && dx != null) vram = dx.DedicatedVideo;
         if (vram == 0 && reg.TryGetValue("HardwareInformation.qwMemorySize", out var q)) vram = Convert.ToUInt64(q);
         gpu.VramBytes = vram;
-        bool igpu = spec?.MemType.StartsWith("Memória do sistema") == true;
+        var memCaps = Core.Hardware.GpuCapabilities.Detect(gpu);
+        bool igpu = !memCaps.IsDiscrete || spec?.MemType.StartsWith("Memória do sistema") == true;
         if (igpu || vram < 1UL << 30) mem.Add(igpu ? "Reservada (dedicada)" : "Tamanho", Bytes(vram));
         else
         {
@@ -174,6 +196,8 @@ public static class GpuInfoCollector
         }
         if (h != IntPtr.Zero && Nvml.Bar1(h) is Nvml.Memory bar)
             mem.Add("Resizable BAR", bar.Total > 256UL * 1024 * 1024 ? $"Ativado (BAR1 {Bytes(bar.Total)})" : "Desativado");
+        else if (h == IntPtr.Zero && !igpu && GamerAudit.RebarFromWmi(name) is string rb)
+            mem.Add("Resizable BAR", rb);
 
         // ---------- Clocks ----------
         var clk = Section(gpu, "CLOCKS");
@@ -238,8 +262,9 @@ public static class GpuInfoCollector
         tech.Add("DirectX", fl switch
         {
             "12_2" => "DirectX 12 Ultimate (12_2)",
+            "12_1" or "12_0" => $"DirectX 12 ({fl.Replace('_', '.')})",
             null => "—",
-            _ => $"DirectX 12 ({fl.Replace('_', '.')})"
+            _ => $"DirectX 11 ({fl.Replace('_', '.')})"
         });
         var apis = new List<string>();
         if (ven == "10DE" && File.Exists(Path.Combine(Environment.SystemDirectory, "nvcuda.dll"))) apis.Add("CUDA");

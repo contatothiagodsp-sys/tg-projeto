@@ -42,12 +42,20 @@ public static class NetExtra
                 await Task.Delay(150, ct);
             }
             if (times.Count == 0) return new ServerPing(s.Name, s.Note, null, null);
+            double jitter = ComputeJitter(times);
             times.Sort();
             double med = times[times.Count / 2];
-            double jitter = times.Count > 1 ? times.Zip(times.Skip(1), (a, b) => Math.Abs(b - a)).Average() : 0;
             return new ServerPing(s.Name, s.Note, med, jitter);
         });
         return (await Task.WhenAll(tasks)).ToList();
+    }
+
+    internal static double ComputeJitter(IReadOnlyList<double> times)
+    {
+        if (times.Count <= 1) return 0;
+        double sum = 0;
+        for (int i = 1; i < times.Count; i++) sum += Math.Abs(times[i] - times[i - 1]);
+        return sum / (times.Count - 1);
     }
 
     /// <summary>Tempo do aperto de mão TCP (ida e volta), sem enviar dados.</summary>
@@ -167,14 +175,21 @@ public static class NetExtra
         // Valores vindos do settings.json: nome de adaptador sem aspas e só endereços IP de verdade.
         if (name.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0) return "Cópia do DNS inválida.";
         if (how != "dhcp" && how.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(a => !IPAddress.TryParse(a, out _))) return "Cópia do DNS inválida.";
-        if (how == "dhcp") SecurityAudit.Run("netsh.exe", $"interface ipv4 set dnsservers name=\"{name}\" source=dhcp", 20_000);
+        if (how == "dhcp")
+        {
+            var (c, o) = SecurityAudit.Run("netsh.exe", $"interface ipv4 set dnsservers name=\"{name}\" source=dhcp", 20_000);
+            if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
+        }
         else
         {
             var list = how.Split(',', StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < list.Length; i++)
-                SecurityAudit.Run("netsh.exe", i == 0
+            {
+                var (c, o) = SecurityAudit.Run("netsh.exe", i == 0
                     ? $"interface ipv4 set dnsservers name=\"{name}\" source=static address={list[0]} register=primary validate=no"
                     : $"interface ipv4 add dnsservers name=\"{name}\" address={list[i]} index={i + 1} validate=no", 20_000);
+                if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
+            }
         }
         SecurityAudit.Run("ipconfig.exe", "/flushdns", 10_000);
         st.TweakBackup.Remove("net.dns");

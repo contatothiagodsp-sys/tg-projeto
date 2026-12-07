@@ -145,7 +145,11 @@ public sealed class SilentDriverInstaller
             DateTime startedUtc = DateTime.UtcNow.AddMinutes(-1);
             int code = await RunVerifiedAsync(file, vendor, SilentArgs(vendor), progress, ct);
             if (vendor == "AMD" && !IsSuccessExitCode(code) && FindAmdSetup(_amdRoot, startedUtc) is string extracted)
+            {
+                if (_amdRoot.Equals(@"C:\AMD", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(extracted) is string extDir)
+                    SecureFolder.VerifyTrustedDirectory(extDir);
                 code = await RunVerifiedAsync(extracted, vendor, SilentArgs(vendor), progress, ct);
+            }
             return Summarize(displayName, code);
         }
         catch (RefusedInstallerException ex)
@@ -303,7 +307,12 @@ public static class DriverInstallers
         catch (Exception ex) { return (ex.Message, false); }
     }
 
-    private static string Publisher(PendingDriver p) => p.Vendor == "AMD" ? "Advanced Micro Devices" : "NVIDIA";
+    private static string Publisher(PendingDriver p) => p.Vendor switch
+    {
+        "AMD" => "Advanced Micro Devices",
+        "Intel" => "Intel Corporation",
+        _ => "NVIDIA",
+    };
 
     private static void VerifyHeld(PendingDriver p, FileStream hold)
     {

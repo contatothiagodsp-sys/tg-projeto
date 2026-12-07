@@ -154,7 +154,7 @@ public sealed unsafe class CorsairSdk : IDisposable
         return Encoding.UTF8.GetString(p, n);
     }
 
-    private static bool Printable(string s) => s.Length > 0 && s.All(c => c >= 0x20 && c < 0x7F);
+    private static bool Printable(string s) => s.Length > 0 && s.All(c => c >= 0x20 && (c < 0x7F || c is '™' or '®'));
 
     /// <summary>Lista os dispositivos e seus LEDs. Detecta sozinho o tamanho dos campos de texto da estrutura (64/128/256) por segurança.</summary>
     public List<CorsairDevice> ReadDevices(out string? problem)
@@ -240,8 +240,10 @@ public sealed unsafe class CorsairSdk : IDisposable
     public int SetLayerPriority(uint p) => _priority?.Invoke(p) ?? -1;
     public int ReleaseControl(CorsairDevice d) => _release?.Invoke(d.Id) ?? 1;
 
+    private readonly object _colorLock = new();
     private IntPtr _colorBuf;
     private int _colorCap;
+    private bool _disposed;
 
     /// <summary>Define a cor de cada LED do dispositivo (rgb por LED, 0–255).</summary>
     public int SetColors(CorsairDevice d, ReadOnlySpan<(byte R, byte G, byte B)> colors)
@@ -249,19 +251,23 @@ public sealed unsafe class CorsairSdk : IDisposable
         if (_setColors == null) return 1;
         int n = Math.Min(colors.Length, d.LedIds.Length);
         if (n == 0) return 0;
-        if (_colorCap < n)
+        lock (_colorLock)
         {
-            if (_colorBuf != IntPtr.Zero) Marshal.FreeHGlobal(_colorBuf);
-            _colorCap = Math.Max(n, 64);
-            _colorBuf = Marshal.AllocHGlobal(_colorCap * 8);
+            if (_disposed) return 1;
+            if (_colorCap < n)
+            {
+                if (_colorBuf != IntPtr.Zero) Marshal.FreeHGlobal(_colorBuf);
+                _colorCap = Math.Max(n, 64);
+                _colorBuf = Marshal.AllocHGlobal(_colorCap * 8);
+            }
+            byte* p = (byte*)_colorBuf;
+            for (int i = 0; i < n; i++)
+            {
+                *(uint*)(p + i * 8) = d.LedIds[i];
+                p[i * 8 + 4] = colors[i].R; p[i * 8 + 5] = colors[i].G; p[i * 8 + 6] = colors[i].B; p[i * 8 + 7] = 255;
+            }
+            return _setColors(d.Id, n, _colorBuf);
         }
-        byte* p = (byte*)_colorBuf;
-        for (int i = 0; i < n; i++)
-        {
-            *(uint*)(p + i * 8) = d.LedIds[i];
-            p[i * 8 + 4] = colors[i].R; p[i * 8 + 5] = colors[i].G; p[i * 8 + 6] = colors[i].B; p[i * 8 + 7] = 255;
-        }
-        return _setColors(d.Id, n, _colorBuf);
     }
 
     public void Disconnect()
@@ -273,7 +279,11 @@ public sealed unsafe class CorsairSdk : IDisposable
     public void Dispose()
     {
         Disconnect();
-        if (_colorBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_colorBuf); _colorBuf = IntPtr.Zero; }
+        lock (_colorLock)
+        {
+            _disposed = true;
+            if (_colorBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_colorBuf); _colorBuf = IntPtr.Zero; }
+        }
         // A DLL fica carregada até o programa fechar (descarregar com sessão ativa trava o SDK).
     }
 }

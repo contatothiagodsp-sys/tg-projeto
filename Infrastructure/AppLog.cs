@@ -109,6 +109,7 @@ public static class SettingsMigration
         s.GameProfiles ??= new();
         s.CustomGames ??= new();
         s.SuspendedPids ??= new();
+        s.SuspendedPidNames ??= new();
         s.BgCorePids ??= new();
         s.ClientDemotedPids ??= new();
         s.StoppedServices ??= new();

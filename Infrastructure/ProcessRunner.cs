@@ -15,6 +15,31 @@ internal static class ProcessRunner
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>Resolve executáveis nativos do Windows para caminho absoluto em System32/PowerShell (evita PATH hijacking).</summary>
+    public static string SystemTool(string name)
+    {
+        string file = Path.GetFileName(name);
+        if (file.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase) || file.Equals("powershell", StringComparison.OrdinalIgnoreCase))
+            return Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !file.Contains('.'))
+            file += ".exe";
+        return Path.Combine(Environment.SystemDirectory, file);
+    }
+
+    private static readonly HashSet<string> KnownSystemTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "powershell", "powershell.exe", "cmd", "cmd.exe", "netsh", "netsh.exe", "net", "net.exe",
+        "pnputil", "pnputil.exe", "sc", "sc.exe", "bcdedit", "bcdedit.exe", "shutdown", "shutdown.exe",
+        "schtasks", "schtasks.exe", "powercfg", "powercfg.exe", "ipconfig", "ipconfig.exe",
+        "gpupdate", "gpupdate.exe", "manage-bde", "manage-bde.exe", "reg", "reg.exe",
+        "dism", "dism.exe", "takeown", "takeown.exe", "icacls", "icacls.exe",
+    };
+
+    private static string ResolveExecutable(string file) =>
+        !file.Contains('\\') && !file.Contains('/') && KnownSystemTools.Contains(file)
+            ? SystemTool(file)
+            : file;
+
     /// <summary>Teto de cada saída guardada na memória (caracteres). O que passar é lido e descartado, para o programa não travar escrevendo.</summary>
     internal const int MaxOutputChars = 4 * 1024 * 1024;
 
@@ -25,6 +50,7 @@ internal static class ProcessRunner
     /// </summary>
     public static async Task<ProcessResult> RunSplitAsync(string file, string args, TimeSpan timeout, Encoding? encoding = null)
     {
+        file = ResolveExecutable(file);
         var psi = new ProcessStartInfo(file, args)
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,

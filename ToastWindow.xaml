@@ -4,24 +4,24 @@
         Title="tHg Optimization aviso" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ShowActivated="False" ResizeMode="NoResize" Focusable="False"
         SizeToContent="WidthAndHeight" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" Opacity="0">
-    <Border Background="#F2080808" BorderBrush="#40FFFFFF" BorderThickness="1" CornerRadius="4" Padding="16,12" Width="340">
+    <Border Background="#F211171F" BorderBrush="#4000E5FF" BorderThickness="1" CornerRadius="10" Padding="16,12" Width="340">
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <Border Width="34" Height="34" Background="#F5F5F5" CornerRadius="3" VerticalAlignment="Top" Margin="0,2,14,0">
+            <Border Width="34" Height="34" Background="#1A00E5FF" BorderBrush="#4000E5FF" BorderThickness="1" CornerRadius="8" VerticalAlignment="Top" Margin="0,2,14,0">
                 <TextBlock x:Name="TIcon" Text="&#xE88E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
-                           Foreground="#000000" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                           Foreground="#00E5FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <StackPanel Grid.Column="1">
-                <TextBlock x:Name="TTitle" Foreground="#F5F5F5" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13.5"
+                <TextBlock x:Name="TTitle" Foreground="#E5E7EB" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13.5"
                            FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock x:Name="TText" Foreground="#9A9A9A" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12"
+                <TextBlock x:Name="TText" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12"
                            TextWrapping="Wrap" Margin="0,3,0,0"/>
                 <Button x:Name="TUndo" Content="DESFAZER" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0" Padding="10,3" FontSize="11"
-                        Background="Transparent" Foreground="#F5F5F5" BorderBrush="#40FFFFFF" Cursor="Hand"/>
-                <TextBlock Text="tHg Optimization" Foreground="#4A4A4A" FontSize="9.5" FontWeight="Bold" Margin="0,6,0,0"/>
+                        Background="Transparent" Foreground="#00E5FF" BorderBrush="#4000E5FF" Cursor="Hand"/>
+                <TextBlock Text="tHg Optimization" Foreground="#8B95A5" FontSize="9.5" FontWeight="Bold" Margin="0,6,0,0"/>
             </StackPanel>
         </Grid>
     </Border>

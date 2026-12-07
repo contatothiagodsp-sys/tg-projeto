@@ -13,6 +13,15 @@ namespace ThgOptimization.Views;
 public sealed class SessionTrendChart : FrameworkElement
 {
     private const double LeftAxis = 42, RightPad = 14, TopGap = 14, BottomAxis = 22;
+    private static readonly Typeface UiTypeface = new("Segoe UI");
+    private static readonly DashStyle DashedStyle = CreateDashedStyle();
+
+    private static DashStyle CreateDashedStyle()
+    {
+        var s = new DashStyle(new double[] { 3, 3 }, 0);
+        s.Freeze();
+        return s;
+    }
 
     private List<SessionSummary> _sessions = new();
     private double? _baselineFps;
@@ -62,7 +71,7 @@ public sealed class SessionTrendChart : FrameworkElement
     private Brush Res(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
 
     private FormattedText Text(string text, Brush brush, double size = 10) =>
-        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, UiTypeface, size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -102,7 +111,7 @@ public sealed class SessionTrendChart : FrameworkElement
         if (_baselineFps is double baseVal)
         {
             double by = YAt(baseVal);
-            var basePen = new Pen(Res("Muted"), 1) { DashStyle = new DashStyle(new double[] { 3, 3 }, 0) };
+            var basePen = new Pen(Res("Muted"), 1) { DashStyle = DashedStyle };
             basePen.Freeze();
             dc.DrawLine(basePen, new Point(LeftAxis, by), new Point(LeftAxis + plotW, by));
             dc.DrawText(Text($"ref {baseVal:0}", Res("Faint"), 9), new Point(LeftAxis + 4, Math.Max(0, by - 12)));

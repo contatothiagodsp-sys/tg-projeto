@@ -34,8 +34,8 @@ public static class SecureFolder
     /// </summary>
     public static string Get(string sub) => Secure(Root, sub, EnsureTrusted, VerifyTrustedDirectory);
 
-    /// <summary>Pasta do usuário atual (configurações, logs, backups).</summary>
-    public static string User => Get(Path.Combine("users", WindowsIdentity.GetCurrent().User?.Value ?? "default"));
+    /// <summary>Pasta do usuário atual (configurações, logs, backups), isolada de outros usuários comuns.</summary>
+    public static string User => Secure(Root, Path.Combine("users", WindowsIdentity.GetCurrent().User?.Value ?? "default"), EnsureTrustedPrivate, VerifyTrustedDirectory);
 
     /// <summary>Protege e confere cada nível, da raiz até a pasta pedida. Só entra no cache o que passou pela conferência.</summary>
     internal static string Secure(string root, string sub, Action<string> ensure, Action<string> verify)
@@ -66,7 +66,11 @@ public static class SecureFolder
         throw new UnauthorizedAccessException($"Não foi possível garantir a proteção da pasta {dir}: {failure.Message}", failure);
     }
 
-    internal static void EnsureTrusted(string dir)
+    internal static void EnsureTrusted(string dir) => EnsureTrustedCore(dir, allowUsersRead: true);
+
+    internal static void EnsureTrustedPrivate(string dir) => EnsureTrustedCore(dir, allowUsersRead: false);
+
+    private static void EnsureTrustedCore(string dir, bool allowUsersRead)
     {
         var info = new DirectoryInfo(dir);
         if (info.Exists && (!IsTrustedOwner(info) || info.Attributes.HasFlag(FileAttributes.ReparsePoint)))
@@ -77,24 +81,24 @@ public static class SecureFolder
             info = new DirectoryInfo(dir);
         }
 
-        var sec = TrustedRules();
+        var sec = TrustedRules(allowUsersRead);
         sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
         // Criada já com as regras: em %ProgramData% um usuário comum pode escrever em pastas novas até o ACL ser trocado.
         if (!info.Exists) { info.Create(sec); return; }
         try { info.SetAccessControl(sec); }
         // O Windows recusou a dona: aplica só as regras. Se a dona atual não servir, VerifyTrustedDirectory recusa a pasta.
-        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException) { info.SetAccessControl(TrustedRules()); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException) { info.SetAccessControl(TrustedRules(allowUsersRead)); }
     }
 
-    private static DirectorySecurity TrustedRules()
+    private static DirectorySecurity TrustedRules(bool allowUsersRead = true)
     {
         var sec = new DirectorySecurity();
         sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
         foreach (var sid in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        // Usuários comuns só leem (abrir o log, por exemplo); não escrevem.
-        sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+        if (allowUsersRead)
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
         return sec;
     }
 

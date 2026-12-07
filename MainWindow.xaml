@@ -316,10 +316,18 @@
 
             <!-- ===== Barra de título (marca + página atual + botões da janela) ===== -->
             <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Margin="32,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center">
-                <Image x:Name="TitleLogo" Source="Assets/logo.png" Width="26" Height="26" Margin="0,0,8,0" VerticalAlignment="Center"
-                       RenderOptions.BitmapScalingMode="HighQuality"/>
-                <Image x:Name="TitleWordmark" Source="Assets/thg-wordmark.png" Height="15" VerticalAlignment="Center"
-                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <Image x:Name="TitleLogo" Width="26" Height="26" Margin="0,0,8,0" VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality">
+                    <Image.Source>
+                        <BitmapImage UriSource="Assets/logo.png" DecodePixelHeight="52"/>
+                    </Image.Source>
+                </Image>
+                <Image x:Name="TitleWordmark" Height="15" VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality">
+                    <Image.Source>
+                        <BitmapImage UriSource="Assets/thg-wordmark.png" DecodePixelHeight="30"/>
+                    </Image.Source>
+                </Image>
                 <TextBlock Text="OPTIMIZATION" FontWeight="Light" FontSize="13" Margin="8,1,0,0" VerticalAlignment="Center"/>
                 <TextBlock x:Name="TitlePage" Foreground="{DynamicResource Faint}" FontSize="13" Margin="16,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
@@ -369,6 +377,9 @@
                             </Grid>
                         </Border>
                         <TextBlock x:Name="SideVersion" Text="tHg Optimization" Foreground="{DynamicResource Faint}" FontSize="11" Margin="4,12,0,0"/>
+                        <CheckBox x:Name="SideAdvancedToggle" Content="Modo técnico (OC, latência, hardware)" Margin="4,8,4,0" FontSize="11"
+                                  Foreground="{DynamicResource Muted}" Click="SetAdvancedMode_Click"
+                                  ToolTip="Mostra páginas avançadas no menu (OC, Stress test, Latência, DDU, Competitivo e hardware técnico). O Modo Fácil mantém o foco gamer."/>
                     </StackPanel>
 
                     <!-- Navegação por categorias -->
@@ -625,10 +636,39 @@
                 <ScrollViewer x:Name="PageDash" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="20,8,24,20">
 
+                        <!-- Boas-vindas rápidas (primeira execução) -->
+                        <Border x:Name="DashWelcomeCard" Style="{StaticResource CardBorder}" Padding="24,18" Margin="0,0,0,16" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="BEM-VINDO AO tHg OPTIMIZATION" Style="{StaticResource Label}"/>
+                                <TextBlock Text="Como você usa este PC?" FontSize="18" FontWeight="SemiBold" Margin="0,2,0,4"/>
+                                <TextBlock Text="Escolha seu perfil para adaptar o menu lateral e ativar o essencial sem precisar configurar tudo manualmente."
+                                           Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                <WrapPanel Margin="0,0,0,12">
+                                    <RadioButton x:Name="WelcomeGamer" Style="{StaticResource Chip}" GroupName="WelcomeProfile" Content="Gamer (menu simplificado)" IsChecked="True" Margin="0,0,8,8"
+                                                 ToolTip="Mostra Visão geral, TURBO, SHIELD, Modo Jogo, Jogos, Drivers, Saúde do sistema e Limpeza"/>
+                                    <RadioButton x:Name="WelcomeEnthusiast" Style="{StaticResource Chip}" GroupName="WelcomeProfile" Content="Hardware &amp; OC (modo técnico)" Margin="0,0,8,8"
+                                                 ToolTip="Libera todas as ferramentas avançadas: Overclock, Stress test, Latência, DDU e sensores completos"/>
+                                    <RadioButton x:Name="WelcomeMaker" Style="{StaticResource Chip}" GroupName="WelcomeProfile" Content="Hardware + Maker / RGB" Margin="0,0,8,8"
+                                                 ToolTip="Inclui todas as ferramentas avançadas além de portas seriais, LCDs e iluminação RGB"/>
+                                </WrapPanel>
+                                <CheckBox x:Name="DashWelcomeAutoGm" IsChecked="True" Margin="0,0,0,14">
+                                    <TextBlock Text="Ligar Modo Jogo automático ao concluir (detecta seus jogos e otimiza o Windows em segurança)" TextWrapping="Wrap"/>
+                                </CheckBox>
+                                <WrapPanel>
+                                    <Button Style="{StaticResource PrimaryButton}" Content="COMEÇAR AGORA" Padding="20,8" Margin="0,0,8,0" Click="BtnWelcomeFinish_Click"/>
+                                    <Button Style="{StaticResource OutlineButton}" Content="PULAR" Padding="16,8" Click="BtnWelcomeSkip_Click"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
                         <!-- tHg Intelligence: estado da sessão, último diagnóstico e a recomendação principal -->
                         <Border x:Name="DashIntel" Style="{StaticResource CardBorder}" Padding="24,16" Margin="0,0,0,16">
                             <Grid>
-                                <StackPanel Margin="0,0,340,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,20,0">
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                         <TextBlock Text="tHg INTELLIGENCE" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0"/>
                                         <Border x:Name="DashIntelScorePill" CornerRadius="9" Padding="8,2" Margin="10,0,0,0" Visibility="Collapsed" Background="{DynamicResource Hover}">
@@ -641,7 +681,7 @@
                                                Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     <TextBlock x:Name="DashIntelRec" Foreground="{DynamicResource Fg}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                                 </StackPanel>
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                     <Button x:Name="BtnDashIntelEnable" ToolTip="Liga o Modo Jogo automático para reconhecer e diagnosticar as suas partidas"
                                             Style="{StaticResource PrimaryButton}" Content="LIGAR MODO JOGO" Padding="14,8" FontSize="11" Margin="0,0,8,0"
                                             Visibility="Collapsed" Click="BtnDashIntelEnable_Click" AutomationProperties.Name="Ligar Modo Jogo automático"/>
@@ -958,12 +998,16 @@
                 <ScrollViewer x:Name="PageIntel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <Grid Margin="0,0,0,20">
-                            <StackPanel Margin="0,0,230,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,20,0">
                                 <TextBlock Text="tHg Intelligence" Style="{StaticResource H1}"/>
                                 <TextBlock Text="Diagnostica antes de otimizar, mede depois e aprende com o resultado. Tudo roda neste PC, sem nuvem e sem enviar dados."
                                            Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <Button x:Name="BtnIntelDiagnose" ToolTip="Analisa a sessão de jogo mais recente e o estado deste PC" Style="{StaticResource PrimaryButton}" Content="DIAGNOSTICAR AGORA"
+                            <Button Grid.Column="1" x:Name="BtnIntelDiagnose" ToolTip="Analisa a sessão de jogo mais recente e o estado deste PC" Style="{StaticResource PrimaryButton}" Content="DIAGNOSTICAR AGORA"
                                     Padding="24,8" HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnIntelDiagnose_Click" AutomationProperties.Name="Diagnosticar agora"/>
                         </Grid>
 
@@ -987,6 +1031,8 @@
                                 <TextBlock Text="SESSÃO DE JOGO" Style="{StaticResource Label}"/>
                                 <TextBlock x:Name="IntelState" Text="Parado" FontSize="18" FontWeight="SemiBold" Margin="0,4,0,2" AutomationProperties.LiveSetting="Polite"/>
                                 <TextBlock x:Name="IntelStateSub" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+                                <Button x:Name="BtnIntelEnableGm" Style="{StaticResource PrimaryButton}" Content="LIGAR MODO JOGO AUTOMÁTICO" Padding="16,8" Margin="0,10,0,0" HorizontalAlignment="Left"
+                                        Visibility="Collapsed" Click="BtnDashIntelEnable_Click" ToolTip="Liga o Modo Jogo automático para detectar suas partidas e gravar métricas de FPS"/>
                                 <TextBlock Text="NÍVEL DE AUTOMAÇÃO" Style="{StaticResource Label}" Margin="0,16,0,6"/>
                                 <WrapPanel>
                                     <RadioButton x:Name="IntelLevelDiag" Style="{StaticResource Chip}" GroupName="IntelLevel" Content="Só diagnóstico" Tag="diagnosis" Click="IntelLevel_Click"
@@ -1118,11 +1164,15 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <Grid Margin="0,0,0,24">
-                        <StackPanel Margin="0,0,200,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,20,0">
                             <TextBlock Text="Sistema" Style="{StaticResource H1}"/>
                             <TextBlock x:Name="SystemSub" Text="Hardware e software detectados" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                         </StackPanel>
-                        <Button x:Name="BtnReport" Style="{StaticResource OutlineButton}" Content="EXPORTAR RELATÓRIO" Padding="16,8"
+                        <Button Grid.Column="1" x:Name="BtnReport" Style="{StaticResource OutlineButton}" Content="EXPORTAR RELATÓRIO" Padding="16,8"
                                 HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnReport_Click"
                                 ToolTip="Salva um relatório (HTML ou JSON) com sistema, RAM, discos, GPU, sensores e benchmarks. Números de série são omitidos."/>
                     </Grid>
@@ -1386,11 +1436,15 @@
                 <ScrollViewer x:Name="PageDriver" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <Grid Margin="0,0,0,20">
-                            <StackPanel Margin="0,0,192,0">
-                                <TextBlock Text="DRIVER" Style="{StaticResource H1}"/>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,20,0">
+                                <TextBlock Text="Drivers" Style="{StaticResource H1}"/>
                                 <TextBlock Text="Verifique, baixe e instale drivers · NVIDIA e AMD automáticos, fabricantes pela página oficial" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <Button ToolTip="Compara os drivers instalados com as versões mais novas da NVIDIA, AMD, Intel e do fabricante da placa-mãe" x:Name="BtnDrvScan" Style="{StaticResource PrimaryButton}" Content="VERIFICAR TUDO" Padding="20,8"
+                            <Button Grid.Column="1" ToolTip="Compara os drivers instalados com as versões mais novas da NVIDIA, AMD, Intel e do fabricante da placa-mãe" x:Name="BtnDrvScan" Style="{StaticResource PrimaryButton}" Content="VERIFICAR TUDO" Padding="20,8"
                                     HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnDrvScan_Click"/>
                         </Grid>
                         <Grid Height="3" Margin="0,0,0,8" Background="{DynamicResource Line}">
@@ -1423,7 +1477,7 @@
                                     <Button ToolTip="Abre a página de drivers do fabricante da placa de vídeo no navegador" x:Name="BtnDrvGpuPage" Style="{StaticResource OutlineButton}" Content="ABRIR PÁGINA OFICIAL" Padding="20,8" Margin="0,0,12,8" Click="BtnDrvGpuPage_Click"/>
                                     <Button ToolTip="Baixa e instala, sem janelas, os drivers novos encontrados. Só executa arquivo com a assinatura do fabricante. Durante a instalação, este botão cancela." x:Name="BtnDriverInstallAll" Style="{StaticResource OutlineButton}" Content="INSTALAR TUDO" Padding="20,8" Margin="0,0,12,8" Click="BtnDriverInstallAll_Click" IsEnabled="False"/>
                                 </WrapPanel>
-                                <ProgressBar x:Name="DriverProgressBar" Visibility="Collapsed" Minimum="0" Maximum="1" Height="4" Margin="0,0,0,8" AutomationProperties.Name="Progresso da instalação de drivers"/>
+                                <ProgressBar x:Name="DriverProgressBar" Style="{StaticResource SensorBar}" Visibility="Collapsed" Minimum="0" Maximum="1" Height="4" Margin="0,0,0,8" AutomationProperties.Name="Progresso da instalação de drivers"/>
                                 <TextBlock Foreground="{DynamicResource Faint}" FontSize="11" TextWrapping="Wrap">
                                     NVIDIA: o instalador é baixado do servidor oficial, a assinatura digital é conferida e um ponto de restauração é criado antes de abrir.
                                     AMD: o programa procura o instalador na página oficial do seu modelo (RX série 4000 a 9000); se o site bloquear, use ABRIR PÁGINA OFICIAL. Intel: só a página oficial.
@@ -1498,11 +1552,15 @@
                 <ScrollViewer x:Name="PageInteg" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <Grid Margin="0,0,0,20">
-                            <StackPanel Margin="0,0,192,0">
-                                <TextBlock Text="INTEGRAÇÃO" Style="{StaticResource H1}"/>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,20,0">
+                                <TextBlock Text="Iluminação RGB" Style="{StaticResource H1}"/>
                                 <TextBlock Text="Iluminação e efeitos do PC · Corsair iCUE, OpenRGB (MSI, Gigabyte, ASUS...) e Razer Chroma (em teste)" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <Button ToolTip="Conecta Razer, Corsair, OpenRGB e os demais sistemas de iluminação encontrados" x:Name="BtnLightConnect" Style="{StaticResource OutlineButton}" Content="CONECTAR TUDO" Padding="20,8"
+                            <Button Grid.Column="1" ToolTip="Conecta Razer, Corsair, OpenRGB e os demais sistemas de iluminação encontrados" x:Name="BtnLightConnect" Style="{StaticResource OutlineButton}" Content="CONECTAR TUDO" Padding="20,8"
                                     HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnLightConnect_Click"/>
                         </Grid>
 
@@ -1669,7 +1727,7 @@
                                 <TextBox x:Name="LightDiag" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="11" TextWrapping="Wrap"
                                          MinHeight="90" MaxHeight="260" VerticalScrollBarVisibility="Auto" AcceptsReturn="True"/>
                                 <TextBlock Foreground="{DynamicResource Faint}" FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0">
-                                    Se as luzes não mudarem, copie este quadro e me envie.
+                                    Se as luzes não mudarem, copie o diagnóstico abaixo para anexar ao pacote de suporte.
                                 </TextBlock>
                             </StackPanel>
                         </Border>
@@ -1745,11 +1803,11 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Margin="0,0,0,16">
-                            <TextBlock Text="GAME" Style="{StaticResource H1}"/>
+                            <TextBlock Text="Biblioteca" Style="{StaticResource H1}"/>
                             <TextBlock x:Name="LGameCount" Text="Procurando seus jogos…" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                         </StackPanel>
                         <StackPanel Grid.Row="1" Margin="0,0,0,12">
-                            <TextBox x:Name="LGameSearch" Tag="Buscar jogo…" TextChanged="LGameSearch_Changed" Margin="0,0,0,8"/>
+                            <TextBox x:Name="LGameSearch" Tag="Buscar jogo…" TextChanged="LGameSearch_Changed" Margin="0,0,0,8" AutomationProperties.Name="Buscar jogo na biblioteca"/>
                             <WrapPanel>
                                 <Button ToolTip="Procura de novo jogos instalados na Steam, Epic, Riot, EA, Ubisoft, GOG e Battle.net" x:Name="BtnScanGames" Style="{StaticResource OutlineButton}" Content="ATUALIZAR LISTA" Padding="16,8" Margin="0,0,8,0" Click="BtnScanGames_Click"/>
                                 <Button ToolTip="Adiciona à biblioteca um jogo que não foi encontrado sozinho" Style="{StaticResource OutlineButton}" Content="+ ADICIONAR .EXE" Padding="16,8" Click="BtnAddExe_Click"/>
@@ -1773,11 +1831,15 @@
                     <ScrollViewer x:Name="LDetail" Grid.Column="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,8,0">
                             <Grid Margin="0,0,0,8">
-                                <StackPanel Margin="0,0,200,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,20,0">
                                     <TextBlock x:Name="LTitle" Style="{StaticResource H1}" TextWrapping="Wrap"/>
                                     <TextBlock x:Name="LSub" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <Button ToolTip="Abre o jogo com o perfil escolhido" x:Name="BtnPlay" Style="{StaticResource PrimaryButton}" Content="JOGAR" Padding="40,16" FontSize="16"
+                                <Button Grid.Column="1" ToolTip="Abre o jogo com o perfil escolhido" x:Name="BtnPlay" Style="{StaticResource PrimaryButton}" Content="JOGAR" Padding="40,16" FontSize="16"
                                         HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnPlay_Click"/>
                             </Grid>
                             <TextBlock x:Name="LStatus" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,16"/>
@@ -2017,7 +2079,19 @@
                                     </WrapPanel>
                                     <TextBlock DockPanel.Dock="Bottom" FontSize="11" Foreground="{DynamicResource Faint}" TextWrapping="Wrap" Margin="0,8,0,0"
                                                Text="Roda do mouse: zoom · arrastar: mover · botão direito: + − Reset · laranja: CPU · azul: GPU · pontilhado: engasgo · ↑ temperatura alta · ! erro de hardware"/>
-                                    <views:SessionTimelineChart x:Name="HistoryChart"/>
+                                    <Grid>
+                                        <views:SessionTimelineChart x:Name="HistoryChart"/>
+                                        <Border x:Name="HistoryEmptyHint" Background="{DynamicResource Panel}" CornerRadius="10" Padding="20"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+                                            <StackPanel MaxWidth="360">
+                                                <TextBlock Text="Nenhuma sessão gravada ainda" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                                <TextBlock Text="Ligue o Modo Jogo automático para registrar FPS, frametime (1% low), temperaturas e eventuais engasgos quando você jogar."
+                                                           Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,12"/>
+                                                <Button Style="{StaticResource PrimaryButton}" Content="LIGAR MODO JOGO AUTOMÁTICO" Padding="16,8"
+                                                        HorizontalAlignment="Center" Click="BtnDashIntelEnable_Click"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
                                 </DockPanel>
                             </Border>
                             <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="16,12">
@@ -2041,9 +2115,9 @@
                                     </StackPanel>
                                     <TextBlock x:Name="HistoryCompareText" Foreground="{DynamicResource Muted}" FontFamily="{StaticResource Mono}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
                                     <WrapPanel Margin="0,10,0,0">
-                                        <Button Style="{StaticResource OutlineButton}" Content="EXPORTAR CSV (PRESENTMON)" Padding="12,6" FontSize="11" Margin="0,0,8,0" Click="HistoryExportCsv_Click"
+                                        <Button x:Name="BtnHistoryExportCsv" Style="{StaticResource OutlineButton}" Content="EXPORTAR CSV (PRESENTMON)" Padding="12,6" FontSize="11" Margin="0,0,8,0" Click="HistoryExportCsv_Click"
                                                 ToolTip="Salva Application, TimeInSeconds e msBetweenPresents, que o CapFrameX importa"/>
-                                        <Button Style="{StaticResource OutlineButton}" Content="SALVAR PNG" Padding="12,6" FontSize="11" Margin="0,0,8,0" Click="HistorySavePng_Click"/>
+                                        <Button x:Name="BtnHistorySavePng" Style="{StaticResource OutlineButton}" Content="SALVAR PNG" Padding="12,6" FontSize="11" Margin="0,0,8,0" Click="HistorySavePng_Click"/>
                                         <Button Style="{StaticResource OutlineButton}" Content="ABRIR CSV DO LAB" Padding="12,6" FontSize="11" Click="HistoryOpenLab_Click"
                                                 ToolTip="Abre a pasta com as gravações do Performance Lab"/>
                                     </WrapPanel>
@@ -2276,11 +2350,11 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,16,0">
-                            <TextBlock Text="Jogos" Style="{StaticResource H1}"/>
+                            <TextBlock Text="FPS estimado" Style="{StaticResource H1}"/>
                             <TextBlock x:Name="GamesSub" Text="FPS esperado no seu PC" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                         </StackPanel>
                         <TextBox x:Name="GameSearch" Grid.Column="1" Width="260" VerticalAlignment="Center"
-                                 Tag="Buscar jogo…" TextChanged="GameSearch_Changed"/>
+                                 Tag="Buscar jogo…" TextChanged="GameSearch_Changed" AutomationProperties.Name="Buscar jogo em FPS estimado"/>
                     </Grid>
 
                     <!-- Configuração -->
@@ -2600,7 +2674,7 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <StackPanel Margin="0,0,0,16">
-                        <TextBlock Text="BENCH" Style="{StaticResource H1}"/>
+                        <TextBlock Text="Benchmark" Style="{StaticResource H1}"/>
                         <TextBlock Text="Meça se uma mudança fez diferença de verdade, ou a pontuação de cada peça" Style="{StaticResource Sub}"/>
                     </StackPanel>
                     <ScrollViewer x:Name="BenchScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
@@ -3156,7 +3230,7 @@
                 <ScrollViewer x:Name="PageOptimize" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <StackPanel Margin="0,0,0,20">
-                            <TextBlock Text="OTIMIZA" Style="{StaticResource H1}"/>
+                            <TextBlock Text="Ajustes e memória" Style="{StaticResource H1}"/>
                             <TextBlock Text="Libera memória, fecha o que atrapalha e ajusta o Windows para jogos" Style="{StaticResource Sub}"/>
                         </StackPanel>
 
@@ -3185,7 +3259,7 @@
                                     </TextBlock>
                                     <TextBlock x:Name="OptResult" TextWrapping="Wrap" Margin="0,12,0,0"/>
                                 </StackPanel>
-                                <Button ToolTip="Aplica os ajustes do Windows marcados nesta página (todos podem ser desfeitos)" x:Name="BtnOptimize" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="OTIMIZA"
+                                <Button ToolTip="Limpa a memória em espera (Standby) e fecha os programas marcados na lista à esquerda" x:Name="BtnOptimize" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="OTIMIZA"
                                         FontSize="16" Padding="36,16" VerticalAlignment="Center" Click="BtnOptimize_Click"/>
                             </Grid>
                         </Border>
@@ -3260,8 +3334,12 @@
                                                                   VerticalAlignment="Top" Margin="0,1,12,0"/>
                                                         <StackPanel Grid.Column="1">
                                                             <Grid>
-                                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,190,0"/>
-                                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,0,0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,0,0">
                                                                     <TextBlock Text="{Binding AppliedBadge}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Good}" Margin="0,0,8,0"/>
                                                                     <TextBlock Text="{Binding Badge}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Muted}"/>
                                                                 </StackPanel>
@@ -3564,6 +3642,10 @@
                             <StackPanel>
                                 <TextBlock Text="MÓDULOS E HARDWARE" Style="{StaticResource Label}"/>
                                 <TextBlock x:Name="SetHwSummary" Text="Detectando o hardware…" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                <CheckBox x:Name="SetAdvancedMode" Click="SetAdvancedMode_Click" Margin="0,0,0,12"
+                                          ToolTip="Ligado: exibe OC, Stress test, Latência, DDU, Competitivo e módulos técnicos no menu lateral. Desligado: modo Fácil para quem só quer otimizar e jogar.">
+                                    <TextBlock Text="Modo técnico (exibir páginas avançadas no menu lateral)" TextWrapping="Wrap"/>
+                                </CheckBox>
                                 <CheckBox x:Name="SetShowAllModules" Click="SetShowAllModules_Click" Margin="0,0,0,12"
                                           ToolTip="Desligado: Telas LCD, Iluminação RGB, teclado AULA e Corsair só aparecem quando o aparelho é encontrado neste PC">
                                     <TextBlock Text="Mostrar todos os módulos (mesmo sem hardware compatível detectado)" TextWrapping="Wrap"/>
@@ -3646,6 +3728,19 @@
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
+
+                        <Border Style="{StaticResource CardBorder}" Margin="{StaticResource SectionGap}" Padding="24,20">
+                            <StackPanel>
+                                <TextBlock Text="SUPORTE" Style="{StaticResource Label}"/>
+                                <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                           Text="Junta num ZIP o estado do PC e os registros do tHg, para anexar ao pedir ajuda. Fica só no seu PC, sem o seu nome nem o do PC, sem chaves e sem caminhos de programas."/>
+                                <TextBox x:Name="SetSupportText" Tag="O que aconteceu? (opcional)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" Margin="0,0,0,8"
+                                         VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Descrição do problema"/>
+                                <Button Style="{StaticResource OutlineButton}" Content="GERAR PACOTE" Padding="16,8" HorizontalAlignment="Left" Click="SetSupportBundle_Click"
+                                        ToolTip="Cria o ZIP em Documentos\tHgOptimization\Suporte e abre a pasta"/>
+                                <TextBlock x:Name="SetSupportStatus" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 
@@ -3708,6 +3803,29 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Guardião de Ameaças (NIST CSF 2.0, sob demanda, 0 MB em repouso) -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16" Padding="24,20">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="GUARDIÃO DE AMEAÇAS (NIST · SOB DEMANDA)" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="ShieldGuardianHeadline" Text="Pronto para analisar processos, conexões externas, exclusões do Defender e integridade"
+                                                   FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button x:Name="BtnGuardianScan" Grid.Column="1" Style="{StaticResource OutlineButton}" Content="VERIFICAR AMEAÇAS"
+                                            ToolTip="Analisa comportamentos suspeitos (ladrões de conta, exclusões ocultas, arquivo hosts e integridade do tHg) sem consumir memória em segundo plano"
+                                            Margin="16,0,0,0" VerticalAlignment="Center" Click="BtnGuardianScan_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="ShieldGuardianSummary" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"
+                                           Text="Zero impacto em jogos: só usa memória durante a análise. Traduz sinais técnicos em explicações simples e ações seguras."/>
+                                <StackPanel x:Name="ShieldGuardianList" Margin="0,12,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+
                         <TextBlock x:Name="ShieldResult" TextWrapping="Wrap" Margin="2,0,0,16" Visibility="Collapsed"/>
 
                         <WrapPanel Margin="0,0,0,8">
@@ -3761,40 +3879,44 @@
                                     <CheckBox x:Name="GmPower" Click="GmOption_Click" Margin="0,0,0,8">
                                         <TextBlock Text="Plano Alto desempenho enquanto joga (exceto Ryzen X3D de dois CCDs)" TextWrapping="Wrap"/>
                                     </CheckBox>
-                                    <CheckBox x:Name="GmAffinity" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock x:Name="GmAffinityText" Text="Prender o jogo nos núcleos mais rápidos para jogos" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmTimer" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Pedir o timer mais fino que o Windows aceitar (alvo de 0,5 ms) enquanto joga e esvaziar a memória em espera quando faltar RAM. O efeito varia por PC e por jogo." TextWrapping="Wrap"/>
-                                    </CheckBox>
                                     <CheckBox x:Name="GmQuiet" Click="GmOption_Click" Margin="0,0,0,8">
                                         <TextBlock Text="Silenciar as notificações do Windows durante o jogo (Discord, WhatsApp, e-mail…); voltam ao fechar o jogo" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmProBalance" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Rebaixar programas de fundo que monopolizam a CPU durante o jogo (como o ProBalance do Process Lasso)" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmCloseApps" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Fechar OneDrive, Teams, Widgets e outros apps de fundo (lista do OTIMIZA)" TextWrapping="Wrap"/>
                                     </CheckBox>
                                     <CheckBox x:Name="GmMaxHz" Click="GmOption_Click" Margin="0,0,0,8">
                                         <TextBlock Text="Garantir o monitor na taxa máxima (Hz) quando o jogo abre" TextWrapping="Wrap"/>
                                     </CheckBox>
-                                    <CheckBox x:Name="GmSuspend" Click="GmOption_Click" Margin="0,0,0,4">
-                                        <TextBlock Text="Pausar estes programas durante o jogo (voltam de onde pararam ao fechar o jogo):" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <TextBox x:Name="GmSuspendList" Margin="28,0,0,8" LostFocus="GmOption_Click"/>
-                                    <CheckBox x:Name="GmEcoQos" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Modo de eficiência (EcoQoS) em navegadores, Steam/Epic e Discord enquanto o jogo roda" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmBgCores" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock x:Name="GmBgCoresText" Text="Prender Discord, navegadores, Spotify e launchers nos 2 últimos threads (prioridade abaixo do normal) e deixar o resto da CPU para o jogo" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmAvoidCpu0" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Tirar o núcleo 0 dos núcleos preferidos do jogo (avançado: reduz os núcleos do jogo, sem ganho comprovado em CPUs de CCD único)" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmServices" Click="GmOption_Click">
-                                        <TextBlock Text="Pausar SysMain e Windows Search (leitura de disco em segundo plano) durante o jogo" TextWrapping="Wrap"/>
-                                    </CheckBox>
+                                    <Expander Header="Ajustes avançados do Modo Jogo" Style="{StaticResource ThgExpander}" IsExpanded="False" Margin="0,4,0,0">
+                                        <StackPanel Margin="0,6,0,0">
+                                            <CheckBox x:Name="GmAffinity" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock x:Name="GmAffinityText" Text="Prender o jogo nos núcleos mais rápidos para jogos" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmTimer" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Pedir o timer mais fino que o Windows aceitar (alvo de 0,5 ms) enquanto joga e esvaziar a memória em espera quando faltar RAM. O efeito varia por PC e por jogo." TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmProBalance" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Rebaixar programas de fundo que monopolizam a CPU durante o jogo (como o ProBalance do Process Lasso)" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmCloseApps" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Fechar OneDrive, Teams, Widgets e outros apps de fundo (lista do OTIMIZA)" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmSuspend" Click="GmOption_Click" Margin="0,0,0,4">
+                                                <TextBlock Text="Pausar estes programas durante o jogo (voltam de onde pararam ao fechar o jogo):" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <TextBox x:Name="GmSuspendList" Margin="28,0,0,8" LostFocus="GmOption_Click"/>
+                                            <CheckBox x:Name="GmEcoQos" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Modo de eficiência (EcoQoS) em navegadores, Steam/Epic e Discord enquanto o jogo roda" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmBgCores" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock x:Name="GmBgCoresText" Text="Prender Discord, navegadores, Spotify e launchers nos 2 últimos threads (prioridade abaixo do normal) e deixar o resto da CPU para o jogo" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmAvoidCpu0" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Tirar o núcleo 0 dos núcleos preferidos do jogo (avançado: reduz os núcleos do jogo, sem ganho comprovado em CPUs de CCD único)" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmServices" Click="GmOption_Click">
+                                                <TextBlock Text="Pausar SysMain e Windows Search (leitura de disco em segundo plano) durante o jogo" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                        </StackPanel>
+                                    </Expander>
                                 </StackPanel>
                                 <Button ToolTip="Liga ou desliga o Modo Jogo automático (prepara o PC sozinho quando um jogo abre)" x:Name="BtnGameMode" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="LIGAR"
                                         FontSize="16" Padding="36,16" VerticalAlignment="Center" Click="BtnGameMode_Click"/>
@@ -4173,19 +4295,6 @@
 
                         <Border Style="{StaticResource CardBorder}" Margin="0,16,0,0" Padding="24,20">
                             <StackPanel>
-                                <TextBlock Text="SUPORTE" Style="{StaticResource Label}"/>
-                                <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                           Text="Junta num ZIP o estado do PC e os registros do tHg, para anexar ao pedir ajuda. Fica só no seu PC, sem o seu nome nem o do PC, sem chaves e sem caminhos de programas."/>
-                                <TextBox x:Name="SetSupportText" Tag="O que aconteceu? (opcional)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" Margin="0,0,0,8"
-                                         VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Descrição do problema"/>
-                                <Button Style="{StaticResource OutlineButton}" Content="GERAR PACOTE" Padding="16,8" HorizontalAlignment="Left" Click="SetSupportBundle_Click"
-                                        ToolTip="Cria o ZIP em Documentos\tHgOptimization\Suporte e abre a pasta"/>
-                                <TextBlock x:Name="SetSupportStatus" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource CardBorder}" Margin="0,16,0,0" Padding="24,20">
-                            <StackPanel>
                                 <TextBlock Text="DIAGNÓSTICO (SÓ LEITURA)" Style="{StaticResource Label}"/>
                                 <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
                                            Text="CPU, pressão de memória, DPC e ISR por CPU, adaptadores de rede e como os frames do jogo chegam à tela. Só roda quando você pede, e nada é alterado. No overlay, o item Modo de apresentação coleta sozinho, com o jogo aberto."/>
@@ -4560,11 +4669,15 @@
                 <ScrollViewer x:Name="PageApps" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <Grid Margin="0,0,0,20">
-                            <StackPanel Margin="0,0,252,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,20,0">
                                 <TextBlock Text="INSTALAR APPS" Style="{StaticResource H1}"/>
                                 <TextBlock Text="Os essenciais depois de formatar o PC · versão oficial mais recente, instalação silenciosa" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <Button ToolTip="Instala pelo winget os apps marcados" x:Name="BtnAppsInstall" Style="{StaticResource PrimaryButton}" Content="INSTALAR SELECIONADOS" Padding="20,8"
+                            <Button Grid.Column="1" ToolTip="Instala pelo winget os apps marcados" x:Name="BtnAppsInstall" Style="{StaticResource PrimaryButton}" Content="INSTALAR SELECIONADOS" Padding="20,8"
                                     HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnAppsInstall_Click"/>
                         </Grid>
                         <Grid Height="3" Margin="0,0,0,8" Background="{DynamicResource Line}">
@@ -4867,7 +4980,7 @@
                 <ScrollViewer x:Name="PageOc" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <StackPanel Margin="0,0,0,20">
-                            <TextBlock Text="OC" Style="{StaticResource H1}"/>
+                            <TextBlock Text="Overclock" Style="{StaticResource H1}"/>
                             <TextBlock Text="Ajustes da GPU, verificador de estabilidade e guia de overclock na BIOS" Style="{StaticResource Sub}"/>
                         </StackPanel>
 
@@ -5135,10 +5248,10 @@
                     </Border>
 
                     <!-- Leituras -->
-                    <UniformGrid Grid.Row="2" Columns="8" Margin="-4,0,-4,16">
+                    <UniformGrid Grid.Row="2" Columns="4" Margin="-4,0,-4,12">
                         <UniformGrid.Resources>
                             <Style TargetType="Border" BasedOn="{StaticResource CardBorder}">
-                                <Setter Property="Margin" Value="4,0"/>
+                                <Setter Property="Margin" Value="4"/>
                                 <Setter Property="Padding" Value="16"/>
                             </Style>
                             <Style x:Key="StatValue" TargetType="TextBlock" BasedOn="{StaticResource Big}">

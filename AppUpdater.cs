@@ -146,13 +146,21 @@ public static class AppUpdater
     /// <summary>Executa o instalador em silêncio (conferido de novo antes). Ele fecha o tHg, atualiza e abre a versão nova sozinho.</summary>
     public static void RunInstaller(string file, UpdateInfo u)
     {
-        // Aberto sem permitir escrita nem exclusão da conferência até o processo nascer: o arquivo executado é o arquivo conferido.
-        using var hold = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-        Infrastructure.BinaryTrust.VerifyUpdate(file, u.Sha256 ?? throw new InvalidDataException("Sem SHA-256 publicado."));
-        using var started = Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /UPDATE")
+        if (string.IsNullOrEmpty(u.Sha256)) throw new InvalidDataException("Sem SHA-256 publicado.");
+        try
         {
-            UseShellExecute = true,
-            WorkingDirectory = Path.GetDirectoryName(file)!,
-        });
+            using var proc = Infrastructure.VerifiedLaunch.Run(
+                file,
+                _ => Infrastructure.BinaryTrust.VerifyUpdate(file, u.Sha256),
+                () => Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /UPDATE")
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = Path.GetDirectoryName(file)!,
+                }));
+        }
+        catch (Infrastructure.LaunchRefusedException ex) when (ex.InnerException is InvalidDataException inv)
+        {
+            throw inv;
+        }
     }
 }

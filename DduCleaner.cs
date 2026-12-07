@@ -289,7 +289,7 @@ public static class DduCleaner
                 L($"  … Copiando {pkgs.Count} pacote(s) para {dir}");
                 foreach (var p in pkgs)
                 {
-                    var (code, output) = SecurityAudit.Run("pnputil.exe", $"/export-driver {p.Oem} \"{dir}\"", 120_000);
+                    var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/export-driver {p.Oem} \"{dir}\"", 120_000);
                     L(code == 0 ? $"  ✓ Backup de {p.Oem} ({p.Original})" : $"  ✗ Backup de {p.Oem} falhou (código {code}) {Short(output)}");
                 }
                 L($"  Pasta do backup: {dir}");
@@ -313,7 +313,7 @@ public static class DduCleaner
         foreach (var (id, name) in devs)
             Step($"remover {name}", () =>
             {
-                var (code, output) = SecurityAudit.Run("pnputil.exe", $"/remove-device \"{id}\"", 60_000);
+                var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/remove-device \"{id}\"", 60_000);
                 if (code is 0 or 3010) { removed++; L($"  ✓ {name}"); }
                 else L($"  ✗ {name}: código {code}. {Short(output)}");
                 D($"pnputil /remove-device \"{id}\" → {code}: {Short(output)}");
@@ -326,7 +326,7 @@ public static class DduCleaner
         foreach (var p in pkgs)
             Step($"apagar {p.Oem}", () =>
             {
-                var (code, output) = SecurityAudit.Run("pnputil.exe", $"/delete-driver {p.Oem} /uninstall /force", 120_000);
+                var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/delete-driver {p.Oem} /uninstall /force", 120_000);
                 if (code is 0 or 3010) { removed++; L($"  ✓ {p.Oem} ({p.Original}, {p.Class}){(code == 3010 ? " · termina de sair ao reiniciar" : "")}"); }
                 else L($"  ✗ {p.Oem} ({p.Original}): código {code}. {Short(output)}");
                 D($"pnputil /delete-driver {p.Oem} /uninstall /force → {code}: {Short(output)}");
@@ -347,11 +347,11 @@ public static class DduCleaner
                 CloseAll();
                 foreach (var svc in Services(v))
                 {
-                    var (qc, _) = SecurityAudit.Run("sc.exe", $"query \"{svc}\"", 15_000);
+                    var (qc, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("sc.exe"), $"query \"{svc}\"", 15_000);
                     if (qc != 0) { D($"serviço {svc}: não existe"); continue; }
-                    SecurityAudit.Run("sc.exe", $"stop \"{svc}\"", 30_000);
+                    SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("sc.exe"), $"stop \"{svc}\"", 30_000);
                     if (!Infrastructure.ServiceStatus.WaitStopped(svc, TimeSpan.FromSeconds(5))) D($"serviço {svc}: ainda parando depois de 5 s");
-                    var (dc, dout) = SecurityAudit.Run("sc.exe", $"delete \"{svc}\"", 30_000);
+                    var (dc, dout) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("sc.exe"), $"delete \"{svc}\"", 30_000);
                     if (dc == 0) { removed++; L($"  ✓ Serviço removido: {svc}"); } else L($"  ✗ Serviço {svc}: código {dc}. {Short(dout)}");
                 }
                 // O Windows religa o serviço cujo processo foi fechado (NVDisplay.Container, por exemplo): agora que ele saiu, fecha o que voltou.
@@ -394,7 +394,7 @@ public static class DduCleaner
                 {
                     var parts = line.Split('|');
                     string id = parts[0], name = parts.Length > 1 ? parts[1] : id, state = parts.Length > 2 && parts[2] == "OK" ? "conectado" : "antigo";
-                    var (code, _) = SecurityAudit.Run("pnputil.exe", $"/remove-device \"{id}\"", 30_000);
+                    var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/remove-device \"{id}\"", 30_000);
                     L(code is 0 or 3010 ? $"  ✓ Monitor ({state}): {name}" : $"  ✗ Monitor {name}: código {code}");
                 }
             });
@@ -672,6 +672,44 @@ public static class DduCleaner
 
     // ================================================================== Modo de Segurança
 
+    public sealed record SafeModeReadiness(bool BitLockerActive, string? BitLockerDrive, string? WarningMessage);
+
+    /// <summary>
+    /// Verifica riscos antes de agendar boot no Modo de Segurança: BitLocker ativo (exigiria chave de recuperação de 48 dígitos
+    /// após o bcdedit safeboot) e uso de PIN do Windows Hello em vez de senha.
+    /// </summary>
+    public static SafeModeReadiness CheckSafeModeReadiness()
+    {
+        string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(sysDrive, @"^[A-Za-z]:$")) sysDrive = "C:";
+        bool blActive = false;
+        try
+        {
+            var scope = new System.Management.ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption");
+            using var s = new System.Management.ManagementObjectSearcher(scope,
+                new System.Management.ObjectQuery($"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter='{sysDrive}'"));
+            using var res = s.Get();
+            foreach (System.Management.ManagementObject mo in res)
+                using (mo)
+                    if (Convert.ToInt32(mo["ProtectionStatus"] ?? 0) == 1)
+                        blActive = true;
+        }
+        catch { }
+
+        string msg = blActive
+            ? $"O BitLocker está ativo na unidade {sysDrive}. Entrar no Modo de Segurança com o BitLocker ligado pode exigir a chave de recuperação de 48 dígitos na inicialização.\n\n" +
+              "Também lembre que o PIN do Windows Hello não funciona no Modo de Segurança: é necessário saber a senha da sua conta Microsoft ou local."
+            : "Lembrete importante: o PIN do Windows Hello pode não funcionar no Modo de Segurança. Certifique-se de lembrar a senha da sua conta Microsoft ou conta local antes de reiniciar.";
+        return new SafeModeReadiness(blActive, blActive ? sysDrive : null, msg);
+    }
+
+    public static bool SuspendBitLockerOneReboot(string drive)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(drive, @"^[A-Za-z]:$")) return false;
+        var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("manage-bde.exe"), $"-protectors -disable {drive} -RebootCount 1", 15_000);
+        return code == 0;
+    }
+
     private const string RunOnce = @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
 
     /// <summary>
@@ -683,14 +721,14 @@ public static class DduCleaner
     {
         st.DduPending = JsonSerializer.Serialize(new DduJob(v, o));
         st.Save();
-        var (code, output) = SecurityAudit.Run("bcdedit.exe", "/set {current} safeboot minimal", 30_000);
+        var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), "/set {current} safeboot minimal", 30_000);
         if (code != 0) { st.DduPending = null; st.Save(); return $"O Windows não aceitou iniciar no Modo de Segurança: {output.Trim()}"; }
         using (var k = Registry.LocalMachine.CreateSubKey(RunOnce))
         {
             k.SetValue("*tHgSafeExit", $"\"{Environment.SystemDirectory}\\bcdedit.exe\" /deletevalue {{current}} safeboot");
             k.SetValue("*tHgDDU", $"\"{Environment.ProcessPath}\" --ddu");
         }
-        SecurityAudit.Run("shutdown.exe", "/r /t 5 /c \"tHg Optimization: reiniciando no Modo de Segurança para limpar o driver de vídeo\"", 15_000);
+        SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("shutdown.exe"), "/r /t 5 /c \"tHg Optimization: reiniciando no Modo de Segurança para limpar o driver de vídeo\"", 15_000);
         return "";
     }
 
@@ -708,7 +746,7 @@ public static class DduCleaner
     {
         bool safe = InSafeMode;
         st.DduPending = null; st.Save();
-        if (safe) SecurityAudit.Run("bcdedit.exe", "/deletevalue {current} safeboot", 30_000);
+        if (safe) SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), "/deletevalue {current} safeboot", 30_000);
 
         bool installer = o.InstallerPath is string path && File.Exists(path);
         // Só abre (ou agenda) o instalador guardado se ele ainda for o mesmo arquivo baixado e assinado pelo fabricante.
@@ -739,9 +777,9 @@ public static class DduCleaner
         }
 
         if (finish == DduFinish.Restart)
-            SecurityAudit.Run("shutdown.exe", "/r /t 10 /c \"tHg Optimization: limpeza concluída, reiniciando\"", 15_000);
+            SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("shutdown.exe"), "/r /t 10 /c \"tHg Optimization: limpeza concluída, reiniciando\"", 15_000);
         else if (finish == DduFinish.Shutdown)
-            SecurityAudit.Run("shutdown.exe", "/s /t 10 /c \"tHg Optimization: limpeza concluída, desligando para a troca da placa\"", 15_000);
+            SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("shutdown.exe"), "/s /t 10 /c \"tHg Optimization: limpeza concluída, desligando para a troca da placa\"", 15_000);
     }
 
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);

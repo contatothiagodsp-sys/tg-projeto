@@ -69,7 +69,8 @@ public static class BinaryTrust
     private static SignerIdentity ReadSigner(string path)
     {
 #pragma warning disable SYSLIB0057
-        using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
+        using var raw = X509Certificate.CreateFromSignedFile(path);
+        using var cert = new X509Certificate2(raw);
 #pragma warning restore SYSLIB0057
         return new(cert.Subject, KeyIdOf(cert));
     }

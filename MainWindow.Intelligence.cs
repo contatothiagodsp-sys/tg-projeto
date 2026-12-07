@@ -90,6 +90,7 @@ public partial class MainWindow
         int before = _intelSelfLevel;
         _intelSelfLevel = level;
         _ovEffective = null; // o overlay recalcula os itens pelo perfil em vigor
+        if (_overlayTimer != null) _overlayTimer.Interval = MonitorProfiles.Interval(Profile);
         if (level >= 2 && !_intelPausedTimers)
         {
             _intelPausedTimers = Infrastructure.TimerRegistry.PauseNonEssential() > 0;
@@ -220,6 +221,7 @@ public partial class MainWindow
         else if (intel.LastSkipReason is string skip && c.Current == null) sub += (sub.Length > 0 ? " " : "") + skip;
         if (intel.SelfImpactLevel > 0) sub += $" Coleta reduzida (o tHg estava em {intel.SelfCpuPercent.ToString("0.0", IntelPt)}% da CPU).";
         IntelStateSub.Text = sub;
+        if (BtnIntelEnableGm != null) BtnIntelEnableGm.Visibility = !_settings.AutoGameMode && c.Current == null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SyncIntelLevel()

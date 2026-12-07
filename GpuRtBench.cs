@@ -468,9 +468,10 @@ void Main(uint3 id : SV_DispatchThreadID)
             fence = K(device.CreateFence(0, FenceFlags.None));
             queue.GetTimestampFrequency(out ulong tsFreq);
 
-            var swap = K(factory.CreateSwapChainForHwnd(queue, hwnd,
+            using var swap1 = K(factory.CreateSwapChainForHwnd(queue, hwnd,
                 new SwapChainDescription1((uint)Width, (uint)Height, Format.R8G8B8A8_UNorm, false, Usage.RenderTargetOutput, 2,
-                                          Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Ignore, SwapChainFlags.None)).QueryInterface<IDXGISwapChain3>());
+                                          Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Ignore, SwapChainFlags.None)));
+            var swap = K(swap1.QueryInterface<IDXGISwapChain3>());
             factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
             var backBuffers = new[] { K(swap.GetBuffer<ID3D12Resource>(0)), K(swap.GetBuffer<ID3D12Resource>(1)) };
 
@@ -666,6 +667,7 @@ void Main(uint3 id : SV_DispatchThreadID)
                     tlasInputs.InstanceDescriptions = instUpload[slot].GPUVirtualAddress;
                     cl.BuildRaytracingAccelerationStructure(new BuildRaytracingAccelerationStructureDescription(tlas.GPUVirtualAddress, tlasInputs, 0, tlasScratch.GPUVirtualAddress));
                     cl.ResourceBarrierUnorderedAccessView(tlas);
+                    cl.ResourceBarrierUnorderedAccessView(tlasScratch);
 
                     cl.SetComputeRootSignature(rootSig);
                     cl.SetDescriptorHeaps(heap);
@@ -678,6 +680,8 @@ void Main(uint3 id : SV_DispatchThreadID)
                     cl.SetComputeRootDescriptorTable(6, heap.GetGPUDescriptorHandleForHeapStart());
                     cl.Dispatch((uint)((Width + 7) / 8), (uint)((Height + 7) / 8), 1);
                     cl.ResourceBarrierUnorderedAccessView(output);
+                    cl.ResourceBarrierUnorderedAccessView(tlas);
+                    cl.ResourceBarrierUnorderedAccessView(tlasScratch);
 
                     // Mostra na janela a ~30 Hz (cópia barata); o resto dos frames só é calculado.
                     double now = clock.Elapsed.TotalSeconds;

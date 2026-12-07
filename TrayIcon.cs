@@ -72,7 +72,9 @@ public sealed class TrayIcon : IDisposable
 
     public void SetTip(string tip)
     {
-        _tip = tip.Length > 127 ? tip[..127] : tip;
+        string next = tip.Length > 127 ? tip[..127] : tip;
+        if (next == _tip) return;
+        _tip = next;
         if (!_added) return;
         var d = Data(NIF_TIP | NIF_SHOWTIP);
         Shell_NotifyIcon(NIM_MODIFY, ref d);

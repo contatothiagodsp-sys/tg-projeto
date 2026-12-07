@@ -29,11 +29,11 @@ public sealed class ResilientHttpHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         if (request.Method != HttpMethod.Get && request.Method != HttpMethod.Head || request.RequestUri is null)
-            return await base.SendAsync(request, ct);
+            return await base.SendAsync(request, ct).ConfigureAwait(false);
         var pipeline = PerHost.GetOrAdd(request.RequestUri.Host, _ => Build());
         try
         {
-            return await pipeline.ExecuteAsync(async token => await base.SendAsync(request, token), ct);
+            return await pipeline.ExecuteAsync(async token => await base.SendAsync(request, token).ConfigureAwait(false), ct).ConfigureAwait(false);
         }
         catch (BrokenCircuitException)
         {

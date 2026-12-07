@@ -50,8 +50,8 @@ public partial class MainWindow : Window
     private bool _overlayReady;
     private const int HotkeyId = 0x5245; // "RE"
 
-    // BENCH
-    private readonly BenchRenderer _bench = new();
+    // BENCH (alocação preguiçosa: só cria o buffer de render quando a página Benchmark ou OC usar)
+    private BenchRenderer? _bench;
     private System.Windows.Media.Imaging.WriteableBitmap? _benchBitmap;
     private CancellationTokenSource? _benchCts;
     private DispatcherTimer? _benchTimer;
@@ -96,7 +96,8 @@ public partial class MainWindow : Window
         UI.Services.UiFeedback.Register();
         PageCpu.DataContext = _cpuVm;
         ThemeManager.Changed += OnThemeChanged;
-        ThemeManager.SetMode(_settings.ThemeMode);
+        if (ThemeManager.Mode != _settings.ThemeMode) ThemeManager.SetMode(_settings.ThemeMode);
+        else OnThemeChanged();
         ShowPage("PageDash");
 
         // Sensores: a página começa vazia e é preenchida quando a detecção do hardware termina (LoadHardwareAsync).
@@ -105,7 +106,6 @@ public partial class MainWindow : Window
 
         InitWhatsNew();
         InitBenchLab();
-        InitBench();
         InitNavExtras();
         InitAreas();
         ApplyHardwareVisibility(); // resultado salvo do último scan; o novo roda em segundo plano
@@ -117,7 +117,9 @@ public partial class MainWindow : Window
         RefreshDrives();
         TitlePage.Text = "Visão geral";
         DashHero.DataContext = _dashVm;
+        InitWelcomeCard();
         UpdateDashboard();
+        UpdateSideStatus();
 
         // A janela aparece já; as coletas pesadas (WMI, sensores, GPU) rodam em paralelo fora da thread da janela.
         Loaded += async (_, _) =>
@@ -161,13 +163,24 @@ public partial class MainWindow : Window
             _gm?.Dispose();
             _fanEngine?.Stop(TimeSpan.FromSeconds(1)); // antes do _monitor.Dispose, que devolve as fans à BIOS
             // Só cancela: quem criou cada um o descarta ao terminar, no finally da própria operação.
-            _stress.Stop(); _burn.Stop(); _benchCts?.Cancel(); _gameBenchCts?.Cancel(); _ocCts?.Cancel(); _netCts?.Cancel(); _labStop?.Cancel(); _gameFetch?.Cancel();
+            _stress.Stop(); _burn.Stop(); _gpuBench?.Cancel(); _benchCts?.Cancel(); _gameBenchCts?.Cancel(); _ocCts?.Cancel(); _netCts?.Cancel(); _labStop?.Cancel(); _gameFetch?.Cancel();
+            _drvCts?.Cancel(); _drvInstallAllCts?.Cancel();
             _overlay?.Close();
             _toast?.Close();
             _frames.Dispose();
-            UnregisterHotKey(new System.Windows.Interop.WindowInteropHelper(this).Handle, HotkeyId);
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                UnregisterHotKey(hwnd, HotkeyId);
+                System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.RemoveHook(HotkeyHook);
+            }
             UnregisterLabHotkey();
             ShutdownInteg();
+            _tlHub?.Dispose();
+            CloseLcdSerialSessions();
+            foreach (var s in _lcdScreens) s.Tl?.Dispose();
+            _lcdScreens.Clear();
+            if (GpuLive.ItemsSource is ListCollectionView gpuView) gpuView.DetachFromSourceCollection();
             _launchCts?.Cancel();
             foreach (var cts in _tweakReads.Values) cts.Cancel();
             _monitor.Dispose();
@@ -274,7 +287,7 @@ public partial class MainWindow : Window
             try { AutoApplyOcProfile(); } catch (Exception ex) { Infrastructure.AppLog.Warn("oc", ex); }
             UpdateDashboard();
             if (PageTurbo.IsVisible) _ = RunTurboAuditAsync(); // a GPU chegou depois do diagnóstico: refaz com ela
-            StartGameModeEngine();
+            StartGameModeEngineIfEnabled();
             StartAulaAuto();
             StartBackgroundAudits();
             StartUpdateCheck();
@@ -420,6 +433,7 @@ public partial class MainWindow : Window
 
     private void ShowPage(string name)
     {
+        if (name == "PageBench") EnsureBenchInitialized();
         foreach (var p in new FrameworkElement[] { PageDash, PageTurbo, PageShield, PageSettings, PageComp, PageGameMode, PageHistory, PageDdu, PageLatency, PageClean, PageFans, PageLcd, PageUsb, PageSystem, PageSensors, PageCpu, PageGpu, PageGames, PageBottleneck, PageOverlay, PageBench, PageOptimize, PageOc, PageInteg, PageLauncher, PageDriver, PageStartup, PageApps, PageMakerPorts, PageMakerDrv, PageDisks, PageEnergy, PageNet, PageStress, PageIntel, PageIntelGames, PageIntelPc })
             p.Visibility = p.Name == name ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -446,46 +460,56 @@ public partial class MainWindow : Window
 
     private Infrastructure.TickGuard _tick = null!;
 
+    private bool _mainTickBusy;
+
     /// <summary>O tique de 1 s da janela. Roda dentro do TickGuard: nenhuma exceção daqui chega ao Dispatcher.</summary>
     private async Task MainTickAsync()
     {
-        if (_closed) return;
-        // Durante a cena de GPU as leituras de sensores (NVML/driver) ficam pausadas: cada consulta trava o driver
-        // por um instante e aparecia como engasgo no 1% low do benchmark.
-        _tick.Step("fans", FanUiTick); // as curvas rodam sozinhas no FanEngine; aqui só o que é da tela
-        if (GpuBenchActive) return;
-        _tick.Step("sessão de jogo", () => _gm?.SampleSession(_monitor, _frames)); // antes dos retornos do modo leve: a linha do tempo é por segundo
-        _tick.Step("intelligence", IntelTick); // máquina de estados da sessão e consumo do próprio tHg; nada pesado roda aqui
-        if (PageDash.IsVisible) _tick.Step("painel: sessão", UpdateDashSession);
-        // Modo leve (janela escondida/minimizada ou jogo rodando): só CPU, GPU e memória, a cada 2 s.
-        // Testes de stress e a página de sensores sempre leem tudo.
-        bool busyTest = _stress.Running || _gpuBurnOn;
-        // Outro programa em foco (um jogo, mesmo fora da biblioteca) também conta: nada de ler discos e placa-mãe
-        // enquanto você joga com o tHg aberto no segundo monitor.
-        bool hidden = !IsVisible || WindowState == WindowState.Minimized;
-        _tick.Step("memória", () => TrimMemoryIfIdle(hidden, busyTest || TestRunning || AnyBenchRunning || _gm?.Active == true));
-        bool light = !busyTest && !PageSensors.IsVisible && !PageCpu.IsVisible && (hidden || !IsActive || _gm?.Active == true);
-        _lightTick++;
-        _tick.Step("medição de quadros", ManageFrameMonitor);
-        // Na bandeja sem ninguém usando os sensores (overlay, telas LCD, curvas de fan, RGB por temperatura): 1 leitura a cada 10 s.
-        bool idle = hidden && !busyTest && SensorsIdle();
-        _tick.Step("ritmo da janela", () => ApplyVisualActivity(idle));
-        if (light && _lightTick % UiThrottle.SensorReadEvery(idle) != 0) return;
-        // Leitura do hardware em segundo plano: a janela, o overlay e as telas LCD não param a cada segundo.
-        // Se a leitura falhar, as telas abaixo ainda desenham com a última leitura boa.
-        await _tick.StepAsync("sensores", () => _monitor.RefreshAsync(light));
-        if (_closed || !IsLoaded) return; // janela fechou durante a leitura
-        // Nada da janela para desenhar: o overlay e o Modo Jogo têm os próprios timers.
-        if (light && UiThrottle.SkipWindowDraw(hidden, _gm?.Active == true, IsActive, PageBottleneck.IsVisible || _bnSession != null)) return;
-        if (PageSensors.IsVisible) _tick.Step("página de sensores", RefreshSensorsPage);
-        _tick.Step("painel de stress", UpdateStressPanel);
-        _tick.Step("GPU ao vivo", UpdateGpuLive);
-        if (PageCpu.IsVisible) _ = _tick.StepAsync("página da CPU", _cpuVm.RefreshAsync); // o ao vivo sai já; a energia termina sozinha, sem segurar o tique
-        _tick.Step("aviso de sensores da CPU", UpdateCpuSensorWarning);
-        _tick.Step("painel: amostra", CollectDashSample);
-        _tick.Step("gargalo", UpdateBottleneck);
-        if (PageBench.IsVisible) _tick.Step("benchmark ao vivo", UpdateBenchLive);
-        if (PageOptimize.IsVisible) _tick.Step("memória em uso", UpdateRamStatus);
+        if (_closed || _mainTickBusy) return;
+        _mainTickBusy = true;
+        try
+        {
+            // Durante a cena de GPU as leituras de sensores (NVML/driver) ficam pausadas: cada consulta trava o driver
+            // por um instante e aparecia como engasgo no 1% low do benchmark.
+            _tick.Step("fans", FanUiTick); // as curvas rodam sozinhas no FanEngine; aqui só o que é da tela
+            if (GpuBenchActive) return;
+            _tick.Step("sessão de jogo", () => _gm?.SampleSession(_monitor, _frames)); // antes dos retornos do modo leve: a linha do tempo é por segundo
+            _tick.Step("intelligence", IntelTick); // máquina de estados da sessão e consumo do próprio tHg; nada pesado roda aqui
+            if (PageDash.IsVisible) _tick.Step("painel: sessão", UpdateDashSession);
+            // Modo leve (janela escondida/minimizada ou jogo rodando): só CPU, GPU e memória, a cada 2 s.
+            // Testes de stress e a página de sensores sempre leem tudo.
+            bool busyTest = _stress.Running || _gpuBurnOn;
+            // Outro programa em foco (um jogo, mesmo fora da biblioteca) também conta: nada de ler discos e placa-mãe
+            // enquanto você joga com o tHg aberto no segundo monitor.
+            bool hidden = !IsVisible || WindowState == WindowState.Minimized;
+            _tick.Step("memória", () => TrimMemoryIfIdle(hidden, busyTest || TestRunning || AnyBenchRunning || _gm?.Active == true));
+            bool light = !busyTest && !PageSensors.IsVisible && !PageCpu.IsVisible && (hidden || !IsActive || _gm?.Active == true);
+            _lightTick++;
+            _tick.Step("medição de quadros", ManageFrameMonitor);
+            // Na bandeja sem ninguém usando os sensores (overlay, telas LCD, curvas de fan, RGB por temperatura): 1 leitura a cada 10 s.
+            bool idle = hidden && !busyTest && SensorsIdle();
+            _tick.Step("ritmo da janela", () => ApplyVisualActivity(idle));
+            if (light && _lightTick % UiThrottle.SensorReadEvery(idle) != 0) return;
+            // Leitura do hardware em segundo plano: a janela, o overlay e as telas LCD não param a cada segundo.
+            // Se a leitura falhar, as telas abaixo ainda desenham com a última leitura boa.
+            await _tick.StepAsync("sensores", () => _monitor.RefreshAsync(light));
+            if (_closed || !IsLoaded) return; // janela fechou durante a leitura
+            var primary = _gpus.FirstOrDefault();
+            _gpuSnap = await Task.Run(() => Core.Hardware.GpuTelemetryBridge.Read(_monitor.Rows, primary, pollNvml: true));
+            if (_closed || !IsLoaded) return;
+            // Nada da janela para desenhar: o overlay e o Modo Jogo têm os próprios timers.
+            if (light && UiThrottle.SkipWindowDraw(hidden, _gm?.Active == true, IsActive, PageBottleneck.IsVisible || _bnSession != null)) return;
+            if (PageSensors.IsVisible) _tick.Step("página de sensores", RefreshSensorsPage);
+            _tick.Step("painel de stress", UpdateStressPanel);
+            _tick.Step("GPU ao vivo", UpdateGpuLive);
+            if (PageCpu.IsVisible) _ = _tick.StepAsync("página da CPU", _cpuVm.RefreshAsync); // o ao vivo sai já; a energia termina sozinha, sem segurar o tique
+            _tick.Step("aviso de sensores da CPU", UpdateCpuSensorWarning);
+            _tick.Step("painel: amostra", CollectDashSample);
+            _tick.Step("gargalo", UpdateBottleneck);
+            if (PageBench.IsVisible) _tick.Step("benchmark ao vivo", UpdateBenchLive);
+            if (PageOptimize.IsVisible) _tick.Step("memória em uso", UpdateRamStatus);
+        }
+        finally { _mainTickBusy = false; }
     }
 
     /// <summary>A janela fechou: tiques que já estavam na fila não tocam em subsistemas desligados.</summary>
@@ -634,9 +658,12 @@ public partial class MainWindow : Window
         GpuSections.ItemsSource = g.Sections;
 
         // Sensores do LibreHardwareMonitor deste hardware, em ordem fixa (clock, temperatura, carga...).
+        if (GpuLive.ItemsSource is ListCollectionView prevView)
+            prevView.DetachFromSourceCollection();
+        string targetNorm = Core.Hardware.GpuTelemetryBridge.NormalizeGpuName(g.Name);
         var live = new ListCollectionView(_monitor.Rows)
         {
-            Filter = o => ((SensorRow)o).Hardware == g.Name
+            Filter = o => Core.Hardware.GpuTelemetryBridge.MatchesGpu(((SensorRow)o).Hardware, targetNorm)
         };
         live.SortDescriptions.Add(new SortDescription(nameof(SensorRow.Order), ListSortDirection.Ascending));
         live.SortDescriptions.Add(new SortDescription(nameof(SensorRow.Name), ListSortDirection.Ascending));
@@ -644,17 +671,21 @@ public partial class MainWindow : Window
         GpuExtras.ItemsSource = g.LiveExtras();
     }
 
+    private volatile Core.Hardware.GpuTelemetrySnapshot _gpuSnap = Core.Hardware.GpuTelemetrySnapshot.Empty;
+
+    internal Core.Hardware.GpuTelemetrySnapshot CurrentGpuSnapshot() => _gpuSnap;
+
     private void UpdateGpuLive()
     {
         // Barra lateral: GPU principal (dedicada = primeira da lista).
         if (_gpus.Count > 0)
         {
-            var load = _monitor.Rows.FirstOrDefault(r => r.Hardware == _gpus[0].Name && r.Type == SensorType.Load
-                                                         && r.Name == "GPU Core");
-            SideGpuTemp.Text = MainGpuTemp() is float t ? $"{t:0.#} °C" : "—";
-            SideGpuLoad.Text = load?.RawValue is float l ? $"{l:0} %" : "—";
+            var snap = _gpuSnap;
+            SideGpuTemp.Text = (snap.CoreTemp ?? MainGpuTemp()) is float t ? $"{t:0.#} °C" : "—";
+            SideGpuLoad.Text = (snap.LoadPercent ?? MainGpuLoad()) is float l ? $"{l:0} %" : "—";
         }
-        if (_gpu != null && PageGpu.IsVisible) GpuExtras.ItemsSource = _gpu.LiveExtras();
+        if (_gpu != null && PageGpu.IsVisible)
+            GpuExtras.ItemsSource = _gpu.NvmlHandle != IntPtr.Zero ? _gpu.LiveExtras() : _gpu.LiveExtrasFromSnapshot(_gpuSnap);
         if (!UiThrottle.SkipTrayTip(PageSensors.IsVisible, PageDash.IsVisible))
             _tray?.SetTip($"tHg Optimization · CPU {SideTemp.Text} · GPU {SideGpuTemp.Text}" + (_gm?.Active == true ? " · Modo Jogo ativo" : ""));
     }
@@ -926,8 +957,12 @@ public partial class MainWindow : Window
 
     // ---------------- BENCH ----------------
 
-    private void InitBench()
+    private BenchRenderer EnsureBenchRenderer() => _bench ??= new BenchRenderer();
+
+    private void EnsureBenchInitialized()
     {
+        EnsureBenchRenderer();
+        if (_benchBitmap != null) return;
         _benchBitmap = new System.Windows.Media.Imaging.WriteableBitmap(BenchRenderer.Width, BenchRenderer.Height, 96, 96,
                                                                        PixelFormats.Bgra32, null);
         BenchImage.Source = _benchBitmap;
@@ -939,6 +974,7 @@ public partial class MainWindow : Window
 
     private async void BtnBench_Click(object sender, RoutedEventArgs e)
     {
+        EnsureBenchInitialized();
         if (BenchRunning) { _benchCts!.Cancel(); return; }
         if (TestRunning || _gameBenchRunning) { BenchHint.Text = "Pare o outro teste antes de rodar o benchmark."; return; }
 
@@ -969,14 +1005,14 @@ public partial class MainWindow : Window
             {
                 _benchPhase = $"Multi-core · {threads} threads";
                 _benchPhaseStart = DateTime.Now;
-                var r = await Task.Run(() => _bench.Run(threads, minDuration, ct), ct);
+                var r = await Task.Run(() => _bench!.Run(threads, minDuration, ct), ct);
                 if (!ct.IsCancellationRequested) { mt = r.Score; BenchMt.Text = $"{r.Score:N0}"; }
             }
             if (!ct.IsCancellationRequested && mode is "st" or "both")
             {
                 _benchPhase = "Single-core · 1 thread";
                 _benchPhaseStart = DateTime.Now;
-                var r = await Task.Run(() => _bench.Run(1, minDuration, ct), ct);
+                var r = await Task.Run(() => _bench!.Run(1, minDuration, ct), ct);
                 if (!ct.IsCancellationRequested) { st = r.Score; BenchSt.Text = $"{r.Score:N0}"; }
             }
         }
@@ -1028,8 +1064,9 @@ public partial class MainWindow : Window
     /// <summary>Copia a imagem parcial e desenha o contorno dos blocos que cada thread está renderizando.</summary>
     private void UpdateBenchView()
     {
-        _benchBitmap!.WritePixels(new Int32Rect(0, 0, BenchRenderer.Width, BenchRenderer.Height),
-                                  _bench.Pixels, BenchRenderer.Width * 4, 0);
+        if (_bench == null || _benchBitmap == null) return;
+        _benchBitmap.WritePixels(new Int32Rect(0, 0, BenchRenderer.Width, BenchRenderer.Height),
+                                 _bench.Pixels, BenchRenderer.Width * 4, 0);
 
         BenchBuckets.Children.Clear();
         var active = _bench.Active;
@@ -1223,35 +1260,50 @@ public partial class MainWindow : Window
     // ----- USB e portas COM -----
 
     private List<UsbDevice> _usb = new();
+    private int _usbScanVer;
 
-    private void ScanUsb()
+    private async void ScanUsb()
     {
+        int ver = ++_usbScanVer;
+        bool showAll = UsbShowAll.IsChecked == true;
         try
         {
-            _usb = UsbCleaner.List();
+            var (list, comResult, comErr) = await Task.Run(() =>
+            {
+                var devices = UsbCleaner.List();
+                (List<int> Reserved, List<int> InUse)? com = null;
+                string? err = null;
+                try { com = UsbCleaner.ComStatus(); }
+                catch (Exception ex) { err = Err(ex); }
+                return (devices, com, err);
+            });
+            if (ver != _usbScanVer || _closed) return;
+            _usb = list;
+
+            static bool Relevant(UsbDevice d) => d.Port != null || d.Maker != null;
+            var connected = _usb.Where(d => d.Present && Relevant(d)).ToList();
+            UsbConnected.Text = connected.Count == 0 ? "Nenhuma placa ou porta serial conectada."
+                              : string.Join("\n", connected.Select(d => $"{d.Port ?? "—"} · {d.Name}"));
+
+            var shown = _usb.Where(d => !d.Present && (showAll || Relevant(d))).ToList();
+            UsbList.ItemsSource = shown;
+            int ghosts = _usb.Count(d => !d.Present);
+            UsbSummary.Text = shown.Count == 0
+                ? "Nenhum registro antigo encontrado."
+                : $"{shown.Count} registros antigos na lista ({ghosts} dispositivos ausentes no total).";
+
+            if (comResult is { } cr)
+            {
+                string R(IEnumerable<int> l) => l.Any() ? string.Join(", ", l.Select(n => $"COM{n}")) : "nenhum";
+                UsbComDb.Text = $"{cr.Reserved.Count} reservados: {R(cr.Reserved)}\nEm uso agora: {R(cr.InUse)}";
+            }
+            else if (comErr != null)
+            {
+                UsbComDb.Text = comErr;
+            }
+            BtnComDbRestore.IsEnabled = _settings.ComDbBackup != null;
         }
-        catch (Exception ex) { UsbResult.Text = $"Não foi possível listar os dispositivos: {Err(ex)}"; return; }
-
-        static bool Relevant(UsbDevice d) => d.Port != null || d.Maker != null;
-        var connected = _usb.Where(d => d.Present && Relevant(d)).ToList();
-        UsbConnected.Text = connected.Count == 0 ? "Nenhuma placa ou porta serial conectada."
-                          : string.Join("\n", connected.Select(d => $"{d.Port ?? "—"} · {d.Name}"));
-
-        var shown = _usb.Where(d => !d.Present && (UsbShowAll.IsChecked == true || Relevant(d))).ToList();
-        UsbList.ItemsSource = shown;
-        int ghosts = _usb.Count(d => !d.Present);
-        UsbSummary.Text = shown.Count == 0
-            ? "Nenhum registro antigo encontrado."
-            : $"{shown.Count} registros antigos na lista ({ghosts} dispositivos ausentes no total).";
-
-        try
-        {
-            var (reserved, inUse) = UsbCleaner.ComStatus();
-            string R(IEnumerable<int> l) => l.Any() ? string.Join(", ", l.Select(n => $"COM{n}")) : "nenhum";
-            UsbComDb.Text = $"{reserved.Count} reservados: {R(reserved)}\nEm uso agora: {R(inUse)}";
-        }
-        catch (Exception ex) { UsbComDb.Text = Err(ex); }
-        BtnComDbRestore.IsEnabled = _settings.ComDbBackup != null;
+        catch (Exception ex) { if (ver == _usbScanVer && !_closed) UsbResult.Text = $"Não foi possível listar os dispositivos: {Err(ex)}"; }
     }
 
     private void BtnUsbScan_Click(object sender, RoutedEventArgs e) => ScanUsb();
@@ -1947,7 +1999,14 @@ public partial class MainWindow : Window
         RamFractionPanel.IsEnabled = !running && ChkRam.IsChecked == true;
         GpuOptions.IsEnabled = GpuTempLimit.IsEnabled = !running && ChkGpu.IsChecked == true;
         TempLimit.IsEnabled = TxtDuration.IsEnabled = !running;
-        SideStress.Text = running ? "rodando" : "parado";
+        UpdateSideStatus();
+    }
+
+    private void UpdateSideStatus()
+    {
+        if (TestRunning || _stress.Running || _gpuBurnOn) SideStress.Text = "rodando";
+        else if (_gm?.Active == true) SideStress.Text = "em jogo";
+        else SideStress.Text = "parado";
     }
 
     private void SetStatus(string text, bool alert)
@@ -1960,29 +2019,42 @@ public partial class MainWindow : Window
     private float? MainGpuTemp()
     {
         if (_gpus.Count == 0) return null;
-        var temps = _monitor.Rows.Where(r => r.Hardware == _gpus[0].Name && r.Type == SensorType.Temperature).ToList();
-        return (temps.FirstOrDefault(r => r.Name == "GPU Core") ?? temps.FirstOrDefault())?.RawValue;
+        if (_gpuSnap.CoreTemp is float t) return t;
+        string norm = Core.Hardware.GpuTelemetryBridge.NormalizeGpuName(_gpus[0].Name);
+        float? first = null;
+        foreach (var r in _monitor.Rows)
+        {
+            if (r.Type != SensorType.Temperature || r.RawValue is not float v) continue;
+            if (!Core.Hardware.GpuTelemetryBridge.MatchesGpu(r.Hardware, norm)) continue;
+            if (r.Name == "GPU Core") return v;
+            first ??= v;
+        }
+        return first;
     }
 
-    /// <summary>Consumo da GPU principal: NVML quando disponível, senão LibreHardwareMonitor.</summary>
+    /// <summary>Consumo da GPU principal: snapshot unificado (NVML ou LibreHardwareMonitor).</summary>
     private float? MainGpuPower()
     {
         if (_gpus.Count == 0) return null;
-        var g = _gpus[0];
-        if (g.NvmlHandle != IntPtr.Zero && Nvml.PowerUsageMw(g.NvmlHandle) is uint mw) return mw / 1000f;
-        return _monitor.Rows.FirstOrDefault(r => r.Hardware == g.Name && r.Type == SensorType.Power)?.RawValue;
+        if (_gpuSnap.PowerWatts is float pw) return pw;
+        string norm = Core.Hardware.GpuTelemetryBridge.NormalizeGpuName(_gpus[0].Name);
+        foreach (var r in _monitor.Rows)
+            if (r.Type == SensorType.Power && r.RawValue is float v && Core.Hardware.GpuTelemetryBridge.MatchesGpu(r.Hardware, norm))
+                return v;
+        return null;
     }
 
-    private string MainGpuPerfCap()
-    {
-        if (_gpus.Count == 0) return "";
-        return _gpus[0].LiveExtras().FirstOrDefault(kv => kv.Key.StartsWith("PerfCap")).Value ?? "";
-    }
+    private string MainGpuPerfCap() => _gpus.Count == 0 ? "" : _gpuSnap.PerfCapText;
 
     private void UpdateStressPanel()
     {
         float? temp = _monitor.CpuTemperature;
         float? load = _monitor.CpuLoad;
+        SideTemp.Text = temp == null ? "—" : $"{temp:0.#} °C";
+        SideLoad.Text = load == null ? "—" : $"{load:0} %";
+        UpdateSideStatus();
+        if (!PageStress.IsVisible && !TestRunning) return;
+
         float? power = _monitor.CpuPower;
         float? gTemp = MainGpuTemp();
         float? gPower = MainGpuPower();
@@ -2000,9 +2072,8 @@ public partial class MainWindow : Window
             if (_gpuBurnOn && gt > _gpuMaxTemp) _gpuMaxTemp = gt;
         }
 
-        StTemp.Text = SideTemp.Text = temp == null ? "—" : $"{temp:0.#} °C";
+        StTemp.Text = SideTemp.Text;
         StTempMax.Text = _stressMaxTemp > 0 ? $"máx. {_stressMaxTemp:0.#} °C" : "máx. —";
-        SideLoad.Text = load == null ? "—" : $"{load:0} %";
         StLoad.Text = load == null ? "carga —" : $"carga {load:0} %";
         StPower.Text = power == null ? "—" : $"{power:0.#} W";
 

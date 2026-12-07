@@ -40,12 +40,29 @@ public sealed class GpuDriverStatus
     public bool CanAutoInstall => Vendor is "NVIDIA" or "AMD" && DownloadUrl.Length > 0;
     public bool UpdateAvailable =>
         (NoDriver && Latest.Length > 0)
-        || (Vendor == "NVIDIA" && Latest.Length > 0 && Installed.Length > 0 && CompareVersions(Latest, Installed) > 0);
+        || (Latest.Length > 0 && Installed.Length > 0 && CompareVersions(Latest, Installed) > 0);
 
+    /// <summary>Comparador semântico multi-segmento (suporta NVIDIA 570.10 &gt; 570.9, AMD 25.3.1 e Intel 32.0.101.6647).</summary>
     public static int CompareVersions(string a, string b)
     {
-        static double V(string s) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
-        return V(a).CompareTo(V(b));
+        static int[] Parse(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return new[] { 0 };
+            var parts = s.Trim().Split('.');
+            if (parts.Length == 0 || parts.Any(p => !int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+                return new[] { 0 };
+            return parts.Select(p => int.Parse(p, CultureInfo.InvariantCulture)).ToArray();
+        }
+        int[] va = Parse(a), vb = Parse(b);
+        int max = Math.Max(va.Length, vb.Length);
+        for (int i = 0; i < max; i++)
+        {
+            int pa = i < va.Length ? va[i] : 0;
+            int pb = i < vb.Length ? vb[i] : 0;
+            int cmp = pa.CompareTo(pb);
+            if (cmp != 0) return cmp;
+        }
+        return 0;
     }
 }
 
@@ -138,6 +155,29 @@ public static class DriverManager
         return digits[..3] + "." + digits[3..];
     }
 
+    internal static string? ReadAmdAdrenalinVersion()
+    {
+        try
+        {
+            using var cn = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AMD\CN");
+            if (cn?.GetValue("ReleaseVersion") is string rv && !string.IsNullOrWhiteSpace(rv))
+                return rv.Trim();
+            using var cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            if (cls != null)
+            {
+                foreach (var sub in cls.GetSubKeyNames())
+                {
+                    if (!sub.All(char.IsDigit)) continue;
+                    using var k = cls.OpenSubKey(sub);
+                    if (k?.GetValue("RadeonSoftwareVersion") is string rs && !string.IsNullOrWhiteSpace(rs))
+                        return rs.Trim();
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     // ------------------------------------------------------------------ GPU
 
     public static List<GpuDriverStatus> ReadGpus()
@@ -181,7 +221,8 @@ public static class DriverManager
                 }
                 else if (maker.Contains("AMD", StringComparison.OrdinalIgnoreCase) || maker.Contains("Radeon", StringComparison.OrdinalIgnoreCase) || maker.Contains("Advanced Micro", StringComparison.OrdinalIgnoreCase))
                 {
-                    g.Vendor = "AMD"; g.Installed = ver;
+                    g.Vendor = "AMD";
+                    g.Installed = basic ? ver : (ReadAmdAdrenalinVersion() ?? ver);
                     g.OfficialPage = "https://www.amd.com/en/support/download/drivers.html";
                 }
                 else if (maker.Contains("Intel", StringComparison.OrdinalIgnoreCase))
@@ -204,8 +245,9 @@ public static class DriverManager
         try
         {
             var (psid, pfid) = await ResolveNvidiaIdsAsync(g.LookupName.Length > 0 ? g.LookupName : g.GpuName, ct);
+            int osId = Environment.OSVersion.Version.Build >= 22000 ? 135 : 57; // 135 = Windows 11, 57 = Windows 10
             string url = "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php" +
-                         $"?func=DriverManualLookup&psid={psid}&pfid={pfid}&osID=57&languageCode=1033&beta=0&isWHQL=1&dch=1" +
+                         $"?func=DriverManualLookup&psid={psid}&pfid={pfid}&osID={osId}&languageCode=1033&beta=0&isWHQL=1&dch=1" +
                          $"&upCRD={(studio ? 1 : 0)}&qnf=0&sort1=1&numberOfResults=1";
             string json = await Http.GetStringAsync(url, ct);
             using var doc = JsonDocument.Parse(json);
@@ -235,12 +277,29 @@ public static class DriverManager
         g.Latest = ""; g.DownloadUrl = ""; g.SizeText = "";
         try
         {
-            var m = Regex.Match(g.LookupName.Length > 0 ? g.LookupName : g.GpuName, @"RX\s*(\d{4})\s*(XTX|XT|GRE|M)?", RegexOptions.IgnoreCase);
-            if (!m.Success) { g.Message = "AMD: modelo não reconhecido para consulta automática. Use a página oficial."; return; }
-            int n = int.Parse(m.Groups[1].Value);
-            string fam = $"radeon-rx-{n / 1000}000-series";
-            string suffix = m.Groups[2].Success ? "-" + m.Groups[2].Value.ToLowerInvariant() : "";
-            string page = $"https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-rx/{fam}/amd-radeon-rx-{n}{suffix}.html";
+            string lookup = g.LookupName.Length > 0 ? g.LookupName : g.GpuName;
+            var m = Regex.Match(lookup, @"RX\s*(\d{3,4})\s*(XTX|XT|GRE|M|S)?", RegexOptions.IgnoreCase);
+            string? page = null;
+            if (m.Success)
+            {
+                int n = int.Parse(m.Groups[1].Value);
+                string fam = n >= 1000 ? $"radeon-rx-{n / 1000}000-series" : $"radeon-rx-{n / 100 * 100}-series";
+                string suffix = m.Groups[2].Success ? "-" + m.Groups[2].Value.ToLowerInvariant() : "";
+                string rxSub = suffix == "-m" || suffix == "-s" ? "radeon-rx-laptop" : "radeon-rx";
+                page = $"https://www.amd.com/en/support/downloads/drivers.html/graphics/{rxSub}/{fam}/amd-radeon-rx-{n}{suffix}.html";
+            }
+            else if (Regex.IsMatch(lookup, @"Radeon\s*(890M|880M|780M|760M|680M|660M)", RegexOptions.IgnoreCase))
+            {
+                g.OfficialPage = "https://www.amd.com/en/support/download/drivers.html";
+                g.Message = $"AMD: gráfico integrado detectado ({lookup}). Use a detecção automática/Adrenalin oficial da AMD (instalado: {g.Installed}).";
+                return;
+            }
+            else if (lookup.Contains("Vega", StringComparison.OrdinalIgnoreCase))
+            {
+                var vm = Regex.Match(lookup, @"Vega\s*(56|64)", RegexOptions.IgnoreCase);
+                if (vm.Success) page = $"https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-rx/radeon-rx-vega-series/amd-radeon-rx-vega-{vm.Groups[1].Value}.html";
+            }
+            if (page == null) { g.Message = "AMD: modelo não reconhecido para consulta automática. Use a página oficial."; return; }
             g.OfficialPage = page;
             using var req = new HttpRequestMessage(HttpMethod.Get, page);
             req.Headers.Referrer = new Uri("https://www.amd.com/");
@@ -256,6 +315,21 @@ public static class DriverManager
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { g.Message = "Não foi possível consultar a AMD: " + ex.Message; }
+    }
+
+    /// <summary>Intel Graphics/Arc: informa status e direciona para a página oficial de drivers WHQL da Intel.</summary>
+    public static Task CheckIntelAsync(GpuDriverStatus g, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        g.Latest = ""; g.DownloadUrl = ""; g.SizeText = "";
+        bool isArc = g.GpuName.Contains("Arc", StringComparison.OrdinalIgnoreCase);
+        g.OfficialPage = isArc
+            ? "https://www.intel.com/content/www/us/en/download/785597/intel-arc-iris-xe-graphics-windows.html"
+            : "https://www.intel.com/content/www/us/en/download-center/home.html";
+        g.Message = isArc
+            ? $"Intel Arc detectada (driver instalado: {g.Installed}). Baixe o pacote oficial mais recente pelo link do fabricante."
+            : $"Intel Graphics detectado (driver instalado: {g.Installed}). Use a página oficial da Intel ou do fabricante do notebook.";
+        return Task.CompletedTask;
     }
 
     private static void Find(JsonElement e, ref string? ver, ref string? dl, ref string? size)
@@ -316,7 +390,9 @@ public static class DriverManager
 
     /// <summary>Baixa o instalador oficial e confere a assinatura digital do fabricante. Devolve o caminho do arquivo.</summary>
     public static Task<string> DownloadAsync(GpuDriverStatus g, Action<string, double> progress, CancellationToken ct) =>
-        DownloadSignedAsync(g.DownloadUrl, g.Vendor == "AMD" ? "Advanced Micro Devices" : "NVIDIA", "o driver", progress, ct);
+        DownloadSignedAsync(g.DownloadUrl,
+            g.Vendor == "AMD" ? "Advanced Micro Devices" : g.Vendor == "Intel" ? "Intel Corporation" : "NVIDIA",
+            "o driver", progress, ct);
 
     /// <summary>Baixa um instalador (com Referer da AMD quando é da AMD) e só o mantém se a assinatura for do fabricante esperado.</summary>
     public static async Task<string> DownloadSignedAsync(string url, string publisher, string what, Action<string, double> progress, CancellationToken ct)
@@ -380,7 +456,8 @@ public static class DriverManager
         {
 #pragma warning disable SYSLIB0057
             using var cert = X509Certificate.CreateFromSignedFile(path);
-            signer = new X509Certificate2(cert).Subject;
+            using var cert2 = new X509Certificate2(cert);
+            signer = cert2.Subject;
 #pragma warning restore SYSLIB0057
         }
         catch { }
@@ -406,9 +483,9 @@ public static class DriverManager
     {
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe",
+            var psi = new ProcessStartInfo(Infrastructure.ProcessRunner.SystemTool("powershell.exe"),
                 "-NoProfile -NonInteractive -Command \"Checkpoint-Computer -Description 'tHg Optimization - antes do driver' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop\"")
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
+            { UseShellExecute = false, CreateNoWindow = true };
             using var p = Process.Start(psi)!;
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             await p.WaitForExitAsync(cts.Token);
@@ -499,7 +576,7 @@ public static class DriverManager
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                                   "tHgOptimization-Drivers", DateTime.Now.ToString("yyyyMMdd-HHmm"));
         Directory.CreateDirectory(dir);
-        var psi = new ProcessStartInfo("pnputil.exe", $"/export-driver * \"{dir}\"")
+        var psi = new ProcessStartInfo(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/export-driver * \"{dir}\"")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
         using var p = Process.Start(psi)!;
         int n = 0;

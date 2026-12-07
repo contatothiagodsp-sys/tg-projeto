@@ -120,7 +120,49 @@ public partial class MainWindow
 
     private void DashOption_Checked(object sender, RoutedEventArgs e) { if (DashChart != null) DrawDashChart(); }
     private void DashChart_SizeChanged(object sender, SizeChangedEventArgs e) => DrawDashChart();
-    private void DashBench_Click(object sender, RoutedEventArgs e) => NavBench.IsChecked = true;
+    private void DashBench_Click(object sender, RoutedEventArgs e)
+    {
+        BenchIndividual.IsExpanded = true;
+        NavBench.IsChecked = true;
+    }
+
+    private void InitWelcomeCard()
+    {
+        if (DashWelcomeCard == null) return;
+        DashWelcomeCard.Visibility = _settings.AppOnboardingDone ? Visibility.Collapsed : Visibility.Visible;
+        if (DashWelcomeAutoGm != null) DashWelcomeAutoGm.IsChecked = true;
+        if (WelcomeGamer != null) WelcomeGamer.IsChecked = _settings.UserProfile is not ("enthusiast" or "maker");
+        if (WelcomeEnthusiast != null) WelcomeEnthusiast.IsChecked = _settings.UserProfile == "enthusiast";
+        if (WelcomeMaker != null) WelcomeMaker.IsChecked = _settings.UserProfile == "maker";
+    }
+
+    private void BtnWelcomeFinish_Click(object sender, RoutedEventArgs e)
+    {
+        string profile = WelcomeEnthusiast.IsChecked == true ? "enthusiast"
+                       : WelcomeMaker.IsChecked == true ? "maker" : "gamer";
+        _settings.UserProfile = profile;
+        _settings.AdvancedMode = profile is "enthusiast" or "maker";
+        _settings.AppOnboardingDone = true;
+        if (DashWelcomeAutoGm.IsChecked == true && !_settings.AutoGameMode)
+        {
+            _settings.AutoGameMode = true;
+            _settings.IntelligenceOnboardingDone = true;
+            StartGameModeEngineIfEnabled();
+        }
+        try { _settings.Save(); } catch { }
+        DashWelcomeCard.Visibility = Visibility.Collapsed;
+        ApplyHardwareVisibility();
+        UpdateDashboard(full: true);
+        UpdateSideStatus();
+        Toast("Perfil configurado", $"Perfil {(profile == "gamer" ? "Gamer" : profile == "enthusiast" ? "Entusiasta" : "Técnico / Maker")} aplicado.", "");
+    }
+
+    private void BtnWelcomeSkip_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.AppOnboardingDone = true;
+        try { _settings.Save(); } catch { }
+        DashWelcomeCard.Visibility = Visibility.Collapsed;
+    }
     private void DashOptimize_Click(object sender, RoutedEventArgs e) => NavigateTo(DashAction.Tag as string ?? "PageTurbo");
 
     private void DashCheck_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -160,10 +202,12 @@ public partial class MainWindow
         };
         if (_gpus.Count > 0)
         {
-            uint? clk = _gpus[0].NvmlHandle != IntPtr.Zero ? Nvml.Clock(_gpus[0].NvmlHandle, Nvml.ClockGraphics) : null;
+            var snap = CurrentGpuSnapshot();
             rows.Add(new("", "Placa de vídeo", GameCatalog.ShortGpuName(_gpus[0].Name),
-                         F(MainGpuTemp(), "0", " °C"), F(MainGpuLoad(), "0", " %"), clk is uint c ? $"{c} MHz" : "—",
-                         F(MainGpuPower(), "0", " W"), "PageGpu"));
+                         F(snap.CoreTemp ?? MainGpuTemp(), "0", " °C"),
+                         F(snap.LoadPercent ?? MainGpuLoad(), "0", " %"),
+                         snap.CoreClockMhz is uint c ? $"{c} MHz" : "—",
+                         F(snap.PowerWatts ?? MainGpuPower(), "0", " W"), "PageGpu"));
         }
         var (total, avail) = Optimizer.MemoryStatus();
         if (total > 0)
@@ -316,8 +360,12 @@ public partial class MainWindow
         var (total, avail) = Optimizer.MemoryStatus();
         double ram = total > 0 ? (double)(total - avail) / total : 0;
         double? vram = null;
-        if (_gpus.Count > 0 && _gpus[0].NvmlHandle != IntPtr.Zero && Nvml.MemoryInfo(_gpus[0].NvmlHandle) is Nvml.Memory m && m.Total > 0)
-            vram = (double)m.Used / m.Total;
+        if (_gpus.Count > 0)
+        {
+            var snap = CurrentGpuSnapshot();
+            if (snap.VramUsedGb is double u && snap.VramTotalGb is double vt && vt > 0)
+                vram = Math.Clamp(u / vt, 0, 1);
+        }
         var c0 = _drives.FirstOrDefault(d => d.Letter.StartsWith("C", StringComparison.OrdinalIgnoreCase));
 
         DashMemHero.Text = total > 0 ? $"{(total - avail) / 1073741824.0:0.0} GB" : "—";
@@ -349,6 +397,44 @@ public partial class MainWindow
     /// </summary>
     private HardwareErrors? _hwErrs;
     private DateTime _hwErrsAt;
+    private int _comStuckCount;
+    private DateTime _comStatusAt;
+    private bool _dashBgRefreshing;
+
+    private async Task RefreshDashHealthBackgroundAsync(bool needErrs, bool needCom)
+    {
+        if (_dashBgRefreshing || _closed) return;
+        _dashBgRefreshing = true;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (needErrs)
+                {
+                    HardwareErrors errs;
+                    try { errs = OcCheck.ErrorsSince(DateTime.Now.AddDays(-7)); }
+                    catch { errs = new HardwareErrors(0, 0, null, "sem acesso"); }
+                    _hwErrs = errs;
+                    _hwErrsAt = DateTime.Now;
+                }
+                if (needCom)
+                {
+                    int stuck = 0;
+                    try
+                    {
+                        var (reserved, inUse) = UsbCleaner.ComStatus();
+                        stuck = reserved.Except(inUse).Count();
+                    }
+                    catch { }
+                    _comStuckCount = stuck;
+                    _comStatusAt = DateTime.Now;
+                }
+            });
+            if (!_closed && PageDash.IsVisible)
+                UpdateDashHealth();
+        }
+        finally { _dashBgRefreshing = false; }
+    }
 
     private void UpdateDashHealth()
     {
@@ -374,25 +460,21 @@ public partial class MainWindow
             if (sensors != SensorMonitor.CpuSensorProblem.None)
                 list.Add(new DashCheck("Sensores da CPU", SensorMonitor.Explain(sensors).Split('.')[0] + ".", false, "PageSensors", SensorMonitor.Explain(sensors)));
         }
-        // Log de eventos: lido no máximo a cada 10 min (a consulta não é instantânea e o painel atualiza a cada minuto).
-        if (_hwErrs == null || (DateTime.Now - _hwErrsAt).TotalMinutes >= 10)
-        {
-            _hwErrsAt = DateTime.Now;
-            try { _hwErrs = OcCheck.ErrorsSince(DateTime.Now.AddDays(-7)); } catch { _hwErrs = new HardwareErrors(0, 0, null, "sem acesso"); }
-        }
+
+        // Consultas lentas (EventLog e registro COM) ficam fora da thread da UI em cache TTL.
+        bool needErrs = _hwErrs == null || (DateTime.Now - _hwErrsAt).TotalMinutes >= 10;
+        bool checkCom = _settings.AdvancedMode || _settings.HardwareCaps?.HasMakerHardware == true;
+        bool needCom = checkCom && (DateTime.Now - _comStatusAt).TotalSeconds >= 30;
+        if (needErrs || needCom)
+            _ = RefreshDashHealthBackgroundAsync(needErrs, needCom);
+
         var errs = _hwErrs;
-        if (errs.Error == null && errs.Total > 0)
+        if (errs is { Error: null, Total: > 0 })
             list.Add(new DashCheck("Erros de hardware nos últimos 7 dias", $"{errs.Whea} WHEA · {errs.GpuResets} reinícios do driver de vídeo.", false, "PageOc",
                                    "Costuma ser overclock, XMP/EXPO instável ou driver. A página Overclock tem o verificador e o histórico."));
-        try
-        {
-            var (reserved, inUse) = UsbCleaner.ComStatus();
-            int stuck = reserved.Except(inUse).Count();
-            // Alguns números reservados são normais (aparelhos desconectados); muitos indicam portas fantasma.
-            if (stuck > 3) list.Add(new DashCheck("Portas COM presas", $"{stuck} números reservados por dispositivos que não estão conectados.", false, "PageMakerPorts",
-                                                  "Placas Arduino/ESP32 novas acabam em COM20, COM30… Liberar os números não mexe nos aparelhos conectados."));
-        }
-        catch { }
+        if (checkCom && _comStuckCount > 3)
+            list.Add(new DashCheck("Portas COM presas", $"{_comStuckCount} números reservados por dispositivos que não estão conectados.", false, "PageMakerPorts",
+                                   "Placas Arduino/ESP32 novas acabam em COM20, COM30… Liberar os números não mexe nos aparelhos conectados."));
 
         bool analyzed = _checks.Count > 0 && _secChecks.Count > 0;
         if (list.Count == 0)

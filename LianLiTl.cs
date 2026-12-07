@@ -117,7 +117,9 @@ public sealed class TlLcdScreen : IDisposable
     public string DevicePath => _dev.Path;
 
     /// <summary>Chave estável da tela: posição física se a fan informou, senão o caminho do aparelho.</summary>
-    public string Key => Port >= 0 ? $"tl:{Port}:{Index}" : "tl:" + (uint)DevicePath.ToLowerInvariant().GetHashCode();
+    public string Key => Port >= 0
+        ? $"tl:{Port}:{Index}"
+        : "tl:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(DevicePath.ToLowerInvariant())))[..8];
     public string Label => Port >= 0 ? $"Fan {Index + 1} · porta {Port + 1}" : "Fan TL LCD";
 
     private TlLcdScreen(HidDevice d) => _dev = d;

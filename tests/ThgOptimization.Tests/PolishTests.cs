@@ -152,7 +152,7 @@ public class PolishTests
     [Fact]
     public void Versao_nao_fica_escrita_no_codigo()
     {
-        var version = new Regex(@"\b1\.[78]\.\d+\b");
+        var version = new Regex(@"\b(1\.[78]|2\.[01])\.\d+\b");
         // AppLog.cs: as chaves das novidades de cada versão. AppUpdater.cs: o número de transição da mudança de numeração.
         string[] allowed = { "AppLog.cs", "AppUpdater.cs" };
         foreach (string file in SourceFiles().Where(f => !allowed.Contains(Path.GetFileName(f))).Concat(new[] { Path.Combine(RepoText.Root, "MainWindow.xaml") }))

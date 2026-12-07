@@ -7,28 +7,40 @@ namespace ThgOptimization;
 public partial class MainWindow
 {
     private List<InstallableApp>? _installApps;
-    private bool _appsBusy, _appsStop;
+    private bool _appsBusy, _appsStop, _appsInitBusy;
 
-    private void InitApps()
+    private async void InitApps()
     {
-        if (_appsBusy) return;
-        if (_installApps == null)
+        if (_appsBusy || _appsInitBusy) return;
+        _appsInitBusy = true;
+        try
         {
-            _installApps = AppInstaller.Catalog();
-            AppsList.ItemsSource = _installApps;
-            AppInstaller.RefreshInstalled(_installApps);
-            foreach (var a in _installApps) a.Selected = a.PreSelect && !a.Installed;
+            bool first = _installApps == null;
+            var list = _installApps ?? await Task.Run(AppInstaller.Catalog);
+            if (_closed) return;
+            if (first)
+            {
+                _installApps = list;
+                AppsList.ItemsSource = list;
+            }
+            var (winget, names) = await Task.Run(() => (AppInstaller.WingetAvailable, AppInstaller.InstalledNames()));
+            if (_closed) return;
+            foreach (var a in list)
+            {
+                a.Installed = names.Any(n => string.Equals(n, a.DisplayPrefix, StringComparison.OrdinalIgnoreCase)
+                                          || n.StartsWith(a.DisplayPrefix + " ", StringComparison.OrdinalIgnoreCase));
+                if (first) a.Selected = a.PreSelect && !a.Installed;
+                else if (a.Installed) a.Selected = false;
+            }
+            BtnAppsStore.Visibility = winget ? Visibility.Collapsed : Visibility.Visible;
+            BtnAppsInstall.IsEnabled = winget;
+            int installed = list.Count(a => a.Installed);
+            AppsStatus.Text = winget
+                ? $"{installed} de {list.Count} já instalados. Marque o que quer e clique em INSTALAR SELECIONADOS."
+                : "O winget não foi encontrado. Em PC recém-formatado ele aparece depois que a Microsoft Store atualiza o " +
+                  "\"Instalador de Aplicativo\": use o botão abaixo, espere atualizar e abra esta página de novo.";
         }
-        else AppInstaller.RefreshInstalled(_installApps);
-
-        bool winget = AppInstaller.WingetAvailable;
-        BtnAppsStore.Visibility = winget ? Visibility.Collapsed : Visibility.Visible;
-        BtnAppsInstall.IsEnabled = winget;
-        int installed = _installApps.Count(a => a.Installed);
-        AppsStatus.Text = winget
-            ? $"{installed} de {_installApps.Count} já instalados. Marque o que quer e clique em INSTALAR SELECIONADOS."
-            : "O winget não foi encontrado. Em PC recém-formatado ele aparece depois que a Microsoft Store atualiza o " +
-              "\"Instalador de Aplicativo\": use o botão abaixo, espere atualizar e abra esta página de novo.";
+        finally { _appsInitBusy = false; }
     }
 
     private void BtnAppsAll_Click(object sender, RoutedEventArgs e)
@@ -46,8 +58,8 @@ public partial class MainWindow
     private void BtnAppsStore_Click(object sender, RoutedEventArgs e)
     {
         // Página do "Instalador de Aplicativo" (App Installer), que traz o winget.
-        try { Process.Start(new ProcessStartInfo("ms-windows-store://pdp/?productid=9NBLGGH4NNS1") { UseShellExecute = true }); }
-        catch (Exception ex) { AppsStatus.Text = $"Não foi possível abrir a Microsoft Store: {Err(ex)}"; }
+        var res = Unelevated.OpenLauncherUri("ms-windows-store://pdp/?productid=9NBLGGH4NNS1");
+        if (!res.Started) AppsStatus.Text = $"Não foi possível abrir a Microsoft Store: {res.Error}";
     }
 
     private async void BtnAppsInstall_Click(object sender, RoutedEventArgs e)
@@ -88,7 +100,7 @@ public partial class MainWindow
             AppsProgress.ScaleX = (double)done / sel.Count;
         }
 
-        AppInstaller.RefreshInstalled(_installApps);
+        await Task.Run(() => AppInstaller.RefreshInstalled(_installApps));
         _appsBusy = false;
         BtnAppsInstall.Content = "INSTALAR SELECIONADOS";
         BtnAppsInstall.IsEnabled = true;

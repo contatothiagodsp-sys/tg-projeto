@@ -31,27 +31,73 @@ public static class BottleneckAnalyzer
     {
         var rows = m.Rows;
         // Uma passada só pela lista: o overlay pede isto a cada atualização, e a lista tem centenas de sensores.
-        SensorRow? gpuLoadRow = null, gpuCoreTemp = null, gpuFirstTemp = null, vramUsed = null, vramTotal = null, busiest = null, ramRow = null;
+        SensorRow? gpuLoadRow = null, gpuCoreTemp = null, gpuHotspotTemp = null, gpuFirstTemp = null, vramUsed = null, vramTotal = null, busiest = null, cpuMaxCoreRow = null, ramRow = null;
         string? gpuName = gpu?.Name;
+        var coreThreads = new Dictionary<string, (float Sum, int Count)>(StringComparer.Ordinal);
+        static string Norm(string s) => s.Replace("(TM)", "", StringComparison.OrdinalIgnoreCase).Replace("(R)", "", StringComparison.OrdinalIgnoreCase).Replace(" ", "");
+        string? gpuNorm = gpuName != null ? Norm(gpuName) : null;
         for (int i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            if (gpuName != null && row.Hardware == gpuName)
+            bool isTargetGpu = gpuName != null && row.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel
+                               && (row.Hardware == gpuName
+                                   || (gpuNorm != null && Norm(row.Hardware).Contains(gpuNorm, StringComparison.OrdinalIgnoreCase))
+                                   || (gpuNorm != null && gpuNorm.Contains(Norm(row.Hardware), StringComparison.OrdinalIgnoreCase)));
+            if (isTargetGpu)
             {
-                if (row.Type == SensorType.Load && row.Name == "GPU Core") gpuLoadRow ??= row;
-                else if (row.Type == SensorType.Temperature)
+                if (row.Type == SensorType.Load && row.Name is "GPU Core" or "D3D 3D") gpuLoadRow ??= row;
+                else if (row.Type == SensorType.Temperature && row.RawValue is > 0)
                 {
                     gpuFirstTemp ??= row;
                     if (row.Name == "GPU Core") gpuCoreTemp ??= row;
+                    else if (row.Name.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase)) gpuHotspotTemp ??= row;
                 }
                 if (row.Name == "GPU Memory Used") vramUsed ??= row;
                 else if (row.Name == "GPU Memory Total") vramTotal ??= row;
             }
             if (row.Type != SensorType.Load) continue;
             if (row.HardwareType == HardwareType.Memory && row.Name == "Memory") ramRow ??= row;
-            else if (row.HardwareType == HardwareType.Cpu && row.RawValue != null && (busiest == null || row.RawValue > busiest.RawValue)
-                     && row.Name.StartsWith("CPU Core #", StringComparison.Ordinal) && !row.Name.Contains("Thread"))
-                busiest = row;
+            else if (row.HardwareType == HardwareType.Cpu && row.RawValue is float val)
+            {
+                if (row.Name == "CPU Core Max") cpuMaxCoreRow = row;
+                else if (row.Name.StartsWith("CPU Core #", StringComparison.Ordinal))
+                {
+                    int th = row.Name.IndexOf(" Thread #", StringComparison.Ordinal);
+                    if (th < 0)
+                    {
+                        if (busiest == null || val > busiest.RawValue) busiest = row;
+                    }
+                    else
+                    {
+                        string coreKey = row.Name[..th];
+                        var cur = coreThreads.GetValueOrDefault(coreKey);
+                        coreThreads[coreKey] = (Math.Max(cur.Sum, val), cur.Count + 1);
+                    }
+                }
+            }
+        }
+
+        float? maxCore = cpuMaxCoreRow?.RawValue;
+        string? maxCoreName = cpuMaxCoreRow != null ? "núcleo máx." : null;
+        if (maxCore == null)
+        {
+            if (busiest?.RawValue != null)
+            {
+                maxCore = busiest.RawValue;
+                maxCoreName = busiest.Name.Replace("CPU Core #", "núcleo ");
+            }
+            else
+            {
+                // Fallback para CPUs SMT (ex.: AMD Ryzen) quando LHM expõe só "CPU Core #N Thread #1/#2".
+                foreach (var (coreKey, (peak, _)) in coreThreads)
+                {
+                    if (maxCore == null || peak > maxCore)
+                    {
+                        maxCore = peak;
+                        maxCoreName = coreKey.Replace("CPU Core #", "núcleo ");
+                    }
+                }
+            }
         }
 
         double? vramPct = null;
@@ -64,9 +110,11 @@ public static class BottleneckAnalyzer
                 vramPct = 100.0 * used / total;
             if (gpu.NvmlHandle != IntPtr.Zero && Nvml.ThrottleReasons(gpu.NvmlHandle) is ulong r)
                 thermal = (r & 0x60) != 0; // SW/HW thermal slowdown
+            else if (gpuHotspotTemp?.RawValue >= 105 || (gpuCoreTemp ?? gpuFirstTemp)?.RawValue >= 92)
+                thermal = true; // AMD / Intel thermal throttling detection
         }
 
-        return new LoadSample(gpuLoadRow?.RawValue, m.CpuLoad, busiest?.RawValue, busiest?.Name.Replace("CPU Core #", "núcleo "),
+        return new LoadSample(gpuLoadRow?.RawValue, m.CpuLoad, maxCore, maxCoreName,
                               vramPct, ramRow?.RawValue, (gpuCoreTemp ?? gpuFirstTemp)?.RawValue, m.CpuTemperature, thermal, frames?.Fps);
     }
 

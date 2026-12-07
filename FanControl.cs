@@ -151,7 +151,7 @@ public static class FanCurves
     }
 
     /// <summary>Um passo do controlador (chamado a cada ~1 s). Devolve o texto ao vivo.</summary>
-    public static string Step(FanChannelView v, FanSettings g, float? cpu, float? gpu, double dt)
+    public static string Step(FanChannelView v, FanSettings g, float? cpu, float? gpu, double dt, double minFloor = 0)
     {
         var o = v.Output;
         if (v.Config.Preset == "bios")
@@ -159,7 +159,12 @@ public static class FanCurves
             if (v.Duty >= 0) { try { o.SetDefault(); } catch { } v.Duty = -1; }
             return $"BIOS · {Rpm(o)}";
         }
-        double? temp = v.Config.Source switch { "gpu" => gpu, "max" => Math.Max(cpu ?? 0, gpu ?? 0) is var m && m > 0 ? m : null, _ => cpu };
+        double? temp = v.Config.Source switch
+        {
+            "gpu" => gpu,
+            "max" => (cpu is float c1 && gpu is float g1) ? Math.Max(c1, g1) : (double?)null,
+            _ => cpu
+        };
         double target;
         // Média móvel exponencial (EMA): alfa = 1 - e^(-dt/τ), igual para qualquer intervalo entre leituras. Os Ryzen X3D
         // pulam 10–15 °C por uma fração de segundo ao acordar um núcleo; com a EMA esse pico quase não chega à curva.
@@ -167,9 +172,8 @@ public static class FanCurves
         static double Ema(double prev, double x, double a) => double.IsNaN(prev) ? x : prev + (x - prev) * a;
         if (temp is double raw) v.SmoothT = Ema(v.SmoothT, raw, alpha);
         if (cpu is float rc) v.SmoothCpu = Ema(v.SmoothCpu, rc, alpha);
-        // Segurança: sem leitura, CPU acima de 90 °C de forma sustentada (média) ou um pico real de 95 °C → 100%.
-        // Antes o pico instantâneo de 90 °C já mandava 100% e a fan ficava minutos descendo devagar.
-        bool hot = cpu is float c && (c >= 95 || v.SmoothCpu >= 90);
+        // Segurança: sem leitura, CPU >= 95 °C (ou média >= 90 °C) ou GPU >= 88 °C → 100%.
+        bool hot = (cpu is float c && (c >= 95 || v.SmoothCpu >= 90)) || (gpu is float gp && gp >= 88);
         if (temp is not double t || hot)
         {
             target = 100;
@@ -192,6 +196,7 @@ public static class FanCurves
                 v.LowFor = cooled ? v.LowFor + dt : 0;
                 if (v.LowFor >= g.FallDelayS) v.Duty = Math.Max(want, v.Duty - g.FallRate * dt);
             }
+            if (minFloor > 0) v.Duty = Math.Max(v.Duty, minFloor);
             target = v.Duty;
         }
         float value = (float)Math.Clamp(target, Math.Max(o.Min, 0), o.Max <= 0 ? 100 : o.Max);

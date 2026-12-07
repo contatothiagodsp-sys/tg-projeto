@@ -253,6 +253,14 @@ public sealed class DiagnosisEngine
         }
 
         if (hotFrac < 0.25) return;
+        if (q.Has(clock) && (hotFrac >= 0.70 || peak >= limit))
+        {
+            findings.Add(new Finding(cpu ? DiagnosisKind.CpuTemperature : DiagnosisKind.GpuTemperature, Severity.Problem,
+                $"{part} em superaquecimento contínuo",
+                $"A {part} trabalhou próxima ou acima do limite térmico durante {Pct(hotFrac)} da sessão (pico de {peak:0} °C). Mesmo sem trecho frio para comparar o clock, a operação contínua nessa faixa compromete o desempenho e exige revisão da refrigeração.",
+                Confidence.Build(0.85, q, new[] { temp }, cap: 0.90), ev, limitsText));
+            return;
+        }
         limitsText.Add(q.Has(clock) ? "Não houve tempo suficiente fora da faixa quente para comparar o clock."
                                     : $"Sem leitura do clock da {part}: não dá para comprovar se a frequência caiu.");
         findings.Add(new Finding(cpu ? DiagnosisKind.CpuTemperature : DiagnosisKind.GpuTemperature, Severity.Attention,

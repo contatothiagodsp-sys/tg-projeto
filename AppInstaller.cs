@@ -50,7 +50,7 @@ public static class AppInstaller
         new() { Name = "Steam", Description = "Loja e biblioteca de jogos da Valve.", WingetId = "Valve.Steam", DisplayPrefix = "Steam" },
         new() { Name = "Google Chrome", Description = "Navegador do Google.", WingetId = "Google.Chrome", DisplayPrefix = "Google Chrome" },
         new() { Name = "Discord", Description = "Chat de voz e texto para jogar com os amigos.", WingetId = "Discord.Discord", DisplayPrefix = "Discord" },
-        new() { Name = "Lightshot", Description = "Captura de tela rápida com a tecla Print Screen.", WingetId = "Skillbrains.Lightshot", DisplayPrefix = "Lightshot" },
+        new() { Name = "ShareX", Description = "Captura de tela e gravação rápida, gratuita e sem anúncios.", WingetId = "ShareX.ShareX", DisplayPrefix = "ShareX" },
         new() { Name = "7-Zip", Description = "Compactador gratuito (zip, rar, 7z). Abre e cria arquivos compactados.", WingetId = "7zip.7zip", DisplayPrefix = "7-Zip" },
         new() { Name = "WinRAR", Description = "Compactador clássico (pago após o teste). Escolha ele ou o 7-Zip.", WingetId = "RARLab.WinRAR", DisplayPrefix = "WinRAR", PreSelect = false },
         new() { Name = "VLC", Description = "Player de vídeo e música que abre qualquer formato.", WingetId = "VideoLAN.VLC", DisplayPrefix = "VLC media player" },
@@ -71,7 +71,8 @@ public static class AppInstaller
         {
             try
             {
-                using var root = RegistryKey.OpenBaseKey(hive, view).OpenSubKey(path);
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var root = baseKey.OpenSubKey(path);
                 if (root == null) continue;
                 foreach (var sub in root.GetSubKeyNames())
                 {
@@ -89,7 +90,8 @@ public static class AppInstaller
         var names = InstalledNames();
         foreach (var a in apps)
         {
-            a.Installed = names.Any(n => n.StartsWith(a.DisplayPrefix, StringComparison.OrdinalIgnoreCase));
+            a.Installed = names.Any(n => string.Equals(n, a.DisplayPrefix, StringComparison.OrdinalIgnoreCase)
+                                      || n.StartsWith(a.DisplayPrefix + " ", StringComparison.OrdinalIgnoreCase));
             if (a.Installed) a.Selected = false;
         }
     }

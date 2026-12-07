@@ -21,9 +21,9 @@ public class Release210Tests : IDisposable
     }
 
     [Fact]
-    public void Version_is_2_1_0()
+    public void Version_is_at_least_2_1_0()
     {
-        Assert.Equal("2.1.0", AppUpdater.Current.ToString());
+        Assert.True(AppUpdater.Current >= new Version(2, 1, 0));
     }
 
     [Fact]

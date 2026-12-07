@@ -87,7 +87,7 @@ public static class Optimizer
         {
             try
             {
-                if (p.SessionId != session || Protected.Contains(p.ProcessName)) continue;
+                if (p.SessionId != session || Protected.Contains(p.ProcessName) || Core.Software.SoftwareKnowledgeDb.IsNeverKill(p.ProcessName)) continue;
                 if (!groups.TryGetValue(p.ProcessName, out var list)) groups[p.ProcessName] = list = new List<Process>();
                 list.Add(p);
             }
@@ -102,7 +102,16 @@ public static class Optimizer
             if (!hasWindow && !suggested) continue; // processos auxiliares sem janela ficam de fora
 
             string title = name, detail;
-            try { title = procs[0].MainModule?.FileVersionInfo.FileDescription is { Length: > 0 } d ? d : name; } catch { }
+            try
+            {
+                string? exePath = Infrastructure.ProcessUtil.ImagePath(procs[0]);
+                if (!string.IsNullOrEmpty(exePath))
+                {
+                    var fvi = FileVersionInfo.GetVersionInfo(exePath);
+                    if (!string.IsNullOrEmpty(fvi.FileDescription)) title = fvi.FileDescription;
+                }
+            }
+            catch { }
             detail = suggested ? SuggestedApps[name] : hasWindow ? "Programa aberto" : "";
             if (procs.Count > 1) detail += $" · {procs.Count} processos";
             long mem = procs.Sum(p => { try { return p.WorkingSet64; } catch { return 0L; } });
@@ -124,9 +133,10 @@ public static class Optimizer
     /// </summary>
     public static CloseResult CloseApps(IEnumerable<BackgroundApp> apps)
     {
-        var closed = new List<string>();
+        var list = apps.ToList();
+        var closed = new List<string>(list.Count);
         var notClosed = new List<string>();
-        foreach (var app in apps)
+        foreach (var app in list)
         {
             var procs = Process.GetProcessesByName(app.ProcessName);
             foreach (var p in procs)
@@ -139,9 +149,17 @@ public static class Optimizer
                 }
                 catch { }
             }
-            // Dá até 4 s para fecharem sozinhos.
-            var sw = Stopwatch.StartNew();
-            while (sw.Elapsed.TotalSeconds < 4 && Infrastructure.ProcessUtil.IsRunning(app.ProcessName)) Thread.Sleep(200);
+        }
+        // Dá até 4 s no total para todos fecharem em paralelo, em vez de 4 s em série por app.
+        var pending = new List<BackgroundApp>(list);
+        var sw = Stopwatch.StartNew();
+        while (pending.Count > 0 && sw.Elapsed.TotalSeconds < 4)
+        {
+            pending.RemoveAll(a => !Infrastructure.ProcessUtil.IsRunning(a.ProcessName));
+            if (pending.Count > 0) Thread.Sleep(200);
+        }
+        foreach (var app in list)
+        {
             if (!Infrastructure.ProcessUtil.IsRunning(app.ProcessName)) closed.Add(app.Title);
             else notClosed.Add(app.Title);
         }
@@ -155,11 +173,20 @@ public static class Optimizer
     /// </summary>
     public static CleanupResult CleanMemory()
     {
-        long before = AvailableBytes();
+        var beforeLists = MemoryLists();
+        long beforeAvail = AvailableBytes();
         bool purged = Infrastructure.NativePerfApi.PurgeStandbyList(flushModified: false, out string? error);
 
         Thread.Sleep(300);
-        return new CleanupResult(Math.Max(0, AvailableBytes() - before), purged, error);
+        long freed = MeasureFreedBytes(beforeLists, beforeAvail);
+        return new CleanupResult(freed, purged, error);
+    }
+
+    private static long MeasureFreedBytes((long Free, long Standby)? beforeLists, long beforeAvail)
+    {
+        if (beforeLists is { } b && MemoryLists() is { } a)
+            return Math.Max(0, Math.Max(a.Free - b.Free, b.Standby - a.Standby));
+        return Math.Max(0, AvailableBytes() - beforeAvail);
     }
 
     public static (long Total, long Available) MemoryStatus()
@@ -184,10 +211,11 @@ public static class Optimizer
     /// <summary>Ação rápida: grava as páginas modificadas no disco e esvazia a memória em espera (Standby + Modified).</summary>
     public static (bool Ok, long FreedBytes, string? Error) PurgeMemoryLists()
     {
-        long before = AvailableBytes();
+        var beforeLists = MemoryLists();
+        long beforeAvail = AvailableBytes();
         bool ok = Infrastructure.NativePerfApi.PurgeStandbyList(flushModified: true, out string? error);
         Thread.Sleep(300);
-        return (ok, Math.Max(0, AvailableBytes() - before), error);
+        return (ok, MeasureFreedBytes(beforeLists, beforeAvail), error);
     }
 
     /// <summary>Memória livre de verdade e memória em espera (cache), em bytes. null se o Windows não informar.</summary>

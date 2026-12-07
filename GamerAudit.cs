@@ -75,6 +75,9 @@ public static class GamerAudit
         /// <summary>Perfis pro aplicados no driver NVIDIA pelo Modo Jogo (null = não é NVIDIA).</summary>
         public bool? NvProfilesApplied { get; init; }
         public bool AutoGameMode { get; init; }
+        public bool OverlayActive { get; init; }
+        public bool FansActive { get; init; }
+        public bool RgbActive { get; init; }
         /// <summary>Último teste de engasgos (null = nunca testado).</summary>
         public LatencyResult? LastLatency { get; init; }
         /// <summary>Há valor guardado para este ajuste? Decide entre APLICAR e VOLTAR AO ANTERIOR.</summary>
@@ -118,7 +121,9 @@ public static class GamerAudit
         foreach (var d in displays) { var dd = d; Add("display." + dd.Device, "HARDWARE", $"Taxa de atualização · {dd.Label}", () => CheckRefresh(dd)); }
         Add("display.cable", "HARDWARE", "Monitor ligado na placa de vídeo", () => CheckCable(displays, ctx.Gpus, laptop));
 
-        var gpu = ctx.Gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD") ?? ctx.Gpus.FirstOrDefault();
+        var gpu = ctx.Gpus.FirstOrDefault(g => Core.Hardware.GpuCapabilities.Detect(g).IsDiscrete)
+                  ?? ctx.Gpus.FirstOrDefault(g => g.VramBytes > 0)
+                  ?? ctx.Gpus.FirstOrDefault();
         if (gpu != null)
         {
             Add("gpu.pcie", "HARDWARE", "Placa de vídeo na velocidade total do slot", () => CheckPcie(gpu));
@@ -205,6 +210,36 @@ public static class GamerAudit
         // ---------------- REDE ----------------
         Add("net.link", "REDE", "Conexão de internet para jogar", CheckNetwork);
 
+        // ---------------- CONFLITOS DE SOFTWARE ----------------
+        try
+        {
+            var runningProcs = Infrastructure.ProcessUtil.Snapshot().Select(p => p.Name);
+            var gpuCaps = gpu != null ? Core.Hardware.GpuCapabilities.Detect(gpu) : null;
+            foreach (var c in Core.Software.SoftwareConflictEngine.Analyze(
+                runningProcs,
+                gpuCaps,
+                tHgOverlayActive: ctx.OverlayActive,
+                tHgFansActive: ctx.FansActive,
+                tHgRgbActive: ctx.RgbActive,
+                tHgGameModeActive: ctx.AutoGameMode))
+            {
+                Add(c.Id, "WINDOWS", c.Title, () =>
+                {
+                    var gc = new GamerCheck
+                    {
+                        Id = c.Id, Area = "WINDOWS", Title = c.Title, Weight = c.Severity == CheckLevel.Warn ? 2 : 0,
+                        Level = c.Severity, Found = "Detectado em execução agora", Advice = c.Detail,
+                    };
+                    if (c.Id == "sw.overlays") { gc.Fix = FixKind.Page; gc.FixLabel = "ABRIR OVERLAY"; gc.FixTarget = "PageOverlay"; }
+                    else if (c.Id == "sw.fans") { gc.Fix = FixKind.Page; gc.FixLabel = "ABRIR FANS"; gc.FixTarget = "PageFans"; }
+                    else if (c.Id == "sw.rgb") { gc.Fix = FixKind.Page; gc.FixLabel = "ABRIR RGB"; gc.FixTarget = "PageInteg"; }
+                    else if (c.Id is "sw.gpufan" or "sw.gpuoc") { gc.Fix = FixKind.Page; gc.FixLabel = "ABRIR OC"; gc.FixTarget = "PageOc"; }
+                    return gc;
+                });
+            }
+        }
+        catch { }
+
         return list.OrderBy(c => c.Level switch { CheckLevel.Bad => 0, CheckLevel.Warn => 1, CheckLevel.Info => 3, _ => 2 })
                    .ThenByDescending(c => c.Weight).ToList();
     }
@@ -261,7 +296,7 @@ public static class GamerAudit
     {
         var patterns = new (string Re, int Mult)[]
         {
-            (@"(\d{4})C\d{2}", 1),                 // …3200C16 (Corsair, G.Skill F4/F5, Kingston KF3600C17)
+            (@"(\d{4})[CZ]\d{2}", 1),              // …3200C16 / …6000Z30 (Corsair XMP/EXPO, G.Skill, Kingston)
             (@"F[45]-(\d{4})", 1),                 // G.Skill F5-6000J3038…
             (@"(\d{4})HC\d{2}", 1),                // TeamGroup …3200HC16
             (@"A[XD][45]U(\d{4})", 1),             // XPG / ADATA AX4U3200…
@@ -469,17 +504,30 @@ public static class GamerAudit
 
     private static GamerCheck? CheckRebar(GpuInfo g)
     {
+        var caps = Core.Hardware.GpuCapabilities.Detect(g);
         string? v = GpuValue(g, "MEMÓRIA", "Resizable BAR");
         v ??= RebarFromWmi(g.Name); // NVIDIA: NVML; AMD/Intel: tamanho da janela de memória da placa (WMI)
+        if (!caps.SupportsRebar)
+        {
+            return new GamerCheck
+            {
+                Id = "gpu.rebar", Area = "BIOS", Title = "Resizable BAR (Smart Access Memory)", Weight = 0,
+                Found = v ?? "Não suportado nesta geração de placa", Level = CheckLevel.Info,
+                Advice = $"Placas da arquitetura {caps.Arch} não possuem suporte completo ao Resizable BAR; sem penalidade.",
+            };
+        }
         if (v == null) return null;
         bool on = v.StartsWith("Ativado", StringComparison.OrdinalIgnoreCase);
+        bool intelArc = caps.Vendor == "Intel" && caps.IsDiscrete;
         return new GamerCheck
         {
-            Id = "gpu.rebar", Area = "BIOS", Title = "Resizable BAR (Smart Access Memory)", Weight = 4, Found = v,
-            Level = on ? CheckLevel.Ok : CheckLevel.Warn,
+            Id = "gpu.rebar", Area = "BIOS", Title = "Resizable BAR (Smart Access Memory)", Weight = intelArc ? 9 : 4, Found = v,
+            Level = on ? CheckLevel.Ok : intelArc ? CheckLevel.Bad : CheckLevel.Warn,
             Advice = on ? "A CPU acessa toda a memória da placa de vídeo de uma vez."
-                        : "Com o Resizable BAR a CPU enxerga toda a VRAM de uma vez. Dá de 0 a 10% de FPS conforme o jogo (bem mais nas Intel Arc). " +
-                          "Liga-se na BIOS e exige Windows em modo UEFI.",
+                        : intelArc
+                            ? "Em placas Intel Arc, o Resizable BAR ligado na BIOS é ESSENCIAL para desempenho e estabilidade de frames."
+                            : "Com o Resizable BAR a CPU enxerga toda a VRAM de uma vez. Dá de 0 a 10% de FPS conforme o jogo (bem mais nas Intel Arc). " +
+                              "Liga-se na BIOS e exige Windows em modo UEFI.",
             Fix = on ? FixKind.None : FixKind.Bios, FixLabel = "GUIA DA BIOS", FixTarget = on ? null : BiosGuide("rebar"),
         };
     }
@@ -742,7 +790,7 @@ public static class GamerAudit
     /// Resizable BAR em qualquer placa: sem ele, a janela de memória da placa vista pela CPU é de 256 MB; com ele, é do tamanho
     /// da VRAM. Lido dos recursos do dispositivo (o mesmo que o Gerenciador de Dispositivos mostra em "Recursos").
     /// </summary>
-    private static string? RebarFromWmi(string gpuName)
+    internal static string? RebarFromWmi(string gpuName)
     {
         try
         {
@@ -917,13 +965,12 @@ public static class GamerAudit
                    : "No app do fabricante do notebook, procure \"MUX\", \"Modo de GPU\", \"dGPU\" ou \"Discrete\" e escolha o modo da placa dedicada.";
         return new GamerCheck
         {
-            Id = "display.mux", Area = "HARDWARE", Title = "Tela do notebook na placa de vídeo dedicada (MUX)", Weight = 5,
+            Id = "display.mux", Area = "HARDWARE", Title = "Tela do notebook na placa de vídeo dedicada (MUX)", Weight = onDiscrete ? 5 : 2,
             Found = $"Tela principal saindo de: {main.Adapter}",
-            Level = onDiscrete ? CheckLevel.Ok : CheckLevel.Warn,
+            Level = onDiscrete ? CheckLevel.Ok : CheckLevel.Info,
             Advice = onDiscrete
                 ? "A imagem sai direto da placa dedicada: sem perda pelo vídeo integrado."
-                : "A placa dedicada desenha o jogo, mas a imagem passa pelo vídeo integrado até a tela. Isso custa de 5 a 15% de FPS e " +
-                  "aumenta a latência. Notebooks gamer com chave MUX podem ligar a tela direto na placa dedicada.",
+                : "A imagem atual sai pelo vídeo integrado. Notebooks com chave MUX ou Advanced Optimus permitem ligar a tela direto na dGPU (ganho de 5 a 15% de FPS); modelos sem MUX físico usam esse caminho normalmente — nesse caso, um monitor externo na saída HDMI/DP traseira evita a iGPU.",
             Fix = onDiscrete ? FixKind.None : FixKind.Bios, FixLabel = "COMO FAZER",
             FixTarget = how + "\n\nSe o notebook não tem MUX: um monitor externo na saída HDMI ou USB-C/DisplayPort ligada à placa dedicada " +
                         "(normalmente a traseira) também evita o vídeo integrado.\n\nNo modo dedicado a bateria dura bem menos: use na tomada.",
@@ -1025,7 +1072,7 @@ public static class GamerAudit
     public static string RebootToFirmware()
     {
         if (!IsUefi) return "Este PC não inicia em modo UEFI: reinicie e aperte Delete (ou F2) durante o logo.";
-        var p = Process.Start(new ProcessStartInfo("shutdown.exe", "/r /fw /t 5") { CreateNoWindow = true, UseShellExecute = false });
+        var p = Process.Start(new ProcessStartInfo(Infrastructure.ProcessRunner.SystemTool("shutdown.exe"), "/r /fw /t 5") { CreateNoWindow = true, UseShellExecute = false });
         p?.WaitForExit(5000);
         return p?.ExitCode == 0 ? "" : $"O Windows recusou (código {p?.ExitCode}). Abra o app como administrador.";
     }
@@ -1038,9 +1085,11 @@ public static class GamerAudit
     /// </summary>
     public static async Task<string> CreateRestorePointAsync(string description = "tHg Optimization", int timeoutSeconds = 180)
     {
-        var psi = new ProcessStartInfo("powershell.exe",
-            $"-NoProfile -ExecutionPolicy Bypass -Command \"$ProgressPreference='SilentlyContinue'; try {{ Checkpoint-Computer -Description '{description}' -RestorePointType MODIFY_SETTINGS " +
-            "-ErrorAction Stop -WarningAction Stop; 'OK' }} catch {{ $_.Exception.Message }}\"")
+        string safeDesc = (description ?? "tHg Optimization").Replace("'", "''");
+        string script = $"$ProgressPreference='SilentlyContinue'; try {{ Checkpoint-Computer -Description '{safeDesc}' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction Stop; 'OK' }} catch {{ $_.Exception.Message }}";
+        string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+        var psi = new ProcessStartInfo(Infrastructure.ProcessRunner.SystemTool("powershell.exe"),
+            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}")
         { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
         using var p = Process.Start(psi)!;
         var read = p.StandardOutput.ReadToEndAsync();

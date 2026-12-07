@@ -29,7 +29,15 @@ public partial class MainWindow
         try
         {
             bool? nv = _gpus.Any(g => g.Vendor == "NVIDIA") ? _settings.TweakBackup.Keys.Any(k => k.StartsWith("nv.") && !k.StartsWith("nv.profile.")) : null;
-            var ctx = new GamerAudit.Context { Gpus = _gpus, Tweaks = _tweaks, CpuName = _cpuName, NvProfilesApplied = nv, AutoGameMode = _settings.AutoGameMode, LastLatency = _settings.LastLatency, HasBackup = _settings.TweakBackup.ContainsKey };
+            var ctx = new GamerAudit.Context
+            {
+                Gpus = _gpus, Tweaks = _tweaks, CpuName = _cpuName, NvProfilesApplied = nv,
+                AutoGameMode = _settings.AutoGameMode,
+                OverlayActive = _overlay is { IsVisible: true },
+                FansActive = _fanEngine != null,
+                RgbActive = _lightRunning,
+                LastLatency = _settings.LastLatency, HasBackup = _settings.TweakBackup.ContainsKey
+            };
             _checks = await Task.Run(() => GamerAudit.Run(ctx));
         }
         catch (Exception ex)
@@ -122,11 +130,16 @@ public partial class MainWindow
                     if (Unelevated.OpenUrl(c.FixTarget!) is { Started: false } failed) c.Status = $"Não foi possível abrir: {failed.Error}";
                     break;
                 }
-                try { Process.Start(new ProcessStartInfo(c.FixTarget!) { UseShellExecute = true }); }
+                if (Unelevated.IsLauncherUri(c.FixTarget))
+                {
+                    if (Unelevated.OpenLauncherUri(c.FixTarget!) is { Started: false } failed) c.Status = $"Não foi possível abrir: {failed.Error}";
+                    break;
+                }
+                try { using var p = Process.Start(new ProcessStartInfo(c.FixTarget!) { UseShellExecute = true }); }
                 catch (Exception ex) { c.Status = $"Não foi possível abrir: {Err(ex)}"; }
                 break;
 
-            case FixKind.Page:
+        case FixKind.Page:
                 GoToPage(c.FixTarget);
                 break;
 
@@ -140,15 +153,16 @@ public partial class MainWindow
     private async Task<bool> ApplyCheckAsync(GamerCheck c)
     {
         string err = await Task.Run(() => { try { return c.AutoFix!(_settings); } catch (Exception ex) { return Err(ex); } });
-        _settings.Save();
         if (err.Length == 0)
         {
+            if (!c.Id.StartsWith("sec.")) _settings.TurboAppliedAt ??= DateTime.Now;
+            _settings.Save();
             c.Level = CheckLevel.Ok;
             c.Found = "Corrigido agora";
             c.Status = "Corrigido." + (c.NeedsRestart ? " Vale depois de reiniciar o PC." : "");
-            if (!c.Id.StartsWith("sec.")) _settings.TurboAppliedAt ??= DateTime.Now;
             return true;
         }
+        _settings.Save();
         c.Status = $"Não aplicado: {err}";
         return false;
     }
@@ -161,7 +175,8 @@ public partial class MainWindow
         {
             "PageDriver" => NavDriver, "PageStartup" => NavStartup, "PageNet" => NavNet,
             "PageOptimize" => NavOptimize, "PageStress" => NavStress, "PageGameMode" => NavGameMode, "PageShield" => NavShield,
-            "PageTurbo" => NavTurbo, "PageLatency" => NavLatency, "PageClean" => NavClean, "PageDdu" => NavDdu, _ => null,
+            "PageTurbo" => NavTurbo, "PageLatency" => NavLatency, "PageClean" => NavClean, "PageDdu" => NavDdu,
+            "PageOverlay" => NavOverlay, "PageFans" => NavFans, "PageInteg" => NavInteg, "PageOc" => NavOc, _ => null,
         };
         if (nav != null) nav.IsChecked = true;
     }
@@ -185,7 +200,7 @@ public partial class MainWindow
     private async void BtnTurbo_Click(object sender, RoutedEventArgs e) =>
         await Infrastructure.UiGuard.RunAsync("turbo", async () =>
     {
-        if (!RequireAdmin()) return;
+        if (_turboBusy || !RequireAdmin()) return;
         // Ordem dos ajustes do Windows: a mesma da lista (o plano de energia vem antes das opções do plano). Monitores por último.
         int Order(GamerCheck c) => c.Id.StartsWith("tweak.") ? _tweaks.FindIndex(t => "tweak." + t.Id == c.Id) : 1000;
         var todo = _checks.Where(c => c.InTurbo).OrderBy(Order).ToList();
@@ -199,8 +214,11 @@ public partial class MainWindow
                      "\n\nTudo pode ser desfeito em \"Desfazer tudo\". Continuar?";
         if (!ThgDialog.Confirm("TURBO", msg, "Aplicar correções", "Agora não")) return;
 
+        _turboBusy = true;
         BtnTurbo.IsEnabled = BtnTurboScan.IsEnabled = false;
         TurboResult.Visibility = Visibility.Visible;
+        try
+        {
         var notes = new List<string>();
 
         if (TurboRestorePoint.IsChecked == true)
@@ -231,8 +249,15 @@ public partial class MainWindow
         var failed = todo.Where(c => !c.Status.StartsWith("Corrigido")).ToList();
         if (failed.Count > 0) notes.Add("não aplicados: " + string.Join("; ", failed.Select(c => $"{c.Title} ({c.Status[14..]})")));
         if (restart) notes.Add("reinicie o PC para todas valerem");
+        _turboBusy = false;
         await RunTurboAuditAsync(); // mostra o estado real depois das mudanças
         TurboResult.Text = string.Join(" · ", notes) + ".";
+        }
+        finally
+        {
+            _turboBusy = false;
+            BtnTurboScan.IsEnabled = true;
+        }
         TurboResult.Visibility = Visibility.Visible;
     }, ex => { BtnTurbo.IsEnabled = BtnTurboScan.IsEnabled = true; UpdateTurboList(); Toast("TURBO", "Não foi possível concluir: " + Err(ex), ""); });
 

@@ -14,10 +14,10 @@ public partial class App : Application
     public static IServiceProvider Services { get; private set; } = null!;
 
     /// <summary>Todos os serviços e ViewModels registrados num lugar só. Singletons: há uma janela e um conjunto de sensores.</summary>
-    private static ServiceProvider BuildServices()
+    private static ServiceProvider BuildServices(AppSettings settings)
     {
         var s = new ServiceCollection();
-        s.AddSingleton(_ => AppSettings.Load());
+        s.AddSingleton(settings);
         s.AddSingleton<SensorMonitor>();
         s.AddSingleton<NavigationService>();
         s.AddSingleton<INavigationService>(sp => sp.GetRequiredService<NavigationService>());
@@ -61,7 +61,7 @@ public partial class App : Application
     {
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, $"--after {Environment.ProcessId}")
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, $"--after {Environment.ProcessId}")
             { UseShellExecute = true });
         }
         catch { return; }
@@ -97,7 +97,7 @@ public partial class App : Application
         // Reaberto por Restart(): espera a instância anterior fechar antes de pegar o "uma instância só".
         int at = Array.IndexOf(e.Args, "--after");
         if (at >= 0 && at + 1 < e.Args.Length && int.TryParse(e.Args[at + 1], out int pid))
-            try { System.Diagnostics.Process.GetProcessById(pid).WaitForExit(15000); } catch { }
+            try { using var prev = System.Diagnostics.Process.GetProcessById(pid); prev.WaitForExit(15000); } catch { }
 
         bool first;
         try { _single = new Mutex(true, @"Local\ThgOptimization.SingleInstance", out first); }
@@ -108,7 +108,10 @@ public partial class App : Application
             // Já aberto (talvez escondido na bandeja): pede para a instância aberta mostrar a janela.
             try
             {
-                if (EventWaitHandle.TryOpenExisting(ShowEventName, out var show)) { show.Set(); Shutdown(); return; }
+                if (EventWaitHandle.TryOpenExisting(ShowEventName, out var show))
+                {
+                    using (show) { show.Set(); Shutdown(); return; }
+                }
             }
             catch { }
             IntPtr h = FindWindow(null, "tHg Optimization");
@@ -137,9 +140,18 @@ public partial class App : Application
             return;
         }
         WindowsTweaks.PrewarmDeviceKeys(); // WMI dos ajustes MSI em paralelo com a montagem da janela
-        var services = BuildServices();
+        var settings = AppSettings.Load();
+        ThemeManager.SetMode(settings.ThemeMode);
+        var services = BuildServices(settings);
         Services = services;
-        Exit += (_, _) => services.Dispose();
+        Exit += (_, _) =>
+        {
+            services.Dispose();
+            CryptoVault.Default.Dispose();
+            try { _showWait?.Unregister(null); } catch { }
+            try { _showEvent?.Dispose(); } catch { }
+            try { _single?.Dispose(); } catch { }
+        };
         var main = services.GetRequiredService<MainWindow>();
         MainWindow = main;
         ListenForShowRequests(main);

@@ -18,6 +18,11 @@ public static class HagsAdvisor
     {
         bool entry = Core.Performance.CpuTier.IsEntry(cpuName) || Core.Performance.CpuTier.IsOld(cpuName);
         string tier = entry ? "entrada" : "comum";
+        var caps = gpu != null ? Hardware.GpuCapabilities.Detect(gpu) : null;
+        if (caps is { SupportsHags: false })
+            return new(false, "Esta arquitetura de placa de vídeo não oferece suporte a Agendamento de GPU por hardware (HAGS).", caps.VramGb, tier);
+        if (caps is { IsRtx: true, Arch: "Blackwell" or "Ada Lovelace" })
+            return new(true, $"Na linha {caps.Arch}, o HAGS é exigido para recursos como DLSS Frame Generation.", caps.VramGb, tier);
         double? vram = gpu is { VramBytes: > 0 } ? Math.Ceiling(gpu.VramBytes / (double)(1UL << 30) - 0.15) : null;
         if (entry) return new(true, "Com CPU de entrada, o agendamento pela placa tira mais trabalho do processador.", vram, tier);
         if (vram == null) return new(hagsEnabled, "A VRAM desta placa não foi identificada: sem motivo para mudar o ajuste atual.", null, tier);

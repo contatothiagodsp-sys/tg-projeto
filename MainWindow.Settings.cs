@@ -14,6 +14,7 @@ public partial class MainWindow
         SetAutoUpdate.IsChecked = _settings.AutoCheckUpdates;
         SetVersion.Text = $"Versão instalada: {AppUpdater.Current}";
         SetShowAllModules.IsChecked = _settings.ShowAllHardwareModules;
+        SyncAdvancedMode();
         UpdateMemStats();
         StartTimerPanel();
         UpdateHwSummary();
@@ -162,6 +163,21 @@ public partial class MainWindow
     private void SetShowAllModules_Click(object sender, RoutedEventArgs e)
     {
         _settings.ShowAllHardwareModules = SetShowAllModules.IsChecked == true;
+        try { _settings.Save(); } catch { }
+        ApplyHardwareVisibility();
+    }
+
+    private void SyncAdvancedMode()
+    {
+        if (SetAdvancedMode != null) SetAdvancedMode.IsChecked = _settings.AdvancedMode;
+        if (SideAdvancedToggle != null) SideAdvancedToggle.IsChecked = _settings.AdvancedMode;
+    }
+
+    private void SetAdvancedMode_Click(object sender, RoutedEventArgs e)
+    {
+        bool on = sender is CheckBox cb ? cb.IsChecked == true : !_settings.AdvancedMode;
+        _settings.AdvancedMode = on;
+        SyncAdvancedMode();
         try { _settings.Save(); } catch { }
         ApplyHardwareVisibility();
     }

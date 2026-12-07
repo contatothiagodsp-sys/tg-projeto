@@ -25,19 +25,29 @@ public static class SearchIndex
     {
         string q = Fold(query.Trim());
         if (q.Length == 0) return 0;
+        return ScoreFolded(q, q.Split(' ', StringSplitOptions.RemoveEmptyEntries), e);
+    }
+
+    private static int ScoreFolded(string q, string[] words, SearchEntry e)
+    {
         string label = Fold(e.Label);
         if (label.StartsWith(q, StringComparison.Ordinal)) return 3;
         if (label.Contains(q, StringComparison.Ordinal)) return 2;
         string keys = Fold(e.Keywords + " " + e.Context);
-        return q.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w => keys.Contains(w, StringComparison.Ordinal)) ? 1 : 0;
+        return words.All(w => keys.Contains(w, StringComparison.Ordinal)) ? 1 : 0;
     }
 
     /// <summary>Melhores resultados. No empate, vale a ordem de entrada: as abas vêm antes dos ajustes.</summary>
-    public static List<SearchEntry> Search(string query, IEnumerable<SearchEntry> entries, int take = MaxResults) =>
-        entries.Select(e => (Entry: e, Score: Score(query, e)))
-               .Where(x => x.Score > 0)
-               .OrderByDescending(x => x.Score)
-               .Take(take)
-               .Select(x => x.Entry)
-               .ToList();
+    public static List<SearchEntry> Search(string query, IEnumerable<SearchEntry> entries, int take = MaxResults)
+    {
+        string q = Fold(query.Trim());
+        if (q.Length == 0) return new List<SearchEntry>();
+        string[] words = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return entries.Select(e => (Entry: e, Score: ScoreFolded(q, words, e)))
+                      .Where(x => x.Score > 0)
+                      .OrderByDescending(x => x.Score)
+                      .Take(take)
+                      .Select(x => x.Entry)
+                      .ToList();
+    }
 }

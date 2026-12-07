@@ -89,6 +89,7 @@ new("intel", "tHg Intelligence", "\uE945", new[]
     private readonly HashSet<string> _hiddenPages = new();
     private string _currentPage = "PageDash";
     private TextBlock? _areaScoreTurbo, _areaScoreShield;
+    private int _searchSelectedIndex;
 
     private void InitAreas()
     {
@@ -123,13 +124,30 @@ new("intel", "tHg Intelligence", "\uE945", new[]
     /// tela compatível, Iluminação RGB sem nenhum periférico/sistema de RGB suportado, e dentro dela o teclado AULA e a
     /// Corsair. Sem scan ainda, ou com "Mostrar todos os módulos", nada fica escondido.
     /// </summary>
+    private static readonly HashSet<string> AdvancedOnlyPages = new(StringComparer.Ordinal)
+    {
+        "PageOc", "PageStress", "PageLatency", "PageDdu", "PageComp",
+    };
+
     private void ApplyHardwareVisibility()
     {
         var caps = _settings.HardwareCaps;
         bool all = _settings.ShowAllHardwareModules || caps == null;
+        bool adv = _settings.AdvancedMode;
+        bool showMaker = adv || _settings.ShowAllHardwareModules || caps is { HasMakerHardware: true };
+
         _hiddenPages.Clear();
         if (!all && !caps!.HasCompatibleLcd) _hiddenPages.Add("PageLcd");
         if (!all && !caps!.HasRgbPeripheral) _hiddenPages.Add("PageInteg");
+        if (!showMaker)
+        {
+            _hiddenPages.Add("PageUsb");
+            _hiddenPages.Add("PageMakerPorts");
+            _hiddenPages.Add("PageMakerDrv");
+        }
+        if (!adv)
+            foreach (var p in AdvancedOnlyPages) _hiddenPages.Add(p);
+
         foreach (var a in Areas)
             if (_areaButtons.TryGetValue(a.Key, out var rb))
                 rb.Visibility = a.Tabs.All(t => _hiddenPages.Contains(t.Page)) ? Visibility.Collapsed : Visibility.Visible;
@@ -137,6 +155,7 @@ new("intel", "tHg Intelligence", "\uE945", new[]
         IntegCorsairBox.Visibility = all || caps!.HasCorsairDevice ? Visibility.Visible : Visibility.Collapsed;
         // PC de mesa: a página Energia fica só com fonte, plano e consumo (os cartões de bateria nem aparecem).
         if (caps is { HasBattery: false } && !_settings.ShowAllHardwareModules) EnergyStatus.Text = "Fonte de energia, plano e consumo (PC de mesa)";
+        SyncAdvancedMode();
         _currentArea = ""; // remonta as abas da área aberta
         SyncArea(_currentPage);
     }
@@ -208,8 +227,14 @@ new("intel", "tHg Intelligence", "\uE945", new[]
     {
         string q = NavSearch.Text.Trim().ToLowerInvariant();
         NavSearchResults.Children.Clear();
+        _searchSelectedIndex = 0;
         if (q.Length == 0) { NavSearchResults.Visibility = Visibility.Collapsed; AreaNav.Visibility = Visibility.Visible; return; }
-        var entries = SearchEntries().Where(x => !_hiddenPages.Contains(x.Page)).Concat(DynamicSearchEntries());
+        var entries = SearchEntries()
+            .Select(x => _hiddenPages.Contains(x.Page) && AdvancedOnlyPages.Contains(x.Page)
+                ? new Infrastructure.SearchEntry(x.Page, x.Label, x.Context + " · Avançado", x.Keywords, x.TargetId)
+                : x)
+            .Where(x => !_hiddenPages.Contains(x.Page) || AdvancedOnlyPages.Contains(x.Page))
+            .Concat(DynamicSearchEntries());
         var hits = Infrastructure.SearchIndex.Search(q, entries);
         foreach (var hit in hits)
         {
@@ -220,18 +245,37 @@ new("intel", "tHg Intelligence", "\uE945", new[]
             b.Click += (_, _) => { NavSearch.Text = ""; GoToSearchHit(hit); };
             NavSearchResults.Children.Add(b);
         }
+        HighlightSearchSelection();
         if (hits.Count == 0) NavSearchResults.Children.Add(new TextBlock { Text = "Nada encontrado.", Margin = new Thickness(16, 4, 0, 4), Opacity = 0.6 });
         NavSearchResults.Visibility = Visibility.Visible;
         AreaNav.Visibility = Visibility.Collapsed;
     }
 
+    private void HighlightSearchSelection()
+    {
+        var buttons = NavSearchResults.Children.OfType<Button>().ToList();
+        if (buttons.Count == 0) return;
+        _searchSelectedIndex = Math.Clamp(_searchSelectedIndex, 0, buttons.Count - 1);
+        for (int i = 0; i < buttons.Count; i++)
+        {
+            if (i == _searchSelectedIndex)
+                buttons[i].SetResourceReference(Button.BackgroundProperty, "Hover");
+            else
+                buttons[i].ClearValue(Button.BackgroundProperty);
+        }
+    }
+
     private IEnumerable<Infrastructure.SearchEntry> DynamicSearchEntries()
     {
         yield return new("PageIntel", "Diagnosticar sessão agora", "Comando rápido · tHg Intelligence", "diagnosticar analise sessao ia", "cmd:diagnose");
+        yield return new("PageShield", "Verificar ameaças (Guardião NIST)", "Comando rápido · Segurança", "siem invasor ameaca nist antivirus seguranca", "cmd:guardian");
+        yield return new("PageSettings", _settings.AdvancedMode ? "Mudar para Modo Fácil" : "Ativar Modo Avançado", "Comando rápido · Interface", "modo facil avancado overclock stress ddu", "cmd:toggle-advanced");
+        yield return new("PageSettings", "Tema igual ao Windows", "Comando rápido · Aparência", "tema sistema automatico windows", "cmd:theme-system");
         yield return new("PageSettings", "Tema Obsidian (OLED)", "Comando rápido · Aparência", "tema escuro oled stealth", "cmd:theme-obsidian");
         yield return new("PageSettings", "Tema Escuro", "Comando rápido · Aparência", "tema dark neon", "cmd:theme-dark");
         yield return new("PageSettings", "Tema Claro", "Comando rápido · Aparência", "tema light claro", "cmd:theme-light");
         yield return new("PageOverlay", "Alternar Overlay na tela", "Comando rápido · Jogos", "overlay hud fps ligar desligar", "cmd:overlay");
+        yield return new("PageSettings", "Abrir pasta de dados", "Comando rápido · Configurações", "pasta dados logs settings", "cmd:data");
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (_intelLibrary != null)
@@ -262,6 +306,9 @@ new("intel", "tHg Intelligence", "\uE945", new[]
             AddTweaks("PageOptimize", "Otimizar · Ajustes e memória", _tweaks);
             AddTweaks("PageClean", "Otimizar · Limpeza", _cleanTweaks);
             AddTweaks("PageComp", "Jogos · Competitivo", (_compGroups ?? WindowsTweaks.CompetitiveGroups(_tweaks, _settings)).Values.SelectMany(g => g));
+            list.Add(new Infrastructure.SearchEntry("PageGameMode", "HDR automático e proteção OLED", "Jogos · Modo Jogo", "hdr oled tela brilho", ""));
+            list.Add(new Infrastructure.SearchEntry("PageGameMode", "Cache de shaders da GPU", "Jogos · Modo Jogo", "shaders directx nvidia amd", ""));
+            list.Add(new Infrastructure.SearchEntry("PageSettings", "Gerar pacote de suporte e diagnóstico", "Configurações", "suporte zip pacote diagnostico log", ""));
         }
         catch (Exception ex) { Infrastructure.AppLog.Error("busca", ex); }
         return _searchEntries = list;
@@ -270,11 +317,28 @@ new("intel", "tHg Intelligence", "\uE945", new[]
     private void NavSearch_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape) { NavSearch.Text = ""; e.Handled = true; }
-        else if (e.Key == Key.Enter && NavSearchResults.Children.OfType<Button>().FirstOrDefault() is { Tag: Infrastructure.SearchEntry hit })
+        else if (e.Key == Key.Down)
         {
-            NavSearch.Text = "";
-            GoToSearchHit(hit);
+            _searchSelectedIndex++;
+            HighlightSearchSelection();
             e.Handled = true;
+        }
+        else if (e.Key == Key.Up)
+        {
+            _searchSelectedIndex--;
+            HighlightSearchSelection();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter)
+        {
+            var buttons = NavSearchResults.Children.OfType<Button>().ToList();
+            int idx = Math.Clamp(_searchSelectedIndex, 0, Math.Max(0, buttons.Count - 1));
+            if (idx < buttons.Count && buttons[idx].Tag is Infrastructure.SearchEntry hit)
+            {
+                NavSearch.Text = "";
+                GoToSearchHit(hit);
+                e.Handled = true;
+            }
         }
     }
 
@@ -303,13 +367,30 @@ new("intel", "tHg Intelligence", "\uE945", new[]
                 NavigateTo("PageIntel");
                 BtnIntelDiagnose_Click(BtnIntelDiagnose, new RoutedEventArgs());
                 break;
+            case "guardian":
+                NavigateTo("PageShield");
+                BtnGuardianScan_Click(BtnGuardianScan, new RoutedEventArgs());
+                break;
+            case "toggle-advanced":
+                _settings.AdvancedMode = !_settings.AdvancedMode;
+                try { _settings.Save(); } catch { }
+                ApplyHardwareVisibility();
+                Toast("Interface", _settings.AdvancedMode ? "Modo Avançado ativado." : "Modo Fácil ativado.", "");
+                break;
+            case "data":
+                OpenShell(AppSettings.Folder);
+                break;
+            case "theme-system":
             case "theme-obsidian":
             case "theme-dark":
             case "theme-light":
-                string mode = cmd == "theme-obsidian" ? ThemeManager.Obsidian : cmd == "theme-dark" ? ThemeManager.Dark : ThemeManager.Light;
+                string mode = cmd == "theme-system" ? ThemeManager.System
+                            : cmd == "theme-obsidian" ? ThemeManager.Obsidian
+                            : cmd == "theme-dark" ? ThemeManager.Dark : ThemeManager.Light;
                 ThemeManager.SetMode(mode);
                 _settings.ThemeMode = ThemeManager.Mode;
                 _settings.LightTheme = ThemeManager.IsLight;
+                SyncSettingsTheme();
                 try { _settings.Save(); } catch { }
                 break;
             case "overlay":

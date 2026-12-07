@@ -94,8 +94,10 @@ public static class SecurityAudit
             foreach (ManagementObject o in results)
             using (o)
             {
-                string hex = Convert.ToUInt32(o["productState"] ?? 0u).ToString("X6");
-                list.Add(new AvProduct(o["displayName"]?.ToString() ?? "?", hex.Substring(2, 2) is "10" or "11", hex.Substring(4, 2) == "00"));
+                uint state = Convert.ToUInt32(o["productState"] ?? 0u);
+                bool on = ((state >> 12) & 0xFF) is 0x10 or 0x11;
+                bool upToDate = ((state >> 4) & 0xFF) == 0x00;
+                list.Add(new AvProduct(o["displayName"]?.ToString() ?? "?", on, upToDate));
             }
         }
         catch { }
@@ -217,29 +219,58 @@ public static class SecurityAudit
     private static GamerCheck CheckSmartScreen()
     {
         const string path = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer";
-        string? v = Registry.LocalMachine.OpenSubKey(path)?.GetValue("SmartScreenEnabled") as string;
-        bool off = string.Equals(v, "Off", StringComparison.OrdinalIgnoreCase);
+        const string policyPath = @"SOFTWARE\Policies\Microsoft\Windows\System";
+        string? v = ReadLmValue(path, "SmartScreenEnabled") as string;
+        int? policy = ReadLmValue(policyPath, "EnableSmartScreen") as int?;
+        bool offByPolicy = policy == 0;
+        bool off = offByPolicy || string.Equals(v, "Off", StringComparison.OrdinalIgnoreCase);
         return new GamerCheck
         {
             Id = "sec.smartscreen", Area = Area1, Title = "SmartScreen para apps e arquivos", Weight = 6,
-            Found = off ? "Desligado" : "Ligado",
+            Found = offByPolicy ? "Desligado por política do sistema" : off ? "Desligado" : "Ligado",
             Level = off ? CheckLevel.Bad : CheckLevel.Ok,
             Advice = off ? "O SmartScreen avisa antes de abrir programas baixados que pouca gente usa ou que já foram denunciados como golpe."
                          : "Programas baixados de origem desconhecida pedem confirmação antes de abrir.",
             Fix = off ? FixKind.Auto : FixKind.None, FixLabel = "LIGAR",
-            AutoFix = s => SetReg(s, "sec.smartscreen", Registry.LocalMachine, path, "SmartScreenEnabled", "Warn"),
+            AutoFix = s =>
+            {
+                if (offByPolicy) SetReg(s, "sec.smartscreen.pol", Registry.LocalMachine, policyPath, "EnableSmartScreen", 1);
+                return SetReg(s, "sec.smartscreen", Registry.LocalMachine, path, "SmartScreenEnabled", "Warn");
+            },
         };
     }
 
     /// <summary>Nomes típicos de cheats, crackers e iscas de golpe que circulam entre gamers.</summary>
     private static readonly Regex RiskyName = new(
-        @"cheat|hack|aimbot|wallhack|esp[_ -]?menu|injector|inject|spoofer|unlocker|crack|keygen|activator|kms[_ -]?pico|loader|executor|" +
-        @"free[_ -]?(robux|vbucks|v-bucks|nitro|skins)|robux|nitro[_ -]?gen|skin[_ -]?changer|mod[_ -]?menu|trainer",
+        @"\b(cheat|hack|aimbot|wallhack|esp[_ -]?menu|injector|spoofer|unlocker|crack|keygen|activator|kms[_ -]?pico|executor|" +
+        @"free[_ -]?(robux|vbucks|v-bucks|nitro|skins)|nitro[_ -]?gen|skin[_ -]?changer|mod[_ -]?menu)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    private static string DownloadsFolder()
+    {
+        try
+        {
+            var downloadsGuid = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+            if (SHGetKnownFolderPath(ref downloadsGuid, 0, IntPtr.Zero, out IntPtr pPath) == 0 && pPath != IntPtr.Zero)
+            {
+                try
+                {
+                    string? path = System.Runtime.InteropServices.Marshal.PtrToStringUni(pPath);
+                    if (!string.IsNullOrWhiteSpace(path)) return path;
+                }
+                finally { System.Runtime.InteropServices.Marshal.FreeCoTaskMem(pPath); }
+            }
+        }
+        catch { }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    }
 
     private static GamerCheck CheckDownloads()
     {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        string dir = DownloadsFolder();
         var exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".exe", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".dll", ".zip", ".rar", ".7z" };
         var found = Directory.Exists(dir)
             ? Directory.EnumerateFiles(dir, "*", new System.IO.EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true })
@@ -305,7 +336,10 @@ public static class SecurityAudit
     private static GamerCheck CheckFirewall()
     {
         const string root = @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\";
-        var off = FirewallProfiles.Where(p => Registry.LocalMachine.OpenSubKey(root + p.Key)?.GetValue("EnableFirewall") is 0).ToList();
+        const string policyRoot = @"SOFTWARE\Policies\Microsoft\WindowsFirewall\";
+        var off = FirewallProfiles.Where(p =>
+            ReadLmValue(root + p.Key, "EnableFirewall") is 0
+            || ReadLmValue(policyRoot + p.Key, "EnableFirewall") is 0).ToList();
         var third = SecurityCenter("FirewallProduct").Where(f => f.On).ToList();
         bool ok = off.Count == 0 || third.Count > 0;
         return new GamerCheck
@@ -319,8 +353,13 @@ public static class SecurityAudit
             Fix = ok ? FixKind.None : FixKind.Auto, FixLabel = "LIGAR FIREWALL",
             AutoFix = s =>
             {
-                foreach (var p in off) s.TweakBackup.TryAdd($"sec.firewall.{p.Netsh}", "off");
-                var (code, output) = Run("netsh.exe", "advfirewall set allprofiles state on", 30_000);
+                foreach (var p in off)
+                {
+                    s.TweakBackup.TryAdd($"sec.firewall.{p.Netsh}", "off");
+                    using var pol = Registry.LocalMachine.OpenSubKey(policyRoot + p.Key, writable: true);
+                    if (pol?.GetValue("EnableFirewall") is 0) pol.DeleteValue("EnableFirewall", false);
+                }
+                var (code, output) = Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), "advfirewall set allprofiles state on", 30_000);
                 return code == 0 ? "" : Tail(output);
             },
         };
@@ -358,7 +397,7 @@ public static class SecurityAudit
         string last = LastUpdateInstall() ?? Ps("$d=(New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastInstallationSuccessDate; " +
                                                 "if ($d) { $d.ToString('yyyy-MM-dd') }", 30_000, returnOutput: true).Trim();
         int days = DateTime.TryParse(last, out var dt) && dt.Year > 2000 ? (int)(DateTime.Now - dt).TotalDays : -1;
-        bool rebootPending = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired") != null;
+        bool rebootPending = LmKeyExists(@"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired");
         var level = paused || days > 60 ? CheckLevel.Bad : days > 35 || rebootPending ? CheckLevel.Warn : days < 0 ? CheckLevel.Info : CheckLevel.Ok;
         return new GamerCheck
         {
@@ -402,7 +441,7 @@ public static class SecurityAudit
                 FixTarget = "1. Faça backup.\n2. No Prompt de Comando como administrador: mbr2gpt /validate /allowFullOS e, se passar, mbr2gpt /convert /allowFullOS.\n" +
                             "3. Na BIOS: Boot → CSM: Disabled, Boot Mode: UEFI, e então Secure Boot: Enabled (Windows UEFI mode).",
             };
-        bool on = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State")?.GetValue("UEFISecureBootEnabled") is 1;
+        bool on = ReadLmValue(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is 1;
         return new GamerCheck
         {
             Id = "sec.secureboot", Area = Area2, Title = "Secure Boot", Weight = 6,
@@ -509,7 +548,7 @@ public static class SecurityAudit
     {
         bool uefi = GamerAudit.IsUefi;
         bool sb = false;
-        try { sb = uefi && Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State")?.GetValue("UEFISecureBootEnabled") is 1; } catch { }
+        try { sb = uefi && ReadLmValue(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is 1; } catch { }
         bool tpm = false, tpmOn = false; string spec = "";
         try
         {
@@ -544,7 +583,8 @@ public static class SecurityAudit
     private static GamerCheck CheckLsa()
     {
         const string path = @"SYSTEM\CurrentControlSet\Control\Lsa";
-        bool on = Registry.LocalMachine.OpenSubKey(path)?.GetValue("RunAsPPL") is 1 or 2;
+        using var k = Registry.LocalMachine.OpenSubKey(path);
+        bool on = k?.GetValue("RunAsPPL") is 1 or 2 || k?.GetValue("RunAsPPLBoot") is 1 or 2;
         return new GamerCheck
         {
             Id = "sec.lsa", Area = Area2, Title = "Proteção das senhas do Windows (LSA)", Weight = 4, NeedsRestart = true,
@@ -583,8 +623,8 @@ public static class SecurityAudit
     private static GamerCheck CheckSystemRestore()
     {
         const string path = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
-        bool off = Registry.LocalMachine.OpenSubKey(path)?.GetValue("RPSessionInterval") is 0
-                   || Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore")?.GetValue("DisableSR") is 1;
+        bool off = ReadLmValue(path, "RPSessionInterval") is 0
+                   || ReadLmValue(@"SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore", "DisableSR") is 1;
         return new GamerCheck
         {
             Id = "sec.restore", Area = Area2, Title = "Proteção do sistema (pontos de restauração)", Weight = 4,
@@ -592,14 +632,19 @@ public static class SecurityAudit
             Advice = off ? "Sem pontos de restauração, um driver ou atualização ruim só se resolve formatando. Ocupa poucos GB."
                          : "Dá para voltar o Windows a um ponto anterior se algo der errado.",
             Fix = off ? FixKind.Auto : FixKind.None, FixLabel = "LIGAR",
-            AutoFix = _ => Ps($"Enable-ComputerRestore -Drive '{Environment.GetEnvironmentVariable("SystemDrive") ?? "C:"}\\' -ErrorAction Stop"),
+            AutoFix = _ =>
+            {
+                string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+                if (!Regex.IsMatch(sysDrive, @"^[A-Za-z]:$")) sysDrive = "C:";
+                return Ps($"Enable-ComputerRestore -Drive '{sysDrive}\\' -ErrorAction Stop");
+            },
         };
     }
 
     private static GamerCheck CheckAutorun()
     {
         const string path = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-        bool on = Registry.LocalMachine.OpenSubKey(path)?.GetValue("NoDriveTypeAutoRun") is 255;
+        bool on = ReadLmValue(path, "NoDriveTypeAutoRun") is 255;
         return new GamerCheck
         {
             Id = "sec.autorun", Area = Area2, Title = "AutoRun de pendrives e discos", Weight = 3,
@@ -617,8 +662,8 @@ public static class SecurityAudit
     private static GamerCheck CheckSmb1()
     {
         // Cliente SMBv1 = serviço mrxsmb10 existe e não está desativado (Start 4).
-        int? start = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\mrxsmb10")?.GetValue("Start") as int?;
-        int? server = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters")?.GetValue("SMB1") as int?;
+        int? start = ReadLmValue(@"SYSTEM\CurrentControlSet\Services\mrxsmb10", "Start") as int?;
+        int? server = ReadLmValue(@"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters", "SMB1") as int?;
         bool on = (start is int st && st != 4) || server == 1;
         return new GamerCheck
         {
@@ -638,8 +683,8 @@ public static class SecurityAudit
     private static GamerCheck CheckRdp()
     {
         const string path = @"SYSTEM\CurrentControlSet\Control\Terminal Server";
-        bool on = Registry.LocalMachine.OpenSubKey(path)?.GetValue("fDenyTSConnections") is 0;
-        bool nla = Registry.LocalMachine.OpenSubKey(path + @"\WinStations\RDP-Tcp")?.GetValue("UserAuthentication") is 1;
+        bool on = ReadLmValue(path, "fDenyTSConnections") is 0;
+        bool nla = ReadLmValue(path + @"\WinStations\RDP-Tcp", "UserAuthentication") is 1;
         return new GamerCheck
         {
             Id = "sec.rdp", Area = Area3, Title = "Área de Trabalho Remota", Weight = 6,
@@ -655,7 +700,7 @@ public static class SecurityAudit
     private static GamerCheck CheckRemoteAssist()
     {
         const string path = @"SYSTEM\CurrentControlSet\Control\Remote Assistance";
-        bool on = Registry.LocalMachine.OpenSubKey(path)?.GetValue("fAllowToGetHelp") is 1;
+        bool on = ReadLmValue(path, "fAllowToGetHelp") is 1;
         return new GamerCheck
         {
             Id = "sec.assist", Area = Area3, Title = "Assistência Remota", Weight = 3,
@@ -669,7 +714,7 @@ public static class SecurityAudit
 
     private static GamerCheck? CheckWifi()
     {
-        var (code, output) = Run("netsh.exe", "wlan show interfaces", 15_000);
+        var (code, output) = Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), "wlan show interfaces", 15_000);
         if (code != 0 || !Regex.IsMatch(output, @"SSID", RegexOptions.IgnoreCase)) return null; // sem Wi-Fi conectado
         string ssid = Regex.Match(output, @"^\s*SSID\s*:\s*(.+)$", RegexOptions.Multiline).Groups[1].Value.Trim();
         // "Authentication" / "Autenticação": a saída do netsh é traduzida
@@ -731,7 +776,7 @@ public static class SecurityAudit
             AutoFix = s =>
             {
                 s.TweakBackup.TryAdd("sec.guest", name);
-                var (code, output) = Run("net.exe", $"user \"{name}\" /active:no", 15_000);
+                var (code, output) = Run(Infrastructure.ProcessRunner.SystemTool("net.exe"), $"user \"{name}\" /active:no", 15_000);
                 return code == 0 ? "" : Tail(output);
             },
         };
@@ -790,7 +835,10 @@ public static class SecurityAudit
     internal static IReadOnlyList<string> RestoreAllCore(AppSettings s, Func<string, string?, string?> restoreOne)
     {
         var failed = new List<string>();
-        foreach (var (key, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("sec.")).ToList())
+        foreach (var (key, prev) in s.TweakBackup
+            .Where(kv => (kv.Key.StartsWith("sec.") || kv.Key.StartsWith("guardian."))
+                         && kv.Key is not (Core.Performance.SchedulerTweak.W32Backup or Core.Performance.SchedulerTweak.GpuBackup))
+            .ToList())
         {
             // A cópia do valor original só sai quando o Windows aceitou a volta: se falhar, fica para outra tentativa.
             string? problem;
@@ -810,13 +858,22 @@ public static class SecurityAudit
         string profile = key.StartsWith("sec.firewall.") ? key["sec.firewall.".Length..] : "";
         if (profile.Length > 0)
             return profile is "domainprofile" or "privateprofile" or "publicprofile"
-                ? ExitProblem(Run("netsh.exe", $"advfirewall set {profile} state off", 30_000)) : null;
+                ? ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall set {profile} state off", 30_000)) : null;
         if (key == "sec.pua")
             return int.TryParse(prev, out int pua) && pua is >= 0 and <= 2 ? NullIfEmpty(Ps($"Set-MpPreference -PUAProtection {pua}")) : null;
         if (key == "sec.smb1")
             return NullIfEmpty(Ps("Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -All | Out-Null", 300_000));
         if (key == "sec.guest")
-            return prev != null && Regex.IsMatch(prev, @"^[\p{L}\p{N} ._-]{1,20}$") ? ExitProblem(Run("net.exe", $"user \"{prev}\" /active:yes", 15_000)) : null;
+            return prev != null && Regex.IsMatch(prev, @"^[\p{L}\p{N} ._-]{1,20}$") ? ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("net.exe"), $"user \"{prev}\" /active:yes", 15_000)) : null;
+        if (key.StartsWith("guardian.fw."))
+            return prev != null && Regex.IsMatch(prev, @"^[A-Za-z0-9._-]{4,80}\z")
+                ? ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall firewall delete rule name=\"{prev}\"", 15_000))
+                : null;
+        if (key == "guardian.proxy")
+        {
+            RestoreReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "ProxyEnable", prev);
+            return null;
+        }
         if (Core.Performance.SchedulerTweak.RestoreByKey(key, s)) return null;
         if (RegBackups.TryGetValue(key, out var r)) RestoreReg(r.Hive, r.Path, r.Name, prev);
         return null;
@@ -835,10 +892,24 @@ public static class SecurityAudit
         "sec.smartscreen" => "SmartScreen",
         "sec.uac.lua" or "sec.uac.prompt" => "Controle de Conta de Usuário (UAC)",
         "sec.lsa" => "Proteção da LSA",
+        _ when key.StartsWith("guardian.fw.") => "Regra de Firewall do Guardião",
+        "guardian.proxy" => "Proxy de usuário",
         _ => key,
     };
 
     // ================================================================== auxiliares
+
+    private static object? ReadLmValue(string path, string name)
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(path);
+        return k?.GetValue(name);
+    }
+
+    private static bool LmKeyExists(string path)
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(path);
+        return k != null;
+    }
 
     private static readonly Dictionary<string, (RegistryKey Hive, string Path, string Name)> RegBackups = new();
 
@@ -884,7 +955,7 @@ public static class SecurityAudit
         string body = returnOutput ? script : $"try {{ {script}; 'TGOK' }} catch {{ $_.Exception.Message }}";
         string wrapped = "$ProgressPreference='SilentlyContinue'; $WarningPreference='SilentlyContinue'; " +
                          "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + body;
-        var (code, stdout, stderr) = RunSplit("powershell.exe",
+        var (code, stdout, stderr) = RunSplit(Infrastructure.ProcessRunner.SystemTool("powershell.exe"),
             "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(wrapped)), timeoutMs);
         if (returnOutput) return stdout;
         string o = stdout.Trim();
@@ -917,7 +988,7 @@ public static class SecurityAudit
     /// </summary>
     internal static async Task<(int Code, string Stdout, string Stderr)> RunSplitAsync(string exe, string args, int timeoutMs)
     {
-        var encoding = exe.StartsWith("powershell", StringComparison.OrdinalIgnoreCase) ? Encoding.UTF8 : null;
+        var encoding = Path.GetFileName(exe).StartsWith("powershell", StringComparison.OrdinalIgnoreCase) ? Encoding.UTF8 : null;
         var r = await Infrastructure.ProcessRunner.RunSplitAsync(exe, args, TimeSpan.FromMilliseconds(timeoutMs), encoding).ConfigureAwait(false);
         return r.TimedOut ? (r.Code, "", "tempo esgotado") : (r.Code, r.Stdout, r.Stderr);
     }

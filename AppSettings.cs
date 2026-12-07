@@ -128,6 +128,8 @@ public sealed class AppSettings
     public string GameModeSuspendList { get; set; } = "SignalRgb, SignalRgbLauncher, L-Connect 3, LConnect3, Overwolf";
     /// <summary>Processos pausados agora (para retomar mesmo se o tHg fechar no meio).</summary>
     public List<int> SuspendedPids { get; set; } = new();
+    /// <summary>Nome do processo por PID pausado para evitar retomar PID reciclado pelo Windows.</summary>
+    public Dictionary<int, string> SuspendedPidNames { get; set; } = new();
     /// <summary>EcoQoS (modo de eficiência) em navegadores, launchers e Discord enquanto o jogo roda.</summary>
     public bool GameModeEcoQos { get; set; } = true;
     /// <summary>Discord, navegadores, Spotify e launchers separados do jogo por CPU Sets (prioridade abaixo do normal), conforme o plano de CPU. Padrão: ver <see cref="ManyThreads"/>.</summary>
@@ -220,6 +222,12 @@ public sealed class AppSettings
     public bool FirstHardwareScanDone { get; set; }
     /// <summary>Mostrar telas LCD, RGB e afins mesmo sem o hardware detectado.</summary>
     public bool ShowAllHardwareModules { get; set; }
+    /// <summary>Modo Avançado: exibe abas de baixo nível (Overclock, Stress, Engasgos, DDU, Competitivo, Maker).</summary>
+    public bool AdvancedMode { get; set; }
+    /// <summary>Assistente de boas-vindas inicial já concluído.</summary>
+    public bool AppOnboardingDone { get; set; }
+    /// <summary>Perfil escolhido no onboarding: gamer | enthusiast | maker.</summary>
+    public string UserProfile { get; set; } = "gamer";
     /// <summary>Último resultado da detecção de hardware (null = ainda não detectado: nada fica escondido).</summary>
     public Infrastructure.HardwareCaps? HardwareCaps { get; set; }
 
@@ -278,22 +286,10 @@ public sealed class AppSettings
     [System.Text.Json.Serialization.JsonIgnore] // nunca gravar a chave em texto puro
     public string? HowManyFpsKey
     {
-        get
-        {
-            if (string.IsNullOrEmpty(HowManyFpsKeyProtected)) return null;
-            try
-            {
-                var bytes = ProtectedData.Unprotect(Convert.FromBase64String(HowManyFpsKeyProtected), null, DataProtectionScope.CurrentUser);
-                return Encoding.UTF8.GetString(bytes);
-            }
-            catch { return null; }
-        }
-        set
-        {
-            HowManyFpsKeyProtected = string.IsNullOrWhiteSpace(value)
-                ? null
-                : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value.Trim()), null, DataProtectionScope.CurrentUser));
-        }
+        get => Infrastructure.CryptoVault.Default.UnprotectSecret(HowManyFpsKeyProtected, "HowManyFpsKey");
+        set => HowManyFpsKeyProtected = string.IsNullOrWhiteSpace(value)
+            ? null
+            : Infrastructure.CryptoVault.Default.ProtectSecret(value, "HowManyFpsKey");
     }
 
     public static AppSettings Load()
@@ -304,7 +300,11 @@ public sealed class AppSettings
         foreach (var path in new[] { FilePath, FilePath + ".bak" })
             try
             {
-                if (File.Exists(path) && JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)) is { } s)
+                if (!File.Exists(path)) continue;
+                var read = Infrastructure.CryptoVault.Default.ReadJsonCompat<AppSettings>(path, Infrastructure.VaultPurpose.Settings, SaveOptions);
+                if (read.Tampered)
+                    Infrastructure.AppLog.Error("seguranca", $"Adulteração ou falha de integridade detectada ao ler {Path.GetFileName(path)}: {read.Error}");
+                if (read.Value is { } s)
                 {
                     // Quem tinha escolhido o claro continua no claro; os demais passam a seguir o tema do Windows.
                     if (s.ThemeMode == "") s.ThemeMode = s.LightTheme ? ThemeManager.Light : ThemeManager.System;
@@ -312,7 +312,7 @@ public sealed class AppSettings
                     return s;
                 }
             }
-            catch { }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("settings", ex); }
         return Infrastructure.SettingsMigration.NewInstall(AppUpdater.Current.ToString());
     }
 
@@ -331,6 +331,7 @@ public sealed class AppSettings
 
     // O Modo Jogo salva de uma tarefa de fundo: uma gravação por vez. A mesma trava protege as coleções contra a cópia feita para gravar.
     internal static readonly object SaveLock = new();
+    private static readonly object IoLock = new();
     // Uma instância só: opções novas a cada Save refazem o cache de tipos do serializador.
     private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
 
@@ -376,6 +377,7 @@ public sealed class AppSettings
         c.GameProfiles = GameProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value?.Copy()!)!;
         c.CustomGames = Copy(CustomGames)!;
         c.SuspendedPids = Copy(SuspendedPids)!;
+        c.SuspendedPidNames = SuspendedPidNames != null ? new Dictionary<int, string>(SuspendedPidNames) : new();
         c.BgCorePids = Copy(BgCorePids)!;
         c.ClientDemotedPids = Copy(ClientDemotedPids)!;
         c.StoppedServices = Copy(StoppedServices)!;
@@ -404,15 +406,11 @@ public sealed class AppSettings
 
     public void Save()
     {
-        lock (SaveLock)
+        AppSettings copy;
+        lock (SaveLock) copy = Snapshot();
+        lock (IoLock)
         {
-            Directory.CreateDirectory(Folder);
-            string json = SerializeSnapshot();
-            // Grava num temporário e troca: um crash no meio nunca deixa o arquivo (e as cópias dos ajustes) pela metade.
-            string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, json);
-            if (File.Exists(FilePath)) File.Replace(tmp, FilePath, FilePath + ".bak", ignoreMetadataErrors: true);
-            else File.Move(tmp, FilePath);
+            Infrastructure.CryptoVault.Default.WriteJsonAtomic(FilePath, copy, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true);
         }
     }
 }
@@ -527,6 +525,7 @@ internal static class LegacySettingsMigration
 
         // Estado de uma sessão que não existe mais: nestes PIDs e serviços o tHg agiria sem perguntar.
         s.SuspendedPids = new();
+        s.SuspendedPidNames = new();
         s.BgCorePids = new();
         s.ClientDemotedPids = new();
         s.StoppedServices = new();

@@ -315,12 +315,15 @@ public static class MakerDrivers
     public static string ClearIdeCache()
     {
         if (!Directory.Exists(Arduino15)) return "Pasta Arduino15 não encontrada (a IDE ainda não foi aberta neste usuário).";
+        string localRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (DduCleaner.HasReparseAncestor(Arduino15, new[] { localRoot }))
+            return "Pasta Arduino15 ignorada por segurança (passa por um atalho/junction).";
         int n = 0;
         foreach (var f in Directory.GetFiles(Arduino15, "*_index*.json*"))
-            try { File.Delete(f); n++; } catch { }
+            try { if (!File.GetAttributes(f).HasFlag(FileAttributes.ReparsePoint)) { File.Delete(f); n++; } } catch { }
         string staging = Path.Combine(Arduino15, "staging");
         long freed = 0;
-        if (Directory.Exists(staging))
+        if (Directory.Exists(staging) && !DduCleaner.HasReparseAncestor(staging, new[] { localRoot }))
         {
             try { freed = new DirectoryInfo(staging).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length); } catch { }
             try { Directory.Delete(staging, true); } catch { }

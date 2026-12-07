@@ -7,12 +7,14 @@ namespace ThgOptimization.Core.Performance;
 public static class CpuTier
 {
     private static readonly Regex IntelCore = new(@"\bi[3579]-(\d{4,5})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex Ryzen = new(@"\bRyzen\s+(?:Threadripper\s+)?(?:PRO\s+)?(?:\d\s+)?(?:PRO\s+)?(\d)\d{3}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex Entry = new(@"\b(i3-|Ryzen\s+3\b|Pentium|Celeron|Athlon|FX-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex IntelCoreUltra = new(@"\bCore(?:\(TM\))?\s+Ultra\s+[579]\s+(\d{3})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Ryzen = new(@"\bRyzen\s+(?:AI\s+\d\s+)?(?:Threadripper\s+)?(?:PRO\s+)?(?:\d\s+)?(?:PRO\s+)?(\d)\d{3}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Entry = new(@"\b(i3-|Ryzen\s+3\b|Core(?:\(TM\))?\s+3\b|Pentium|Celeron|Athlon|FX-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    /// <summary>Geração do Core i: 8700 é a 8ª, 12700 é a 12ª. Null = não é Core i.</summary>
+    /// <summary>Geração do Core i: 8700 é a 8ª, 12700 é a 12ª. Core Ultra conta como moderna (>= 14). Null = não é Core i.</summary>
     internal static int? IntelGeneration(string cpu)
     {
+        if (IntelCoreUltra.IsMatch(cpu)) return 15;
         var m = IntelCore.Match(cpu);
         if (!m.Success) return null;
         string digits = m.Groups[1].Value;

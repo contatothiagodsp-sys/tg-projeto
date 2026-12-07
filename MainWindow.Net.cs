@@ -98,6 +98,8 @@ public partial class MainWindow
         UI.Services.WindowEffects.Apply(this, ThemeManager.IsLight);
     }
 
+    private static System.Windows.Media.Imaging.BitmapImage? _wordmarkLight, _wordmarkDark;
+
     /// <summary>Mostra o ícone do modo atual (monitor = igual ao Windows, lua = escuro, sol = claro) e troca o logo.</summary>
     private void UpdateThemeButton()
     {
@@ -110,7 +112,15 @@ public partial class MainWindow
             _ => ("", "Tema: claro. Clique para seguir o Windows"),
         };
         // O robô funciona nos dois temas; o "THG" tem letras brancas no escuro e escuras no claro.
-        TitleWordmark.Source = new System.Windows.Media.Imaging.BitmapImage(
-            new Uri(light ? "pack://application:,,,/Assets/thg-wordmark-dark.png" : "pack://application:,,,/Assets/thg-wordmark.png"));
+        TitleWordmark.Source = light
+            ? (_wordmarkLight ??= LoadWordmark("pack://application:,,,/Assets/thg-wordmark-dark.png"))
+            : (_wordmarkDark ??= LoadWordmark("pack://application:,,,/Assets/thg-wordmark.png"));
+    }
+
+    private static System.Windows.Media.Imaging.BitmapImage LoadWordmark(string uri)
+    {
+        var bmp = new System.Windows.Media.Imaging.BitmapImage(new Uri(uri));
+        bmp.Freeze();
+        return bmp;
     }
 }

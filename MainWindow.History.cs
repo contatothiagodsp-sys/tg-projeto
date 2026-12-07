@@ -37,6 +37,9 @@ public partial class MainWindow
             HistorySub.Text = _historyAll.Count == 0
                 ? "Nenhuma sessão ainda. Com o Modo Jogo ligado, cada jogo vira uma linha do tempo aqui."
                 : $"{_historyAll.Count} sessões guardadas neste PC (as {SessionStore.MaxSessions} mais recentes)";
+            if (HistoryEmptyHint != null) HistoryEmptyHint.Visibility = _historyAll.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (BtnHistoryExportCsv != null) BtnHistoryExportCsv.IsEnabled = _historySession != null;
+            if (BtnHistorySavePng != null) BtnHistorySavePng.IsEnabled = _historySession != null;
             FilterHistory();
         }, ex => HistorySub.Text = "Não foi possível ler as sessões: " + Err(ex));
         _historyLoading = false;
@@ -127,6 +130,8 @@ public partial class MainWindow
 
     private void ShowHistoryStats(SessionTimeline? session)
     {
+        if (BtnHistoryExportCsv != null) BtnHistoryExportCsv.IsEnabled = session != null;
+        if (BtnHistorySavePng != null) BtnHistorySavePng.IsEnabled = session != null;
         if (session == null)
         {
             HistoryPercentiles.Text = "";

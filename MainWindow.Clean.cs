@@ -53,7 +53,7 @@ public partial class MainWindow
 
     private void CleanTarget_Click(object sender, RoutedEventArgs e) => UpdateCleanTotal();
 
-    private void CleanLogLine(string line) => Dispatcher.Invoke(() => CleanLog.Text = (CleanLog.Text.Length > 0 ? CleanLog.Text + "\n" : "") + line);
+    private void CleanLogLine(string line) => Dispatcher.BeginInvoke(new Action(() => CleanLog.Text = (CleanLog.Text.Length > 0 ? CleanLog.Text + "\n" : "") + line));
 
     /// <summary>Liga os ajustes com peso (o de apps de fundo da Store fica de fora, porque corta notificações).</summary>
     private async void BtnCleanAll_Click(object sender, RoutedEventArgs e)

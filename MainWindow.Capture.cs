@@ -101,7 +101,8 @@ public partial class MainWindow
     private void BtnExportSessions_Click(object sender, RoutedEventArgs e)
     {
         string path = FrameAnalysis.ExportSessions(_settings.CopyList(s => s.GameSessions), _settings.CopyList(s => s.Captures));
-        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); } catch { }
+        var res = Unelevated.TryStart(Unelevated.ExplorerPath, $"/select,\"{path}\"", null);
+        res.Process?.Dispose();
         Toast("Sessões exportadas", path, "");
     }
 
