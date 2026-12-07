@@ -230,8 +230,9 @@ public static class WindowsCleanup
         {
             if (Keep.Any(k => a.Package.StartsWith(k, StringComparison.OrdinalIgnoreCase))) continue;
             string pkg = a.Package.Replace("'", "''");
-            string r = SecurityAudit.Ps($"Get-AppxPackage -Name '{pkg}' | Remove-AppxPackage -ErrorAction Stop; 'ok'", 120_000, returnOutput: true);
-            bool ok = r.Contains("ok");
+            if (pkg.Contains('*') || pkg.Contains('?')) { log($"Ignorado (curinga inválido): {a.Name}"); continue; }
+            string r = SecurityAudit.Ps($"Get-AppxPackage -Name '{pkg}' | Remove-AppxPackage -ErrorAction Stop; if ($?) {{ '__THG_OK__' }}", 120_000, returnOutput: true);
+            bool ok = r.Contains("__THG_OK__", StringComparison.Ordinal);
             log(ok ? $"Removido: {a.Name}" : $"Não removido: {a.Name}. {r.Trim()}");
             if (ok) done.Add(a.Package);
         }
@@ -245,11 +246,12 @@ public static class WindowsCleanup
         foreach (var p in packages)
         {
             string pkg = p.Replace("'", "''");
+            if (pkg.Contains('*') || pkg.Contains('?')) continue;
             string r = SecurityAudit.Ps(
                 $"$p = Get-AppxPackage -AllUsers -Name '{pkg}' | Where-Object InstallLocation | Select-Object -First 1; " +
-                "if (-not $p) { 'none' } else { Add-AppxPackage -Register (Join-Path $p.InstallLocation 'AppXManifest.xml') -DisableDevelopmentMode -ErrorAction Stop; 'ok' }",
+                "if (-not $p) { 'none' } else { Add-AppxPackage -Register (Join-Path $p.InstallLocation 'AppXManifest.xml') -DisableDevelopmentMode -ErrorAction Stop; if ($?) { '__THG_OK__' } }",
                 180_000, returnOutput: true);
-            bool ok = r.Contains("ok");
+            bool ok = r.Contains("__THG_OK__", StringComparison.Ordinal);
             log(ok ? $"Reinstalado: {p}" : $"{p}: sem cópia no PC. Instale de novo pela Microsoft Store.");
             if (ok) back.Add(p);
         }

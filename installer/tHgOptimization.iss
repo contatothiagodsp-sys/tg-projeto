@@ -18,6 +18,7 @@
 
 [Setup]
 AppId={{6F2C1E9A-7B4D-4C1E-9E3A-0D5B7A1C9E42}
+AppMutex=Local\ThgOptimization.SingleInstance
 AppName=tHg Optimization
 AppVersion={#AppVersion}
 AppVerName=tHg Optimization {#AppVersion}
@@ -78,6 +79,9 @@ Filename: "{code:WingetPath}"; Parameters: "install --id namazso.PawnIO -e --sil
 Filename: "{app}\tHgOptimization.exe"; Flags: nowait skipifsilent shellexec
 ; Atualização pelo próprio app (/VERYSILENT /UPDATE): abre a versão nova sozinho, na bandeja se estava na bandeja.
 Filename: "{app}\tHgOptimization.exe"; Parameters: "--after-update"; Flags: nowait; Check: IsUpdate
+
+[UninstallRun]
+Filename: "schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization"" /F"; Flags: runhidden; RunOnceId: "DelStartupTask"
 
 ; As configurações do usuário (%AppData%\tHgOptimization) ficam ao desinstalar: guardam os valores originais
 ; dos ajustes do Windows. Para desfazer os ajustes, use "Desfazer tudo" no app ANTES de desinstalar.

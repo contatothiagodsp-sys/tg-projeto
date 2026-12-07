@@ -108,9 +108,15 @@ public static class StartupManager
     {
         try
         {
-            using var key = (machine ? Registry.LocalMachine : Registry.CurrentUser).OpenSubKey(ApprovedPath + kind);
-            // 02/06 = ativado, 03/07 = desativado; sem valor = ativado
-            return key?.GetValue(name) is not byte[] { Length: > 0 } b || (b[0] & 1) == 0;
+            static bool CheckHive(RegistryKey root, string subKey, string entry)
+            {
+                using var key = root.OpenSubKey(subKey);
+                return key?.GetValue(entry) is not byte[] { Length: > 0 } b || (b[0] & 1) == 0;
+            }
+            string path = ApprovedPath + kind;
+            if (!machine) return CheckHive(Registry.CurrentUser, path, name);
+            // No Windows, itens de HKLM desativados no Gerenciador de Tarefas gravam override em HKCU\...\StartupApproved.
+            return CheckHive(Registry.LocalMachine, path, name) && CheckHive(Registry.CurrentUser, path, name);
         }
         catch { return true; }
     }
@@ -120,8 +126,15 @@ public static class StartupManager
         var data = new byte[12];
         data[0] = enabled ? (byte)2 : (byte)3;
         if (!enabled) BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(data, 4);
-        using var key = (e.Machine ? Registry.LocalMachine : Registry.CurrentUser).CreateSubKey(ApprovedPath + ApprovedKind(e));
-        key.SetValue(ApprovedName(e), data, RegistryValueKind.Binary);
+        string sub = ApprovedPath + ApprovedKind(e);
+        string name = ApprovedName(e);
+        using var key = (e.Machine ? Registry.LocalMachine : Registry.CurrentUser).CreateSubKey(sub);
+        key.SetValue(name, data, RegistryValueKind.Binary);
+        if (e.Machine && enabled)
+        {
+            using var hkcu = Registry.CurrentUser.OpenSubKey(sub, writable: true);
+            hkcu?.DeleteValue(name, throwOnMissingValue: false);
+        }
         e.Enabled = enabled;
     }
 
@@ -133,8 +146,11 @@ public static class StartupManager
         if (e.Kind == "Folder")
         {
             Directory.CreateDirectory(BackupFolder);
-            string copy = Path.Combine(BackupFolder, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Path.GetFileName(e.FilePath!)}");
-            File.Move(e.FilePath!, copy);
+            string fileName = Path.GetFileName(e.FilePath!);
+            string copy = Path.Combine(BackupFolder, $"{DateTime.Now:yyyyMMdd-HHmmss}-{fileName}");
+            if (File.Exists(copy))
+                copy = Path.Combine(BackupFolder, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}-{fileName}");
+            File.Move(e.FilePath!, copy, overwrite: true);
             b = new StartupBackup { Kind = e.Kind, Machine = e.Machine, Name = e.Name, Backup = copy, Original = e.FilePath };
         }
         else
@@ -186,9 +202,13 @@ public static class StartupManager
         }
         else
         {
-            int exe = cmd.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-            int sp = cmd.IndexOf(' ');
-            path = exe > 0 ? cmd[..(exe + 4)] : sp > 0 ? cmd[..sp] : cmd;
+            var m = System.Text.RegularExpressions.Regex.Match(cmd, @"^(.+?\.(?:exe|bat|cmd|com))(?=\s|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (m.Success) path = m.Groups[1].Value;
+            else
+            {
+                int sp = cmd.IndexOf(' ');
+                path = sp > 0 ? cmd[..sp] : cmd;
+            }
         }
         if (Path.IsPathRooted(path)) return path;
         // "rundll32.exe ..." e afins: procura no System32; se não achar, não dá para saber onde está

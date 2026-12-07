@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace ThgOptimization;
 
@@ -72,8 +73,25 @@ public static class MemoryBench
             Parallel.For(0, threads, () => 0L, (t, _, acc) =>
             {
                 long* span = src + t * per;
+                long i = 0;
+                if (Vector256.IsHardwareAccelerated && per >= 16)
+                {
+                    var v0 = Vector256<long>.Zero;
+                    var v1 = Vector256<long>.Zero;
+                    var v2 = Vector256<long>.Zero;
+                    var v3 = Vector256<long>.Zero;
+                    for (; i + 15 < per; i += 16)
+                    {
+                        v0 += Vector256.Load(span + i);
+                        v1 += Vector256.Load(span + i + 4);
+                        v2 += Vector256.Load(span + i + 8);
+                        v3 += Vector256.Load(span + i + 12);
+                    }
+                    acc += Vector256.Sum((v0 + v1) + (v2 + v3));
+                }
                 long s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-                for (long i = 0; i + 3 < per; i += 4) { s0 += span[i]; s1 += span[i + 1]; s2 += span[i + 2]; s3 += span[i + 3]; }
+                for (; i + 3 < per; i += 4) { s0 += span[i]; s1 += span[i + 1]; s2 += span[i + 2]; s3 += span[i + 3]; }
+                for (; i < per; i++) s0 += span[i];
                 return acc + s0 + s1 + s2 + s3;
             }, acc => Interlocked.Add(ref total, acc));
             bestRead = Math.Max(bestRead, BandwidthBytes / sw.Elapsed.TotalSeconds / 1e9);

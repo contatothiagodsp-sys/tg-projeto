@@ -139,7 +139,7 @@ public partial class MainWindow
         LHelpers.ItemsSource = null;
         LHelpers.ItemsSource = p.Helpers;
         LSteamBox.Visibility = g.IsSteam ? Visibility.Visible : Visibility.Collapsed;
-        LSteamNow.Text = g.IsSteam ? "Opções atuais na Steam: " + (SteamInfo.GetLaunchOptions(g.Id) is { Length: > 0 } cur ? cur : "(nenhuma)") : "";
+        LSteamNow.Text = g.IsSteam ? "Opções atuais na Steam: lendo…" : "";
         LGfxNote.Text = g.IsSteam
             ? "Os argumentos só passam a valer na Steam depois de APLICAR NAS OPÇÕES DA STEAM (a Steam é fechada nessa hora). Depois, o JOGAR abre pela Steam normalmente."
             : g.LaunchUri != null
@@ -148,6 +148,13 @@ public partial class MainWindow
         LStatus.Text = "";
         _lLoading = false;
         UpdateLauncherPreview();
+        if (g.IsSteam)
+        {
+            string steamId = g.Id;
+            string? steamOpts = await Task.Run(() => SteamInfo.GetLaunchOptions(steamId));
+            if (_lg == g)
+                LSteamNow.Text = "Opções atuais na Steam: " + (steamOpts is { Length: > 0 } cur ? cur : "(nenhuma)");
+        }
         await ShowExeAsync(g, p);
     }, ex => Toast("Jogos", "Não foi possível concluir: " + Err(ex), ""));
 
@@ -181,7 +188,7 @@ public partial class MainWindow
         _lp.Hz = int.TryParse(CheckedTag(LHzPanel), out int hz) ? hz : 0;
         _lp.Style = CheckedTag(LStylePanel) ?? "source";
         _lp.Extra = LExtra.Text.Trim();
-        try { _settings.Save(); } catch { }
+        try { _settings.RequestSave(); } catch { }
         UpdateLauncherPreview();
     }
 

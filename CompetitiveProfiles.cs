@@ -171,7 +171,7 @@ public static class CompetitiveProfiles
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("competitivo", ex); continue; }
             s.TweakBackup.Remove(bk);
         }
         s.Save();
@@ -214,7 +214,7 @@ public sealed class ClientDemoter
     private static readonly HashSet<string> All = new(LolClients.Concat(RiotClients), StringComparer.OrdinalIgnoreCase);
 
     private readonly AppSettings _s;
-    private readonly Dictionary<int, (Process P, IntPtr Affinity, ProcessPriorityClass Prio)> _applied = new();
+    private readonly Dictionary<int, (string Name, ProcessPriorityClass Prio)> _applied = new();
     private HashSet<string> _targets = new(StringComparer.OrdinalIgnoreCase);
     // Avaliados e fora do alcance nesta sessão (acesso negado, afinidade do usuário): não são abertos de novo a cada 10 s.
     private readonly HashSet<int> _skip = new();
@@ -272,7 +272,6 @@ public sealed class ClientDemoter
             if (!_targets.Contains(snap.Name) || _applied.ContainsKey(snap.Pid) || _skip.Contains(snap.Pid)
                 || CompetitiveProfiles.IsVanguardProtected(snap.Name)) continue;
             Process? p = null;
-            bool keep = false;
             try
             {
                 if (!Infrastructure.ProcessUtil.CanOpen(snap.Pid, Infrastructure.ProcessUtil.QueryInformation | Infrastructure.ProcessUtil.SetInformation)) { _skip.Add(snap.Pid); continue; }
@@ -285,39 +284,36 @@ public sealed class ClientDemoter
                 if (mask is ulong m) CpuTopology.SetPreferredCoresById(snap.Pid, m);
                 // Os renderizadores (Chromium) do cliente só desenham a tela de fundo: ociosos; o LeagueClientUx segue a partida.
                 p.PriorityClass = snap.Name.EndsWith("Render", StringComparison.OrdinalIgnoreCase) ? ProcessPriorityClass.Idle : ProcessPriorityClass.BelowNormal;
-                // Como antes, o EcoQoS negado não desfaz o resto: só não é tentado, para não lançar dentro de p.Handle.
-                if (Infrastructure.ProcessUtil.CanOpen(snap.Pid, Infrastructure.ProcessUtil.AllAccess)) PowerThrottling.SetEco(p, true);
-                _applied[snap.Pid] = (p, aff, prio);
-                keep = true;
+                PowerThrottling.SetEco(snap.Pid, true);
+                _applied[snap.Pid] = (p.ProcessName, prio);
                 int pid = snap.Pid;
                 _s.Mutate(() => _s.ClientDemotedPids.Add(pid));
                 n++;
                 LastAppliedCount++;
             }
             catch { _skip.Add(snap.Pid); }
-            finally { if (!keep) p?.Dispose(); }
+            finally { p?.Dispose(); }
         }
         return n;
     }
 
-    /// <summary>Devolve afinidade, prioridade e EcoQoS de antes. Retorna quantos eram.</summary>
+    /// <summary>Devolve prioridade, CPU Sets e EcoQoS de antes. Retorna quantos eram.</summary>
     public int RestoreAll()
     {
         int n = _applied.Count;
-        foreach (var (p, aff, prio) in _applied.Values)
+        foreach (var (pid, (name, prio)) in _applied)
         {
             try
             {
-                if (!p.HasExited)
+                using var p = Open(pid);
+                if (!p.HasExited && p.ProcessName.Equals(name, StringComparison.OrdinalIgnoreCase))
                 {
-                    CpuTopology.ClearPreferredCoresById(p.Id);
-                    p.ProcessorAffinity = aff;
+                    CpuTopology.ClearPreferredCoresById(pid);
                     p.PriorityClass = prio;
-                    PowerThrottling.Reset(p);
+                    PowerThrottling.Reset(pid);
                 }
             }
             catch { }
-            p.Dispose();
         }
         _applied.Clear(); _skip.Clear(); _lastSample = default; _targets.Clear();
         Recover(_s);

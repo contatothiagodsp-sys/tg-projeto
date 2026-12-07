@@ -170,6 +170,8 @@ public sealed class ActionExecutor
         if (policy.Refusal(spec, userApprovedNow) is string refusal) return new ActionResult(ActionStatus.Refused, refusal);
         if (spec.PerGame && scope.GameKey == null) return new ActionResult(ActionStatus.Refused, "Esta ação vale para um jogo: escolha o jogo.");
 
+        ActionRecord? toJournal = null;
+        ActionResult result;
         lock (_gate)
         {
             string? before;
@@ -198,20 +200,25 @@ public sealed class ActionExecutor
                 rec.Applied = after;
                 rec.Status = ActionStatus.Applied;
                 rec.Detail = $"{before} → {after}";
-                _journal(rec);
-                return new ActionResult(ActionStatus.Applied, $"{spec.Name}: aplicado ({rec.Detail}).", rec);
+                toJournal = rec;
+                result = new ActionResult(ActionStatus.Applied, $"{spec.Name}: aplicado ({rec.Detail}).", rec);
             }
-
-            // Não confirmou: devolve o estado anterior e conta a verdade.
-            failure ??= $"o estado depois da escrita é \"{after ?? "ilegível"}\", e o esperado era \"{desired}\"";
-            string? undo = Write(target, scope, before, spec.Timeout, CancellationToken.None);
-            bool restored = undo == null && SafeRead(target, scope) == before;
-            rec.Status = ct.IsCancellationRequested && restored ? ActionStatus.Cancelled : restored ? ActionStatus.RolledBack : ActionStatus.RollbackFailed;
-            rec.Detail = restored ? $"Falhou ({failure}); o estado anterior ({before}) foi restaurado."
-                                  : $"Falhou ({failure}) e a restauração também ({undo ?? "estado não confirmado"}). Valor anterior: {before}.";
-            _journal(rec);
-            return new ActionResult(rec.Status, $"{spec.Name}: {rec.Detail}", rec);
+            else
+            {
+                // Não confirmou: devolve o estado anterior e conta a verdade.
+                failure ??= $"o estado depois da escrita é \"{after ?? "ilegível"}\", e o esperado era \"{desired}\"";
+                string? undo = Write(target, scope, before, spec.Timeout, CancellationToken.None);
+                bool restored = undo == null && SafeRead(target, scope) == before;
+                rec.Status = ct.IsCancellationRequested && restored ? ActionStatus.Cancelled : restored ? ActionStatus.RolledBack : ActionStatus.RollbackFailed;
+                rec.Detail = restored ? $"Falhou ({failure}); o estado anterior ({before}) foi restaurado."
+                                      : $"Falhou ({failure}) e a restauração também ({undo ?? "estado não confirmado"}). Valor anterior: {before}.";
+                toJournal = rec;
+                result = new ActionResult(rec.Status, $"{spec.Name}: {rec.Detail}", rec);
+            }
         }
+        // Fora do lock para evitar inversão de ordem com o lock do IntelligenceStore.
+        if (toJournal != null) _journal(toJournal);
+        return result;
     }
 
     /// <summary>Desfaz uma ação aplicada. Se o valor atual não é o que o tHg deixou, alguém mudou depois: não sobrescreve.</summary>
@@ -219,6 +226,8 @@ public sealed class ActionExecutor
     {
         if (!_catalog.TryGetValue(rec.ActionId, out var c)) return new ActionResult(ActionStatus.Refused, "Ação fora do catálogo: recusada.");
         if (!rec.IsActive || rec.Before == null) return new ActionResult(ActionStatus.NothingToRevert, "Esta ação não está ativa.");
+        bool journalNeeded = true;
+        ActionResult result;
         lock (_gate)
         {
             var scope = rec.Scope;
@@ -227,29 +236,33 @@ public sealed class ActionExecutor
             {
                 rec.Status = ActionStatus.Reverted;
                 rec.Detail = "O valor já estava no estado anterior. " + why;
-                _journal(rec);
-                return new ActionResult(ActionStatus.Reverted, $"{rec.ActionName}: já estava desfeito.", rec);
+                result = new ActionResult(ActionStatus.Reverted, $"{rec.ActionName}: já estava desfeito.", rec);
             }
-            if (current != rec.Applied)
+            else if (current != rec.Applied)
             {
                 rec.Status = ActionStatus.Conflict;
                 rec.Detail = $"Valor atual \"{current ?? "ilegível"}\" difere do que o tHg aplicou (\"{rec.Applied}\"): alterado por fora. Não foi sobrescrito. Valor original: {rec.Before}.";
-                _journal(rec);
-                return new ActionResult(ActionStatus.Conflict, $"{rec.ActionName}: {rec.Detail}", rec);
+                result = new ActionResult(ActionStatus.Conflict, $"{rec.ActionName}: {rec.Detail}", rec);
             }
-            string? failure = Write(c.Target, scope, rec.Before, c.Spec.Timeout, CancellationToken.None);
-            if (failure == null && SafeRead(c.Target, scope) == rec.Before)
+            else
             {
-                rec.Status = ActionStatus.Reverted;
-                rec.Detail = $"{rec.Applied} → {rec.Before}. " + why;
-                _journal(rec);
-                return new ActionResult(ActionStatus.Reverted, $"{rec.ActionName}: desfeito.", rec);
+                string? failure = Write(c.Target, scope, rec.Before, c.Spec.Timeout, CancellationToken.None);
+                if (failure == null && SafeRead(c.Target, scope) == rec.Before)
+                {
+                    rec.Status = ActionStatus.Reverted;
+                    rec.Detail = $"{rec.Applied} → {rec.Before}. " + why;
+                    result = new ActionResult(ActionStatus.Reverted, $"{rec.ActionName}: desfeito.", rec);
+                }
+                else
+                {
+                    rec.Status = ActionStatus.RollbackFailed;
+                    rec.Detail = $"Não foi possível desfazer ({failure ?? "estado não confirmado"}). Valor original: {rec.Before}.";
+                    result = new ActionResult(ActionStatus.RollbackFailed, $"{rec.ActionName}: {rec.Detail}", rec);
+                }
             }
-            rec.Status = ActionStatus.RollbackFailed;
-            rec.Detail = $"Não foi possível desfazer ({failure ?? "estado não confirmado"}). Valor original: {rec.Before}.";
-            _journal(rec);
-            return new ActionResult(ActionStatus.RollbackFailed, $"{rec.ActionName}: {rec.Detail}", rec);
         }
+        if (journalNeeded) _journal(rec);
+        return result;
     }
 
     private static string? SafeRead(IActionTarget target, ActionScope scope)

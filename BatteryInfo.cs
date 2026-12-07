@@ -78,10 +78,12 @@ public static class BatteryInfo
     {
         var cards = new List<DiskHealthCard>();
         var win = Q(@"root\cimv2", "Win32_Battery");
-        var stat = Q(@"root\WMI", "BatteryStaticData");
-        var full = Q(@"root\WMI", "BatteryFullChargedCapacity");
-        var cyc = Q(@"root\WMI", "BatteryCycleCount");
-        var live = Q(@"root\WMI", "BatteryStatus");
+        // Em PCs de mesa (sem bateria no Win32_Battery), evita conectar ao namespace root\WMI 4 vezes em vão.
+        bool hasBattery = win.Count > 0;
+        var stat = hasBattery ? Q(@"root\WMI", "BatteryStaticData") : new List<Dictionary<string, object?>>();
+        var full = hasBattery ? Q(@"root\WMI", "BatteryFullChargedCapacity") : new List<Dictionary<string, object?>>();
+        var cyc = hasBattery ? Q(@"root\WMI", "BatteryCycleCount") : new List<Dictionary<string, object?>>();
+        var live = hasBattery ? Q(@"root\WMI", "BatteryStatus") : new List<Dictionary<string, object?>>();
         int count = Math.Max(win.Count, stat.Count);
         bool onAc = false;
 
@@ -155,9 +157,14 @@ public static class BatteryInfo
         if (sensors != null)
             foreach (var s in sensors.Where(x => x.Type == SensorType.Power && x.RawValue.GetValueOrDefault() > 0).Take(6))
                 em.Add(new($"{s.Hardware} · {s.Name}", s.Value));
-        string advice = plan != null && !plan.Contains("alto", StringComparison.OrdinalIgnoreCase) && !plan.Contains("high", StringComparison.OrdinalIgnoreCase)
-            && !plan.Contains("máximo", StringComparison.OrdinalIgnoreCase) && !plan.Contains("ultimate", StringComparison.OrdinalIgnoreCase)
-            ? " Para jogos e benchmarks, o plano Alto desempenho (aba OTIMIZA) evita que o PC diminua o clock." : "";
+        bool isX3dDualCcd = Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache;
+        string advice = plan == null ? ""
+            : isX3dDualCcd && !plan.Contains("equilibrado", StringComparison.OrdinalIgnoreCase) && !plan.Contains("balanced", StringComparison.OrdinalIgnoreCase)
+                ? " Em Ryzen X3D de dois CCDs, a AMD recomenda o plano Equilibrado para manter o core parking no CCD com 3D V-Cache."
+            : !isX3dDualCcd && !plan.Contains("alto", StringComparison.OrdinalIgnoreCase) && !plan.Contains("high", StringComparison.OrdinalIgnoreCase)
+              && !plan.Contains("máximo", StringComparison.OrdinalIgnoreCase) && !plan.Contains("ultimate", StringComparison.OrdinalIgnoreCase)
+                ? " Para jogos e benchmarks, o plano Alto desempenho (aba OTIMIZA) evita que o PC diminua o clock."
+            : "";
         cards.Add(new DiskHealthCard
         {
             Title = "Energia",

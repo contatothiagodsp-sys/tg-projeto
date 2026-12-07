@@ -72,12 +72,16 @@ public static class GameLauncher
 
     // ---------------- Preferências por jogo no Windows ----------------
 
-    /// <summary>"Configurações gráficas" do Windows: alto desempenho (GPU dedicada) para este .exe. Remove a preferência quando desligado.</summary>
+    /// <summary>"Configurações gráficas" do Windows: alto desempenho (GPU dedicada) para este .exe preservando outras flags (AutoHDR/VRR).</summary>
     public static void SetGpuPreference(string exe, bool high)
     {
         using var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
-        if (high) k.SetValue(exe, "GpuPreference=2;", RegistryValueKind.String);
-        else if (k.GetValue(exe) is string v && v.StartsWith("GpuPreference=2", StringComparison.Ordinal)) k.DeleteValue(exe, false);
+        string cur = k.GetValue(exe) as string ?? "";
+        var parts = cur.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                       .Where(p => !p.StartsWith("GpuPreference=", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (high) parts.Insert(0, "GpuPreference=2");
+        if (parts.Count == 0) k.DeleteValue(exe, false);
+        else k.SetValue(exe, string.Join(";", parts) + ";", RegistryValueKind.String);
     }
 
     /// <summary>Desativa as "otimizações de tela cheia" do Windows para este .exe (aba Compatibilidade).</summary>
@@ -96,34 +100,23 @@ public static class GameLauncher
 
     private static string PowerCfg(string args) => Infrastructure.ProcessRunner.Run("powercfg.exe", args);
 
-    private static string? ActiveScheme()
-    {
-        var m = Regex.Match(PowerCfg("/getactivescheme"), @"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
-        return m.Success ? m.Value : null;
-    }
+    private static string? ActiveScheme() => PowerPlan.Active();
 
     // ---------------- Iniciar ----------------
 
     private static Process? FindGameProcess(string dir, string? exe)
     {
-        Process? found = null;
-        foreach (var pr in Process.GetProcesses())
+        foreach (var snap in Infrastructure.ProcessUtil.Snapshot())
         {
-            bool keep = false;
-            try
+            if (CompetitiveProfiles.IsVanguardProtected(snap.Name) || GameModeEngine.IsIgnoredLauncherProcess(snap.Name)) continue;
+            string? path = Infrastructure.ProcessUtil.ImagePath(snap.Pid);
+            if (path == null) continue;
+            if ((exe != null && path.Equals(exe, StringComparison.OrdinalIgnoreCase)) || GameModeEngine.IsPathUnderDir(path, dir))
             {
-                // Valorant/Vanguard: nunca abertos. Launchers auxiliares também são ignorados.
-                if (CompetitiveProfiles.IsVanguardProtected(pr.ProcessName) || GameModeEngine.IsIgnoredLauncherProcess(pr.ProcessName))
-                { pr.Dispose(); continue; }
-                string? path = Infrastructure.ProcessUtil.ImagePath(pr);
-                if (found == null && path != null &&
-                    ((exe != null && path.Equals(exe, StringComparison.OrdinalIgnoreCase)) || path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)))
-                { found = pr; keep = true; }
+                try { return Process.GetProcessById(snap.Pid); } catch { }
             }
-            catch { }
-            if (!keep) pr.Dispose();
         }
-        return found;
+        return null;
     }
 
     /// <summary>
@@ -140,7 +133,7 @@ public static class GameLauncher
         try
         {
             status("Aplicando o perfil…");
-            if (p.HighPerfPlan && !Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache)
+            if (p.HighPerfPlan && !Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache && !WindowsTweaks.IsDualCcdX3D(Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER") ?? ""))
             {
                 if (PowerPlan.IsModernStandby)
                 {
@@ -240,7 +233,7 @@ public static class GameLauncher
             try { game?.Dispose(); } catch { }
             if (!keepApplied)
             {
-                if (oldPlan != null) { try { PowerCfg($"/setactive {oldPlan}"); } catch { } }
+                if (oldPlan != null) { try { PowerPlan.Activate(oldPlan); } catch { } }
                 if (oldOverlay != null) { try { PowerPlan.SetOverlay(oldOverlay); } catch { } }
                 foreach (var (proc, close) in helpers)
                 {

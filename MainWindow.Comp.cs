@@ -37,8 +37,9 @@ public partial class MainWindow
             if (CompIrqDevice.SelectedIndex < 0 && _irqDevices.Count > 0) CompIrqDevice.SelectedIndex = 0;
             if (_irqDevices.Count == 0) CompIrqStatus.Text = "Nenhuma placa de vídeo ou de rede PCI encontrada.";
             var shaders = await Task.Run(WindowsTweaks.Cs2ShaderFolders);
+            long shaderBytes = shaders.Count == 0 ? 0 : await Task.Run(() => shaders.Sum(FolderSize));
             CompCs2Shader.Text = shaders.Count == 0 ? "Cache do CS2 não encontrado (a Steam cria depois da primeira partida)."
-                                                    : $"Cache atual: {WindowsCleanup.Size(shaders.Sum(FolderSize))}";
+                                                    : $"Cache atual: {WindowsCleanup.Size(shaderBytes)}";
         }, ex => CompIrqStatus.Text = "Não foi possível ler esta página: " + Err(ex));
     }
 

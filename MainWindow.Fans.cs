@@ -140,23 +140,41 @@ public partial class MainWindow
     }
 
     private readonly List<(FanChannelView View, Views.FanCurveEditor Editor)> _fanEditors = new();
+    private readonly Dictionary<string, CancellationTokenSource> _fanTestTokens = new();
 
     /// <summary>A curva vale por 10 s pelo próprio motor de fans, com a mesma proteção de sempre, e nada é gravado. Depois, tudo volta como estava, a não ser que o usuário tenha mudado algo no meio.</summary>
     private async void TestFanCurve(FanChannelView v, Views.FanCurveEditor editor, string text)
     {
+        if (_fanTestTokens.TryGetValue(v.Output.Id, out var prev))
+        {
+            prev.Cancel();
+            prev.Dispose();
+        }
+        var cts = new CancellationTokenSource();
+        _fanTestTokens[v.Output.Id] = cts;
         string preset = v.Preset, custom = v.Custom;
         editor.SetTesting(true);
         v.Custom = text;
         v.Preset = "custom";
-        try { await Task.Delay(TimeSpan.FromSeconds(10)); }
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), cts.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Infrastructure.AppLog.Error("fans", ex); }
         finally
         {
-            if (v.Custom == text && v.Preset == "custom")
+            if (_fanTestTokens.TryGetValue(v.Output.Id, out var cur) && ReferenceEquals(cur, cts))
             {
-                v.Custom = custom;
-                v.Preset = preset;
+                _fanTestTokens.Remove(v.Output.Id);
+                cts.Dispose();
+                if (v.Custom == text && v.Preset == "custom")
+                {
+                    v.Custom = custom;
+                    v.Preset = preset;
+                }
+                editor.SetTesting(false);
             }
-            editor.SetTesting(false);
         }
     }
 

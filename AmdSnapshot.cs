@@ -162,7 +162,7 @@ public static class AmdSnapshot
             "super resolution" => (false, "Radeon Super Resolution: desligado (mudava a resolução)"),
             "surface format optimization" => (true, "Otimização do formato de superfície: ligada"),
             "advertisements" => (false, "Anúncios no AMD Software: desligados"),
-            _ when n.StartsWith("boost") => (false, "Radeon Boost: desligado (baixava a resolução em movimento)"),
+            _ when n == "boost" || n.StartsWith("radeon boost") => (false, "Radeon Boost: desligado (baixava a resolução em movimento)"),
             _ when n.StartsWith("fluid motion frames") => (false, "Fluid Motion Frames: desligado (quadros gerados aumentam o atraso)"),
             _ => null,
         };
@@ -185,7 +185,7 @@ public static class AmdSnapshot
         {
             matched = true;
             string v = cur.GetValue<string>();
-            if (v is "Standard" or "High" or "Padrão" or "Alta")
+            if (v is "Standard" or "High" or "Quality" or "Padrão" or "Alta" or "Qualidade")
             {
                 st[valueKey] = v is "Padrão" or "Alta" ? "Desempenho" : "Performance";
                 string idx = KeyOf(st, "FeatureListIndex");

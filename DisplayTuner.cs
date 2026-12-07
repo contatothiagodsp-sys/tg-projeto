@@ -76,8 +76,23 @@ public static class DisplayTuner
         if (changed) s.Save();
     }
 
+    /// <summary>Aplica uma taxa de atualização temporariamente (sem gravar no Registro), útil para pré-visualização com confirmação.</summary>
+    public static (bool Ok, string Message) ApplyTransient(string device, int hz) => SetRefresh(device, hz, CdsTransient);
+
+    /// <summary>Grava a taxa de atualização atual no Registro do Windows e registra o backup caso ainda não exista.</summary>
+    public static (bool Ok, string Message) CommitCurrent(string device, int hz, int previousHz, AppSettings s)
+    {
+        string bk = $"display.{device}";
+        if (!s.TweakBackup.ContainsKey(bk))
+        {
+            s.TweakBackup[bk] = previousHz.ToString();
+            s.Save();
+        }
+        return SetRefresh(device, hz, CdsUpdateRegistry);
+    }
+
     /// <summary>Ok = o Windows aceitou (mesmo que só valha depois de reiniciar). Message = "" ou o que dizer ao usuário.</summary>
-    private static (bool Ok, string Message) SetRefresh(string device, int hz)
+    private static (bool Ok, string Message) SetRefresh(string device, int hz, uint flags = CdsUpdateRegistry)
     {
         var dm = NewMode();
         if (!EnumDisplaySettings(device, EnumCurrentSettings, ref dm)) return (false, "Não foi possível ler o modo atual do monitor.");
@@ -86,7 +101,7 @@ public static class DisplayTuner
 
         int test = ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, CdsTest, IntPtr.Zero);
         if (test != 0) return (false, $"O monitor não aceitou {hz} Hz (código {test}).");
-        int r = ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, CdsUpdateRegistry, IntPtr.Zero);
+        int r = ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, flags, IntPtr.Zero);
         return r switch
         {
             0 => (true, ""),
@@ -103,7 +118,7 @@ public static class DisplayTuner
     private const int AttachedToDesktop = 0x1, PrimaryDevice = 0x4;
     private const uint Interlaced = 0x2;
     private const uint DmDisplayFrequency = 0x400000;
-    private const uint CdsUpdateRegistry = 0x1, CdsTest = 0x2;
+    private const uint CdsTransient = 0, CdsUpdateRegistry = 0x1, CdsTest = 0x2;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DISPLAY_DEVICE

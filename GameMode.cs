@@ -30,8 +30,16 @@ public sealed class GameModeEngine : IDisposable
 
     // volatile: TickCore escreve na tarefa de fundo e a janela lê sem trava (Active, ActiveProfile, ActiveGamePid).
     private volatile Process? _game;
+    private volatile int _activePid;
     private string _gameName = "";
     private DateTime _start;
+    private long _sessionStartTicks;
+    private int _lastNonGamePid;
+    private readonly Infrastructure.WlanBoost _wlan = new();
+    private string? _prevEppScheme;
+    private uint? _prevEppAc;
+    private System.Diagnostics.Eventing.Reader.EventLogWatcher? _wheaWatcher;
+    private readonly object _sessionGate = new();
     // Ficam nas configurações (não só na memória): um crash no meio do jogo não deixa o PC preso no alto desempenho.
     private string? _prevScheme { get => _s.GameModePrevScheme; set { _s.GameModePrevScheme = value; _s.Save(); } }
     private string? _prevOverlay { get => _s.GameModePrevOverlay; set { _s.GameModePrevOverlay = value; _s.Save(); } }
@@ -57,7 +65,7 @@ public sealed class GameModeEngine : IDisposable
     /// <summary>Perfil automático da sessão em andamento (null = nenhum jogo aberto).</summary>
     public AutoProfile? ActiveProfile => _game != null ? _profile : null;
     /// <summary>PID do jogo da sessão em andamento (null = nenhum jogo aberto). Para o painel: não abre o processo.</summary>
-    public int? ActiveGamePid => _game?.Id;
+    public int? ActiveGamePid { get { int p = _activePid; return p > 0 ? p : null; } }
     /// <summary>Quando a sessão em andamento começou.</summary>
     public DateTime ActiveSince => _start;
     /// <summary>Nome e chave do perfil do jogo aberto (null = nenhum). Só leem o que Begin já guardou: não abrem o processo do jogo.</summary>
@@ -85,24 +93,17 @@ public sealed class GameModeEngine : IDisposable
     /// <summary>Linha do tempo da sessão em andamento. volatile: Begin e End rodam na tarefa de fundo, e a amostra vem da janela.</summary>
     private volatile Core.Benchmark.SessionRecorder? _session;
     private long _wheaAtStart = -1, _wheaNow;
-    private int _sampleCount;
 
     /// <summary>
-    /// Uma amostra por segundo, chamada pela janela, que é a dona das linhas de sensor. Só com sessão aberta. Erros de hardware: a cada 5 s, em segundo plano, porque ler o registro
-    /// de eventos não pode pesar no tique. FrameStats vem da sessão ETW, sem abrir o processo do jogo (Vanguard-safe).
+    /// Uma amostra por segundo, chamada pela janela, que é a dona das linhas de sensor. Só com sessão aberta. Erros de hardware:
+    /// monitorados por evento (EventLogWatcher) sem varrer o log a cada 5 s. FrameStats vem da sessão ETW (Vanguard-safe).
     /// </summary>
     public void SampleSession(SensorMonitor monitor, FrameMonitor frames)
     {
-        if (_session is not { } session || ActiveGamePid is not int pid) return;
-        if (_sampleCount++ % 5 == 0)
-        {
-            var since = _start;
-            _ = Task.Run(() =>
-            {
-                var e = OcCheck.ErrorsSince(since);
-                if (e.Error == null) Volatile.Write(ref _wheaNow, e.Whea);
-            });
-        }
+        if (ActiveGamePid is not int pid) return;
+        Core.Benchmark.SessionRecorder? session;
+        lock (_sessionGate) session = _session;
+        if (session == null) return;
         long whea = Volatile.Read(ref _wheaNow);
         bool newError = whea > _wheaAtStart && _wheaAtStart >= 0;
         _wheaAtStart = whea;
@@ -116,7 +117,11 @@ public sealed class GameModeEngine : IDisposable
             if (ms.HasValue) _lastNetLatencyMs = ms;
         }
         var (diskIo, pageFaults) = _ioProbe is { } io ? io.Sample() : (null, null);
-        session.Sample(monitor, frames.GetStats(pid), stuttersThisSecond: 0, hot, newError, netMs, netLost, diskIo, pageFaults);
+        lock (_sessionGate)
+        {
+            if (_session == session)
+                session.Sample(monitor, frames.GetStats(pid), stuttersThisSecond: 0, hot, newError, netMs, netLost, diskIo, pageFaults);
+        }
     }
 
     public GameModeEngine(AppSettings s)
@@ -131,9 +136,13 @@ public sealed class GameModeEngine : IDisposable
 
     public void SetLibrary(List<LibGame> library)
     {
-        _library = library;
-        _libraryExes = new HashSet<string>(library.Where(g => g.ExePath != null).Select(g => Path.GetFileName(g.ExePath!)), StringComparer.OrdinalIgnoreCase);
-        foreach (var p in NvDriverProfiles.Catalog) foreach (var e in p.Exes) _libraryExes.Add(e);
+        var exes = new HashSet<string>(library.Where(g => g.ExePath != null).Select(g => Path.GetFileName(g.ExePath!)), StringComparer.OrdinalIgnoreCase);
+        foreach (var p in NvDriverProfiles.Catalog) foreach (var e in p.Exes) exes.Add(e);
+        lock (_sync)
+        {
+            _library = library;
+            _libraryExes = exes;
+        }
     }
 
     /// <summary>Chamado a cada poucos segundos pela janela.</summary>
@@ -186,8 +195,10 @@ public sealed class GameModeEngine : IDisposable
         Status = "Aguardando um jogo abrir…";
 
         if (ForegroundPid() is not int pid) return;
+        if (pid == _lastNonGamePid) return;
         string? process = ForegroundName(pid);
-        if (process == null || !IsGame(pid, process, out string name)) return;
+        if (process == null || !IsGame(pid, process, out string name)) { _lastNonGamePid = pid; return; }
+        _lastNonGamePid = 0;
         // Só agora existe um objeto Process: trocar de janela entre programas comuns não aloca nem abre nada.
         if (OpenGame(pid, process) is Process game) Begin(game, name);
     }
@@ -232,18 +243,19 @@ public sealed class GameModeEngine : IDisposable
         @"Overwolf\w*|\w*Launcher\w*|\w*CrashReport\w*|\w*CrashHandler\w*|UnrealCEFSubProcess|CefSharp\.BrowserSubprocess|QtWebEngineProcess|" +
         @"\w*Updater|\w*Setup|unins\d*|vc_redist\w*|DXSETUP|\w*Installer\w*)$", RegexOptions.IgnoreCase);
 
-    // Valorant e LoL: EcoQoS e threads de fundo fazem parte do perfil, mesmo com as opções desligadas.
+    // Valorant e LoL: EcoQoS faz parte do perfil, mesmo com as opções desligadas.
     private bool EcoOn => _s.GameModeEcoQos || _profile is AutoProfile.Valorant or AutoProfile.Lol;
-    private bool BgOn => _s.GameModeBgCores || _profile == AutoProfile.Valorant;
+    // Em X3D de dois CCDs, nunca pinamos apps de fundo no CCD1: isso acorda o CCD1 estacionado e rouba PPT/boost do CCD0 (V-Cache).
+    private bool BgOn => (_s.GameModeBgCores || _profile == AutoProfile.Valorant) && !Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache;
 
     /// <summary>
-    /// O jogo fechou? Valorant (Vanguard-safe): pelo nome do PID, em O(1) e sem abrir o processo do jogo
-    /// (Process.HasExited abre um handle). Os demais: HasExited.
+    /// O jogo fechou? Jogos com anti-cheat kernel (Vanguard, EAC, BattlEye, Ricochet, FACEIT, Javelin): pelo nome do PID em O(1),
+    /// sem abrir handle no processo. Os demais: HasExited.
     /// </summary>
     private bool GameExited()
     {
         if (_game == null) return true;
-        if (_profile == AutoProfile.Valorant)
+        if (_profile == AutoProfile.Valorant || _gameProtected)
         {
             string? name = Infrastructure.ProcessUtil.NameOf(_game.Id);
             if (!ValorantExited(name, _game.ProcessName)) return false;
@@ -252,18 +264,27 @@ public sealed class GameModeEngine : IDisposable
         }
         try { return _game.HasExited; } catch { return true; }
     }
+    private bool _gameProtected;
 
     /// <summary>Sem nome, o PID não existe mais; com outro nome, foi reaproveitado por outro programa.</summary>
     internal static bool ValorantExited(string? currentName, string gameName) =>
         currentName == null || !currentName.Equals(gameName, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Verifica se o caminho pertence ao diretório do jogo (com separador de pasta para não confundir prefixos como "Program Files" e "Program Files (x86)").</summary>
+    internal static bool IsPathUnderDir(string? path, string? dir)
+    {
+        if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(dir)) return false;
+        string root = dir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        return path.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Processo do mesmo jogo (mesma pasta de instalação ou exe conhecido): o ProBalance nunca rebaixa.</summary>
     internal bool IsGameFamily(Process p)
     {
-        if (CompetitiveProfiles.IsVanguardProtected(p.ProcessName)) return true; // nem o caminho é lido
+        if (CompetitiveProfiles.IsVanguardProtected(p.ProcessName) || Core.Software.SoftwareKnowledgeDb.IsNeverOpenHandle(p.ProcessName)) return true; // nem o caminho é lido
         if (_libraryExes.Contains(p.ProcessName + ".exe")) return true;
         if (_gameDir == null) return false;
-        return Infrastructure.ProcessUtil.ImagePath(p)?.StartsWith(_gameDir, StringComparison.OrdinalIgnoreCase) == true;
+        return IsPathUnderDir(Infrastructure.ProcessUtil.ImagePath(p), _gameDir);
     }
 
     private string? _gameDir;
@@ -284,7 +305,7 @@ public sealed class GameModeEngine : IDisposable
         string exe = path != null ? Path.GetFileName(path) : process + ".exe";
         if (NvDriverProfiles.ByExe(exe) is { } preset) { name = preset.Name; return true; }
         if (path == null) return false;
-        var lib = _library.FirstOrDefault(g => g.InstallDir.Length > 3 && path.StartsWith(g.InstallDir, StringComparison.OrdinalIgnoreCase))
+        var lib = _library.FirstOrDefault(g => g.InstallDir.Length > 3 && IsPathUnderDir(path, g.InstallDir))
                   ?? _library.FirstOrDefault(g => g.ExePath != null && path.Equals(g.ExePath, StringComparison.OrdinalIgnoreCase));
         if (lib == null) return false;
         name = lib.Name;
@@ -335,19 +356,54 @@ public sealed class GameModeEngine : IDisposable
         catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); }
     }
 
+    private static bool IsAntiCheatProtectedGame(string exeName, string? gameDir)
+    {
+        if (CompetitiveProfiles.IsVanguardProtected(Path.GetFileNameWithoutExtension(exeName))) return true;
+        if (exeName is "FortniteClient-Win64-Shipping.exe" or "r5apex.exe" or "r5apex_dx12.exe" or "cod.exe"
+            or "RainbowSix.exe" or "RainbowSix_Vulkan.exe" or "TslGame.exe" or "Discovery.exe")
+            return true;
+        if (!string.IsNullOrEmpty(gameDir))
+        {
+            try
+            {
+                if (Directory.Exists(Path.Combine(gameDir, "EasyAntiCheat")) || Directory.Exists(Path.Combine(gameDir, "BattlEye")))
+                    return true;
+            }
+            catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
+        }
+        return false;
+    }
+
     private void Begin(Process p, string name)
     {
-        _game = p; _gameName = name; _start = DateTime.Now; _fpsSum = _lowSum = 0; _samples = 0; _memorySamples.Clear();
+        _profile = CompetitiveProfiles.Detect(p.ProcessName);
+        bool vanguard = _profile == AutoProfile.Valorant; // nada abre o processo do jogo nesta sessão
+        string? path = vanguard ? null : Infrastructure.ProcessUtil.ImagePath(p);
+        string? matchedLibDir = path != null
+            ? _library.FirstOrDefault(g => g.InstallDir.Length > 3 && IsPathUnderDir(path, g.InstallDir))?.InstallDir
+            : null;
+        try { _gameDir = matchedLibDir ?? (path != null ? Path.GetDirectoryName(path) : null); } catch { _gameDir = null; }
+        if (_gameDir is { Length: <= 3 }) _gameDir = null; // nunca a raiz de um disco
+        string exe = vanguard ? CompetitiveProfiles.ValorantExe : Path.GetFileName(path ?? p.ProcessName + ".exe");
+        _gameProtected = vanguard || IsAntiCheatProtectedGame(exe, _gameDir);
+
+        _gameName = name; _start = DateTime.Now; _sessionStartTicks = Stopwatch.GetTimestamp();
+        _fpsSum = _lowSum = 0; _samples = 0; _memorySamples.Clear();
+        _game = p;
+        _activePid = p.Id;
         Restore(() =>
         {
-            _session?.Dispose();
-            _wheaAtStart = -1;
-            Volatile.Write(ref _wheaNow, 0);
-            _sampleCount = 0;
-            _lastNetLatencyMs = null;
-            var recorder = new Core.Benchmark.SessionRecorder(Core.Benchmark.SessionStore.Default);
-            recorder.Begin(name);
-            _session = recorder;
+            lock (_sessionGate)
+            {
+                _session?.Dispose();
+                _wheaAtStart = 0;
+                Volatile.Write(ref _wheaNow, 0);
+                _lastNetLatencyMs = null;
+                var recorder = new Core.Benchmark.SessionRecorder(Core.Benchmark.SessionStore.Default);
+                recorder.Begin(name);
+                _session = recorder;
+            }
+            StartWheaWatcher();
             _ioProbe?.Dispose();
             _ioProbe = new Infrastructure.Intelligence.SessionIoProbe();
         });
@@ -358,57 +414,59 @@ public sealed class GameModeEngine : IDisposable
                 _net = new Infrastructure.Intelligence.SessionNetProbe();
                 _net.Start();
             });
-        _profile = CompetitiveProfiles.Detect(p.ProcessName);
-        bool vanguard = _profile == AutoProfile.Valorant; // nada abre o processo do jogo nesta sessão
-        string? path = vanguard ? null : Infrastructure.ProcessUtil.ImagePath(p);
-        try { _gameDir = path != null ? Path.GetDirectoryName(Path.GetDirectoryName(path)) : null; } catch { _gameDir = null; }
-        if (_gameDir is { Length: <= 3 }) _gameDir = null; // nunca a raiz de um disco
         var done = new List<string> { $"perfil {CompetitiveProfiles.Label(_profile)}" };
 
-        // Prioridade: a do perfil do jogo (Biblioteca), ou "acima do normal". "Alta" só se o usuário escolheu no perfil.
+        // Prioridade: não rebaixa o processo abaixo da prioridade que ele já tem (ex.: IFEO Alta do CS2) e não toca em LoL nem em anti-cheat protegido.
         var profile = vanguard ? null : ProfileFor(p);
-        var prio = profile?.Priority switch { "high" => ProcessPriorityClass.High, "normal" => ProcessPriorityClass.Normal, _ => ProcessPriorityClass.AboveNormal };
-        if (!vanguard)
+        var prio = profile?.Priority switch
+        {
+            "high" => ProcessPriorityClass.High,
+            "normal" when _profile == AutoProfile.Universal && profile.ExePath != null => ProcessPriorityClass.Normal,
+            _ => ProcessPriorityClass.AboveNormal
+        };
+        if (!vanguard && !_gameProtected && _profile != AutoProfile.Lol)
             try
             {
                 var before = p.PriorityClass; // antes de mudar: é o que volta no fim da sessão
-                p.PriorityClass = prio;
-                _gamePriorityBefore = before;
-                _gamePriorityApplied = prio;
-                done.Add(prio == ProcessPriorityClass.High ? "prioridade alta" : prio == ProcessPriorityClass.Normal ? "prioridade normal" : "prioridade acima do normal");
+                if (PriorityRank(prio) > PriorityRank(before))
+                {
+                    p.PriorityClass = prio;
+                    _gamePriorityBefore = before;
+                    _gamePriorityApplied = prio;
+                    done.Add(prio == ProcessPriorityClass.High ? "prioridade alta" : "prioridade acima do normal");
+                }
             }
             catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); }
 
-        // O registro abaixo só vale na próxima abertura: o disco já fica em prioridade alta nesta sessão.
-        if (RaisesIo(_profile, prio) && ProcessIo.SetIoPriority(p.Id, CompetitiveProfiles.IoHigh))
+        // O registro abaixo só vale na próxima abertura: o disco já fica em prioridade alta nesta sessão quando não há anti-cheat restritivo.
+        if (!vanguard && !_gameProtected && RaisesIo(_profile, prio) && ProcessIo.SetIoPriority(p.Id, CompetitiveProfiles.IoHigh))
         {
             _gameIoRaised = true;
             done.Add("prioridade de disco alta");
         }
 
-        // Registro do Windows (IFEO PerfOptions): vale a partir da próxima vez que o jogo abrir, e é o único jeito de
-        // dar prioridade ao Valorant sem tocar no processo. Universal: Alta só se o perfil da Biblioteca pede; senão acima do normal.
-        string exe = vanguard ? CompetitiveProfiles.ValorantExe : Path.GetFileName(path ?? p.ProcessName + ".exe");
+        // Registro do Windows (IFEO PerfOptions): vale a partir da próxima vez que o jogo abrir, e é o único jeito seguro
+        // de dar prioridade a jogos com anti-cheat kernel sem tocar no processo em execução.
         int? ifeoCpu = _profile switch
         {
             AutoProfile.Cs2 or AutoProfile.Valorant => CompetitiveProfiles.CpuHigh,
             AutoProfile.Lol => null,
-            _ => profile?.Priority switch { "high" => CompetitiveProfiles.CpuHigh, "normal" => null, _ => CompetitiveProfiles.CpuAboveNormal },
+            _ => profile?.Priority switch { "high" => CompetitiveProfiles.CpuHigh, _ => CompetitiveProfiles.CpuAboveNormal },
         };
         if (_profile != AutoProfile.Lol && CompetitiveProfiles.EnsurePerfOptions(_s, exe, ifeoCpu, CompetitiveProfiles.IoHigh))
             done.Add("prioridade de CPU e disco gravada no Windows (vale na próxima abertura)");
         if (_profile == AutoProfile.Cs2 && path != null && CompetitiveProfiles.EnsureNoFso(_s, path))
             done.Add("sem otimizações de tela cheia (vale na próxima abertura)");
         if (vanguard) done.Add("Vanguard-safe: o processo do jogo não é tocado");
+        else if (_gameProtected) done.Add("anti-cheat detectado: ajuste só pelo registro (sem handle ativo)");
 
         // O plano vem da topologia, nunca do nome da CPU nem do jogo. Sem restrição comprovada, o processo do jogo nem é aberto.
-        // Sem fallback para a afinidade: presa num conjunto fixo, a thread do jogo espera mesmo com outros núcleos livres.
         _plan = Infrastructure.CpuSetPlanner.Plan(Infrastructure.CpuTopologySnapshot.Current,
-            new Infrastructure.CpuPlanOptions(_s.GameModeAffinity, _s.GameModeAvoidCpu0, BgOn || _profile == AutoProfile.Lol));
+            new Infrastructure.CpuPlanOptions(_s.GameModeAffinity, _s.GameModeAvoidCpu0 || _profile == AutoProfile.Cs2, BgOn || _profile == AutoProfile.Lol));
         Infrastructure.AppLog.Info("modo jogo", $"{Infrastructure.CpuTopologySnapshot.Current.Summary}. {_plan.Reason}");
         _cores.UsePlan(_plan);
         _clients.UsePlan(_plan);
-        if (!vanguard && _plan.RestrictsGame && CpuTopology.SetPreferredCores(p, _plan.GameMask))
+        if (!vanguard && !_gameProtected && _plan.RestrictsGame && CpuTopology.SetPreferredCpuSets(p.Id, _plan.GamePreferredCpuSets))
             done.Add($"{_plan.GamePreferredCpuSets.Count} threads preferidos para o jogo");
 
         // Reserva o limite inteiro da gravação (24 MB): a sessão pode durar horas e a lista nunca cresce no meio do jogo.
@@ -434,6 +492,27 @@ public sealed class GameModeEngine : IDisposable
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
 
+        // EPP = 0 no plano ativo durante o jogo: resposta instantânea de boost HWP/CPPC2 sem impedir parking X3D nem C-states ociosos.
+        if (_s.GameModePowerPlan)
+            Restore(() =>
+            {
+                if (PowerPlan.Active() is string activeScheme && Infrastructure.PowerApi.ReadAc(activeScheme, SubProcessor, PerfEpp) is int curEpp && curEpp != 0)
+                {
+                    _prevEppScheme = activeScheme;
+                    _prevEppAc = (uint)curEpp;
+                    if (Infrastructure.PowerApi.WriteAc(activeScheme, SubProcessor, PerfEpp, 0))
+                        done.Add("EPP em 0% (boost instantâneo)");
+                    else
+                    {
+                        _prevEppScheme = null;
+                        _prevEppAc = null;
+                    }
+                }
+            });
+
+        // Pausa varredura periódica de Wi-Fi em segundo plano durante o jogo (anti-lag-spike).
+        if (_wlan.DisableBackgroundScan() > 0) done.Add("varredura Wi-Fi pausada");
+
         if (_s.GameModeCloseApps)
             try
             {
@@ -442,9 +521,7 @@ public sealed class GameModeEngine : IDisposable
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
 
-        // Na hora em que o jogo abre não se mexe na memória de ninguém: enxugar processos (inclusive o DWM, que desenha a tela)
-        // e esvaziar o cache que o jogo acabou de ler causava engasgos e até o jogo minimizar. Só com a RAM quase cheia
-        // (menos de 15% livre) esvazia a memória em espera.
+        // Só com a RAM quase cheia (< 15% livre) esvazia a memória em espera ao abrir o jogo.
         if (_s.GameModeCleanRam)
             try
             {
@@ -453,15 +530,20 @@ public sealed class GameModeEngine : IDisposable
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
 
-        // Timer do Windows pedido uma vez por sessão, dentro do limite que o Windows informa. O efeito varia por PC e por jogo.
-        // No Windows 11 só vale para o jogo com o ajuste "Resolução de timer… vale sempre" do OTIMIZA ligado.
+        // Timer do Windows pedido uma vez por sessão; no Windows 11 limpa IGNORE_TIMER_RESOLUTION e não entra em EcoQoS enquanto segura o timer.
         bool timerOn = _s.Read(x => Core.Performance.TimerMeasurement.TimerAllowed(x.PendingTimerMeasurement, name, x.GameProfiles.GetValueOrDefault(ProfileKey(name))?.TimerResolution));
-        if (_s.GameModeTimer && timerOn && _timer.Acquire(Infrastructure.NativePerfApi.HalfMs) is uint timerNow) done.Add($"timer em {timerNow / 10000.0:0.0##} ms");
+        bool timerAcquired = false;
+        if (_s.GameModeTimer && timerOn && _timer.Acquire(Infrastructure.NativePerfApi.HalfMs) is uint timerNow)
+        {
+            timerAcquired = true;
+            PowerThrottling.SetIgnoreTimerResolution(Environment.ProcessId, false);
+            done.Add($"timer em {timerNow / 10000.0:0.0##} ms");
+        }
         else if (_s.GameModeTimer && !timerOn) done.Add("sem o timer de 0,5 ms neste jogo");
 
         if (_s.GameModeQuiet && Notifications.Mute(_s)) done.Add("notificações silenciadas");
 
-        // Monitor na taxa máxima (alguns jogos e trocas de resolução deixam em 60 Hz).
+        // Monitor na taxa máxima apenas se algum monitor estiver abaixo da taxa nativa (evita piscar tela à toa).
         if (_s.GameModeMaxRefresh)
             try
             {
@@ -470,27 +552,19 @@ public sealed class GameModeEngine : IDisposable
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
 
-
-        // O jogo fica explicitamente fora do EcoQoS (o Windows 11 nunca o joga nos núcleos econômicos nem baixa o clock dele);
-        // navegadores, launchers e Discord abertos em segundo plano entram no modo de eficiência até o jogo fechar.
-        if (!vanguard) PowerThrottling.SetEco(p.Id, false);
-        // O próprio tHg (sensores, telas LCD, contagem de FPS) também vai para o modo de eficiência: sai do caminho do jogo.
-        if (EcoOn) using (var self = Process.GetCurrentProcess()) PowerThrottling.SetEco(self, true);
+        if (!vanguard && !_gameProtected) PowerThrottling.SetEco(p.Id, false);
+        // Só põe o tHg em EcoQoS quando NÃO segura timer resolution (senão o Win11 ignora o timer e atrasa a thread ETW!).
+        if (EcoOn && !timerAcquired) using (var self = Process.GetCurrentProcess()) PowerThrottling.SetEco(self, true);
         if (EcoOn && _eco.Sample(GetSnapshot(), p.Id, IsGameFamily, force: true) is int eco and > 0) done.Add($"{eco} processo(s) de fundo em modo de eficiência");
         if (BgOn && _cores.Sample(GetSnapshot(), p.Id, IsGameFamily, force: true) is int moved and > 0) { _dirty = true; done.Add($"{moved} processo(s) de fundo em {_plan.BackgroundCpuSets.Count} threads separados"); }
-        // Clientes da Riot/LoL: 2 últimos threads, EcoQoS e prioridade baixa até a partida acabar.
         _clients.SetTargets(_profile switch { AutoProfile.Lol => ClientDemoter.LolClients, AutoProfile.Valorant => ClientDemoter.RiotClients, _ => Array.Empty<string>() });
         if (_clients.HasTargets && _clients.Sample(GetSnapshot(), force: true) is int cl and > 0) { _dirty = true; done.Add($"{cl} processo(s) do cliente da Riot fora do caminho"); }
 
-        // SysMain e Windows Search ficam parados durante o jogo (leem e indexam o disco em segundo plano).
         if (_s.GameModeServices && GameServices.Stop(_s) is int stopped and > 0) done.Add($"{stopped} serviço(s) de disco pausado(s)");
-
-        // Programas pesados escolhidos pelo usuário ficam pausados (não fechados) até o jogo fechar.
         if (_s.GameModeSuspend && ProcessPause.Pause(_s, p.Id) is int paused and > 0) done.Add($"{paused} programa(s) pausado(s)");
 
         Status = $"ATIVO · {name}";
         Notify?.Invoke($"Modo Jogo · {name}", done.Count > 0 ? string.Join(" · ", done) : "Monitorando a sessão");
-        // Uma vez por sessão, porque Begin roda uma vez por sessão. Fora dos X3D de dois CCDs, Check nem consulta o Windows.
         Restore(() =>
         {
             if (new Core.Performance.X3dGuardian.SessionNotice().Next(Core.Performance.X3dGuardian.Check(CpuName)) is { } x3dProblem)
@@ -498,18 +572,50 @@ public sealed class GameModeEngine : IDisposable
         });
     }
 
+    private const string SubProcessor = "54533251-82be-4824-96c1-47b60b740d00", PerfEpp = "36687f9e-c20a-464f-acd9-5ed52c21a90d";
+
+    private static int PriorityRank(ProcessPriorityClass p) => p switch
+    {
+        ProcessPriorityClass.Idle => 0,
+        ProcessPriorityClass.BelowNormal => 1,
+        ProcessPriorityClass.Normal => 2,
+        ProcessPriorityClass.AboveNormal => 3,
+        ProcessPriorityClass.High => 4,
+        ProcessPriorityClass.RealTime => 5,
+        _ => 2
+    };
+
+    private void StartWheaWatcher()
+    {
+        StopWheaWatcher();
+        try
+        {
+            var q = new System.Diagnostics.Eventing.Reader.EventLogQuery("System", System.Diagnostics.Eventing.Reader.PathType.LogName, $"*[System[{OcCheck.WheaSelector}]]");
+            var w = new System.Diagnostics.Eventing.Reader.EventLogWatcher(q);
+            w.EventRecordWritten += (_, e) => { if (e.EventException == null) Interlocked.Increment(ref _wheaNow); };
+            w.Enabled = true;
+            _wheaWatcher = w;
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
+    }
+
+    private void StopWheaWatcher()
+    {
+        var w = _wheaWatcher;
+        _wheaWatcher = null;
+        if (w != null) try { w.Enabled = false; w.Dispose(); } catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
+    }
+
     /// <summary>
-    /// Como o ISLC, mas só em aperto de verdade: o Windows reaproveita a memória em espera sem custo, e esvaziá-la à toa
-    /// faz o jogo e o sistema lerem de novo do disco (engasgo). Só esvazia se a memória livre cair abaixo de 256 MB com
-    /// mais de 1 GB em espera, no máximo a cada 60 s. Com o jogo acima de 60 FPS não esvazia: é partida em andamento, e o
-    /// Windows reaproveita essa memória sozinho; o esvaziamento fica para menus e telas de carregamento.
+    /// Como o ISLC, mas só em aperto extremo (memória livre &lt; 128 MB com &gt; 2 GB em espera e FPS abaixo de 45):
+    /// nunca purga em jogos Vulkan/OpenGL sem leitura de FPS nem em jogos travados a 60 FPS para não causar page faults.
     /// </summary>
     private void WatchStandby(FrameStats? frames)
     {
         if (!_s.GameModeCleanRam || (DateTime.Now - _lastPurge).TotalSeconds < 60) return;
-        if (frames is { Fps: > 60 }) return;
+        if (frames == null || frames.Fps >= 45) return;
         if (Optimizer.MemoryLists() is not { } m) return;
-        if (m.Free < 256L << 20 && m.Standby > 1L << 30)
+        if (m.Free < 128L << 20 && m.Standby > 2L << 30)
         {
             _lastPurge = DateTime.Now;
             if (Optimizer.PurgeStandby()) _purges++;
@@ -539,9 +645,11 @@ public sealed class GameModeEngine : IDisposable
         finally
         {
             var finished = _game;
+            _activePid = 0;
             _game = null;
             finished?.Dispose();
-            _fgPid = 0; _fgName = null;
+            _fgPid = 0; _fgName = null; _lastNonGamePid = 0;
+            _gameProtected = false;
             _snapshotCache = null;
             _plan = null;
             Status = _s.AutoGameMode ? "Aguardando um jogo abrir…" : "Desligado";
@@ -551,6 +659,17 @@ public sealed class GameModeEngine : IDisposable
     private void EndCore()
     {
         _timer.Release();
+        StopWheaWatcher();
+        Restore(() => _wlan.RestoreBackgroundScan());
+        Restore(() =>
+        {
+            if (_prevEppScheme is string sch && _prevEppAc is uint val)
+            {
+                Infrastructure.PowerApi.WriteAc(sch, SubProcessor, PerfEpp, val);
+                _prevEppScheme = null;
+                _prevEppAc = null;
+            }
+        });
         Restore(() => _clients.RestoreAll()); // primeiro: a tela pós-partida do LoL volta a ter a CPU toda na hora
         int restrained = 0;
         var offenders = new List<(string Name, int Strikes)>();
@@ -592,8 +711,8 @@ public sealed class GameModeEngine : IDisposable
             if (a?.Diagnosis is { Verdict: not StutterVerdict.None } diagnosis) text += " · " + diagnosis.Summary;
         }
         // Fora do caminho do resto: sem disco, a sessão só deixa de aparecer no Histórico.
-        var finished = _session;
-        _session = null;
+        Core.Benchmark.SessionRecorder? finished;
+        lock (_sessionGate) { finished = _session; _session = null; }
         var saved = _s.Read(x => x.GameSessions.FirstOrDefault());
         Restore(() =>
         {
@@ -640,8 +759,23 @@ public sealed class GameModeEngine : IDisposable
     private void DisposeCore()
     {
         _timer.Release(); // primeiro e sem depender do resto: nada abaixo pode segurar o pedido
-        _session?.Dispose(); // o app fechando com o jogo aberto: sem arquivo pela metade
-        _session = null;
+        StopWheaWatcher();
+        Restore(() => _wlan.RestoreBackgroundScan());
+        Restore(() =>
+        {
+            if (_prevEppScheme is string sch && _prevEppAc is uint val)
+            {
+                Infrastructure.PowerApi.WriteAc(sch, SubProcessor, PerfEpp, val);
+                _prevEppScheme = null;
+                _prevEppAc = null;
+            }
+        });
+        if (_captureId != 0 && _fm != null) { try { _fm.StopCapture(_captureId, out _); } catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); } _captureId = 0; }
+        lock (_sessionGate)
+        {
+            _session?.Dispose(); // o app fechando com o jogo aberto: sem arquivo pela metade
+            _session = null;
+        }
         Restore(() => { _net?.Dispose(); _net = null; _lastNetLatencyMs = null; });
         Restore(() => { _ioProbe?.Dispose(); _ioProbe = null; });
         Restore(RestoreGameProcess); // fechar o tHg com o jogo aberto não pode deixar o disco em prioridade alta
@@ -649,11 +783,16 @@ public sealed class GameModeEngine : IDisposable
         Restore(() => _balancer.RestoreAll());
         Restore(() => _eco.RestoreAll());
         Restore(() => _cores.RestoreAll());
+        ResetSelf();
         Restore(() => Notifications.Restore(_s));
         Restore(() => ProcessPause.ResumeAll(_s));
         Restore(() => GameServices.Restart(_s));
         if (_prevScheme != null) { try { PowerPlan.Activate(_prevScheme); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevScheme = null; }
         if (_prevOverlay != null) { try { PowerPlan.SetOverlay(_prevOverlay); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevOverlay = null; }
+        var finished = _game;
+        _activePid = 0;
+        _game = null;
+        finished?.Dispose();
     }
 
     private int? ForegroundPid()
@@ -748,7 +887,7 @@ public static class PowerPlan
     private static string? Ensure(string template, List<string> log)
     {
         if (Find(template, List()) is string found) return found;
-        // Sem destino: o Windows cria a cópia com um GUID novo e mostra esse GUID na saída.
+        if (Infrastructure.PowerApi.DuplicateScheme(template) is string dup) return dup;
         var (code, output) = SecurityAudit.Run("powercfg.exe", $"-duplicatescheme {template}", 15_000);
         var m = GuidRx.Matches(output).Select(x => x.Value.ToLowerInvariant()).FirstOrDefault(x => x != template);
         if (code == 0 && m != null) return m;
@@ -778,13 +917,15 @@ public static class PowerPlan
         foreach (var template in order)
         {
             if (Ensure(template, log) is not string guid) continue;
+            if (Infrastructure.PowerApi.SetActiveScheme(guid) && Active() == guid) return "";
             var (code, output) = SecurityAudit.Run("powercfg.exe", $"/setactive {guid}", 10_000);
             if (code == 0 && Active() == guid) return "";
             log.Add($"ativar {guid}: {output.Trim()} (código {code})");
         }
         // Último recurso: algum plano de desempenho que já exista (de fabricante, por exemplo).
         foreach (var (guid, _) in List())
-            if (IsGamingPlan(guid) && SecurityAudit.Run("powercfg.exe", $"/setactive {guid}", 10_000).Code == 0 && Active() == guid) return "";
+            if (IsGamingPlan(guid) && (Infrastructure.PowerApi.SetActiveScheme(guid) || SecurityAudit.Run("powercfg.exe", $"/setactive {guid}", 10_000).Code == 0) && Active() == guid)
+                return "";
         string modern = !ModernStandby() ? ""
             : " Este PC usa o Modern Standby (suspensão moderna), em que o Windows só aceita o plano Equilibrado. " +
               (SetBestPerformanceOverlay() ? "No lugar dele, o tHg ligou o modo de energia \"Melhor desempenho\", que é o máximo permitido nesse caso."
@@ -794,6 +935,9 @@ public static class PowerPlan
 
     public static bool Activate(string guid)
     {
+        if (Infrastructure.PowerApi.SetActiveScheme(guid)) return true;
+        if ((guid == Ultimate || guid == HighPerformance) && Find(guid, List()) is string found && Infrastructure.PowerApi.SetActiveScheme(found))
+            return true;
         if (guid == Ultimate || guid == HighPerformance) return ActivateBest() == "";
         return SecurityAudit.Run("powercfg.exe", $"/setactive {guid}", 10_000).Code == 0;
     }
@@ -801,30 +945,29 @@ public static class PowerPlan
     /// <summary>Modern Standby (S0 Low Power Idle): planos além do Equilibrado ficam escondidos ou bloqueados.</summary>
     public static bool ModernStandby()
     {
-        // Primeiro bloco da saída = estados disponíveis. No Modern Standby aparece o "S0" ali.
+        if (Infrastructure.PowerApi.IsModernStandby() is bool native) return native;
         string o = SecurityAudit.Run("powercfg.exe", "/a", 10_000).Output.Replace("\r", "");
         int cut = o.IndexOf("\n\n", StringComparison.Ordinal);
         return (cut > 0 ? o[..cut] : o).Contains("S0", StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Modo de energia do Windows 11/10 (o controle deslizante "Melhor desempenho"), que vale também no Modern Standby.
-    /// </summary>
     public static bool SetBestPerformanceOverlay() => SetOverlay(BestPerformanceOverlay);
 
     public const string BestPerformanceOverlay = "ded574b5-45a0-4f42-8737-46345c09c238";
     /// <summary>Overlay "Equilibrado" (o padrão: nenhum overlay).</summary>
     private const string NoOverlay = "00000000-0000-0000-0000-000000000000";
 
-    public static bool SetOverlay(string guid) => SecurityAudit.Run("powercfg.exe", $"/overlaysetactive {guid}", 10_000).Code == 0;
+    public static bool SetOverlay(string guid) =>
+        Infrastructure.PowerApi.SetActiveOverlayScheme(guid) || SecurityAudit.Run("powercfg.exe", $"/overlaysetactive {guid}", 10_000).Code == 0;
 
     /// <summary>Modern Standby lido uma vez só (não muda com o PC ligado).</summary>
     public static bool IsModernStandby => _modern ??= ModernStandby();
     private static bool? _modern;
 
-    /// <summary>Modo de energia atual (o da tomada ou o da bateria, conforme o PC está agora).</summary>
+    /// <summary>Modo de energia atual direto pela API nativa, com fallback no registro.</summary>
     public static string ActiveOverlay()
     {
+        if (Infrastructure.PowerApi.GetActiveOverlayScheme() is { Length: 36 } gNative) return gNative.ToLowerInvariant();
         bool battery = System.Windows.SystemParameters.PowerLineStatus == System.Windows.PowerLineStatus.Offline;
         using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes");
         return (k?.GetValue(battery ? "ActiveOverlayDcPowerScheme" : "ActiveOverlayAcPowerScheme") as string)?.ToLowerInvariant() is { Length: 36 } g ? g : NoOverlay;
@@ -896,6 +1039,26 @@ public static unsafe class CpuTopology
     /// usar os outros se faltar. É o que o driver de 3D V-Cache da AMD e o Process Lasso usam. false = o Windows não aceitou.
     /// </summary>
     public static bool SetPreferredCores(System.Diagnostics.Process p, ulong mask) => SetPreferredCoresById(p.Id, mask);
+
+    /// <summary>Versão sem limite de 64 threads/grupo: passa os CpuSetIds diretamente para SetProcessDefaultCpuSets.</summary>
+    public static bool SetPreferredCpuSets(int pid, IReadOnlyList<Infrastructure.LogicalCpu> cpus)
+    {
+        if (cpus.Count == 0) return false;
+        uint[] ids = new uint[cpus.Count];
+        for (int i = 0; i < cpus.Count; i++) ids[i] = cpus[i].CpuSetId;
+        try
+        {
+            return Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetLimitedInformation, h =>
+            {
+                fixed (uint* a = ids) return SetProcessDefaultCpuSets(h, a, (uint)ids.Length);
+            });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Infrastructure.AppLog.Debug("modo jogo", ex);
+            return false;
+        }
+    }
 
     /// <summary>Tira os núcleos preferidos: o processo volta a poder rodar em qualquer núcleo. Afinidade não desfaz CPU Sets.</summary>
     public static bool ClearPreferredCoresById(int pid) =>
@@ -1084,18 +1247,27 @@ public sealed class BackgroundBalancer
     internal void Evaluate(List<Infrastructure.ProcessSnapshot> snapshot, int gamePid, double secs, Func<System.Diagnostics.Process, bool>? protect)
     {
         double capacity = Environment.ProcessorCount * secs * 1000; // ms de CPU disponíveis no intervalo
+        // Em CPUs de 16+ threads (ex.: 32 threads), um único núcleo em 100% soma ~3,1% do total: usa limiar por núcleo (<= 10%).
+        double threshold = Math.Min(0.10, 1.5 / Math.Max(1, Environment.ProcessorCount));
         _seen.Clear();
         foreach (var snap in snapshot)
         {
             _seen.Add(snap.Pid);
             if (snap.Pid == gamePid || snap.Pid <= 4 || Never.Contains(snap.Name) || CompetitiveProfiles.IsVanguardProtected(snap.Name)
                 || Core.Software.SoftwareKnowledgeDb.IsNeverKill(snap.Name) || Core.Software.SoftwareKnowledgeDb.IsNeverOpenHandle(snap.Name)
-                || _restrained.ContainsKey(snap.Pid) || _skip.Contains(snap.Pid)) continue;
+                || _skip.Contains(snap.Pid)) continue;
             var cpu = TimeSpan.FromTicks(snap.TotalTime100ns);
             if (_last.TryGetValue(snap.Pid, out var prev) && capacity > 0)
             {
                 double share = (cpu - prev.Cpu).TotalMilliseconds / capacity;
-                int strikes = share > 0.10 ? prev.Strikes + 1 : 0;
+                if (_restrained.ContainsKey(snap.Pid))
+                {
+                    int cool = share < threshold * 0.5 ? prev.Strikes + 1 : 0;
+                    _last[snap.Pid] = (cpu, cool);
+                    if (cool >= 5) RestoreOne(snap.Pid); // ~15 s calmo: devolve prioridade (ProBalance real)
+                    continue;
+                }
+                int strikes = share > threshold ? prev.Strikes + 1 : 0;
                 _last[snap.Pid] = (cpu, strikes);
                 if (strikes > 0 && (_offenders.Count < MaxOffenders || _offenders.ContainsKey(snap.Name)))
                     _offenders[snap.Name] = _offenders.GetValueOrDefault(snap.Name) + 1;
@@ -1105,6 +1277,7 @@ public sealed class BackgroundBalancer
         }
         // Remover durante a enumeração é permitido no Dictionary desde o .NET Core 3.0.
         foreach (int pid in _last.Keys) if (!_seen.Contains(pid)) _last.Remove(pid);
+        foreach (int pid in _restrained.Keys) if (!_seen.Contains(pid)) _restrained.Remove(pid);
         _skip.IntersectWith(_seen); // PID que sumiu pode voltar como outro programa
     }
 
@@ -1116,16 +1289,30 @@ public sealed class BackgroundBalancer
             // Sondar antes evita a Win32Exception das propriedades de Process quando o Windows nega o acesso.
             if (!Infrastructure.ProcessUtil.CanOpen(snap.Pid, Infrastructure.ProcessUtil.QueryInformation | Infrastructure.ProcessUtil.SetInformation)) { _skip.Add(snap.Pid); return; }
             p = Open(snap.Pid);
-            if (p.PriorityClass != System.Diagnostics.ProcessPriorityClass.Normal || protect?.Invoke(p) == true
-                || !Infrastructure.ProcessUtil.CanOpen(snap.Pid, Infrastructure.ProcessUtil.AllAccess)) // ProcessIo usa p.Handle
+            if (p.PriorityClass != System.Diagnostics.ProcessPriorityClass.Normal || protect?.Invoke(p) == true)
             { _skip.Add(snap.Pid); return; }
             p.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal;
-            ProcessIo.SetIoPriority(p, 1);      // disco: baixa
-            ProcessIo.SetPagePriority(p, 2);    // memória: baixa (sai primeiro da RAM se faltar)
+            ProcessIo.SetIoPriority(snap.Pid, 1);      // disco: baixa (com handle mínimo)
+            ProcessIo.SetPagePriority(snap.Pid, 2);    // memória: baixa (sai primeiro da RAM se faltar)
             _restrained[snap.Pid] = new AdjustedProcess(snap.Pid, p.ProcessName, IntPtr.Zero, PriorityChanged: true);
+            _last[snap.Pid] = (_last[snap.Pid].Cpu, 0);
         }
         catch { _skip.Add(snap.Pid); }
         finally { p?.Dispose(); }
+    }
+
+    private void RestoreOne(int pid)
+    {
+        if (!_restrained.Remove(pid, out var adjusted)) return;
+        try
+        {
+            using var p = Open(adjusted.Pid);
+            if (!p.ProcessName.Equals(adjusted.Name, StringComparison.OrdinalIgnoreCase)) return;
+            if (p.PriorityClass == System.Diagnostics.ProcessPriorityClass.BelowNormal) p.PriorityClass = System.Diagnostics.ProcessPriorityClass.Normal;
+            ProcessIo.SetIoPriority(adjusted.Pid, 2);
+            ProcessIo.SetPagePriority(adjusted.Pid, 5);
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
     }
 
     /// <summary>Devolve a prioridade normal a todos que foram rebaixados. Retorna quantos eram.</summary>
@@ -1139,8 +1326,8 @@ public sealed class BackgroundBalancer
                 using var p = Open(adjusted.Pid); // sumiu: ArgumentException, nada a restaurar
                 if (!p.ProcessName.Equals(adjusted.Name, StringComparison.OrdinalIgnoreCase)) continue; // PID reaproveitado por outro programa
                 if (p.PriorityClass == System.Diagnostics.ProcessPriorityClass.BelowNormal) p.PriorityClass = System.Diagnostics.ProcessPriorityClass.Normal;
-                ProcessIo.SetIoPriority(p, 2);
-                ProcessIo.SetPagePriority(p, 5);
+                ProcessIo.SetIoPriority(adjusted.Pid, 2);
+                ProcessIo.SetPagePriority(adjusted.Pid, 5);
             }
             catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
         }
@@ -1167,6 +1354,7 @@ public sealed class BackgroundEcoQos
     private readonly Dictionary<int, AdjustedProcess> _applied = new();
     // Avaliados e fora do alcance nesta sessão (acesso negado, pasta do jogo): não são abertos de novo a cada 10 s.
     private readonly HashSet<int> _skip = new();
+    private readonly HashSet<int> _alivePids = new();
     private DateTime _lastSample;
 
     /// <summary>Como um alvo é aberto (os testes contam as aberturas).</summary>
@@ -1187,7 +1375,12 @@ public sealed class BackgroundEcoQos
     internal int Apply(List<Infrastructure.ProcessSnapshot> snapshot, int gamePid, Func<System.Diagnostics.Process, bool>? protect)
     {
         if (snapshot.Count == 0) return 0;
-        if (_skip.Count > 0) _skip.IntersectWith(snapshot.Select(s => s.Pid)); // PID que sumiu pode voltar como outro programa
+        if (_skip.Count > 0)
+        {
+            _alivePids.Clear();
+            for (int i = 0; i < snapshot.Count; i++) _alivePids.Add(snapshot[i].Pid);
+            _skip.IntersectWith(_alivePids);
+        }
         int n = 0;
         foreach (var snap in snapshot)
         {
@@ -1329,7 +1522,6 @@ public sealed class BackgroundCores
                 using var p = Open(adjusted.Pid); // sumiu: ArgumentException, nada a restaurar
                 if (!p.ProcessName.Equals(adjusted.Name, StringComparison.OrdinalIgnoreCase)) continue; // PID reaproveitado por outro programa
                 CpuTopology.ClearPreferredCoresById(adjusted.Pid);
-                p.ProcessorAffinity = adjusted.PreviousAffinity;
                 if (adjusted.PriorityChanged && p.PriorityClass == ProcessPriorityClass.BelowNormal) p.PriorityClass = ProcessPriorityClass.Normal;
             }
             catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
@@ -1371,12 +1563,15 @@ public sealed class BackgroundCores
 public static class PowerThrottling
 {
     private const uint ExecutionSpeed = 0x1; // PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    private const uint IgnoreTimerResolution = 0x4; // PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
 
     public static bool SetEco(System.Diagnostics.Process p, bool eco) => Set(p, ExecutionSpeed, eco ? ExecutionSpeed : 0);
     public static bool Reset(System.Diagnostics.Process p) => Set(p, 0, 0);
 
     // Pelo PID, com handle mínimo e fechado na hora: é o caminho para o jogo e para os programas de fundo.
     public static bool SetEco(int pid, bool eco) => Set(pid, ExecutionSpeed, eco ? ExecutionSpeed : 0);
+    /// <summary>No Windows 11, impede que o kernel ignore NtSetTimerResolution quando o app fica oculto/minimizado.</summary>
+    public static bool SetIgnoreTimerResolution(int pid, bool ignore) => Set(pid, IgnoreTimerResolution, ignore ? IgnoreTimerResolution : 0);
     public static bool Reset(int pid) => Set(pid, 0, 0);
 
     private static bool Set(System.Diagnostics.Process p, uint control, uint state)
@@ -1470,21 +1665,15 @@ public static class ProcessPause
                      .Where(n => n.Length > 0 && !Never.Contains(n) && !Core.Software.SoftwareKnowledgeDb.IsNeverSuspend(n))
                      .ToHashSet(StringComparer.OrdinalIgnoreCase);
         int n = 0;
-        foreach (var p in Process.GetProcesses())
+        const uint ProcessSuspendResume = 0x0800;
+        foreach (var snap in Infrastructure.ProcessUtil.Snapshot())
         {
-            try
+            if (snap.Pid == gamePid || snap.Pid == Environment.ProcessId || !names.Contains(snap.Name)) continue;
+            if (Infrastructure.ProcessUtil.WithHandle(snap.Pid, ProcessSuspendResume, h => NtSuspendProcess(h) == 0))
             {
-                if (p.Id == gamePid || p.Id == Environment.ProcessId || !names.Contains(p.ProcessName)) continue;
-                if (NtSuspendProcess(p.Handle) == 0)
-                {
-                    int pid = p.Id;
-                    string pname = p.ProcessName;
-                    s.Mutate(() => { s.SuspendedPids.Add(pid); s.SuspendedPidNames[pid] = pname; });
-                    n++;
-                }
+                s.Mutate(() => { s.SuspendedPids.Add(snap.Pid); s.SuspendedPidNames[snap.Pid] = snap.Name; });
+                n++;
             }
-            catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
-            finally { p.Dispose(); }
         }
         if (n > 0) s.Save();
         return n;
@@ -1495,14 +1684,17 @@ public static class ProcessPause
         var entries = s.Read(x => x.SuspendedPids.Select(pid =>
             (Pid: pid, Name: x.SuspendedPidNames != null && x.SuspendedPidNames.TryGetValue(pid, out var nm) ? nm : null)).ToList());
         if (entries.Count == 0) return;
+        const uint ProcessSuspendResume = 0x0800;
         foreach (var (pid, expectedName) in entries)
         {
             try
             {
-                using var p = Process.GetProcessById(pid);
-                if (expectedName != null && !string.Equals(p.ProcessName, expectedName, StringComparison.OrdinalIgnoreCase))
-                    continue; // PID reciclado por outro processo
-                NtResumeProcess(p.Handle);
+                if (expectedName != null)
+                {
+                    string? actual = Infrastructure.ProcessUtil.NameOf(pid);
+                    if (actual == null || !string.Equals(actual, expectedName, StringComparison.OrdinalIgnoreCase)) continue;
+                }
+                Infrastructure.ProcessUtil.WithHandle(pid, ProcessSuspendResume, h => NtResumeProcess(h) == 0);
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
         }
@@ -1530,6 +1722,16 @@ public static class ProcessIo
     {
         try { int v = Math.Clamp(level, 1, 5); return NtSetInformationProcess(p.Handle, 39 /* ProcessPagePriority */, ref v, 4) == 0; }
         catch { return false; }
+    }
+
+    public static bool SetPagePriority(int pid, int level)
+    {
+        int clamped = Math.Clamp(level, 1, 5);
+        return Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetInformation, h =>
+        {
+            int v = clamped;
+            return NtSetInformationProcess(h, 39 /* ProcessPagePriority */, ref v, 4) == 0;
+        });
     }
 
     /// <summary>
@@ -1588,7 +1790,11 @@ public static class GameServices
                 var (code, output) = SecurityAudit.Run("sc.exe", $"query {name}", 10_000);
                 if (code != 0 || !output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase) && !output.Contains(" 4 ", StringComparison.Ordinal)) continue;
             }
-            if (SecurityAudit.Run("sc.exe", $"stop {name}", 20_000).Code == 0) { s.Mutate(() => s.StoppedServices.Add(name)); n++; }
+            if (Infrastructure.ServiceStatus.StopService(name) || SecurityAudit.Run("sc.exe", $"stop {name}", 20_000).Code == 0)
+            {
+                s.Mutate(() => s.StoppedServices.Add(name));
+                n++;
+            }
         }
         if (n > 0) s.Save();
         return n;
@@ -1599,7 +1805,10 @@ public static class GameServices
         var stopped = s.CopyList(x => x.StoppedServices);
         if (stopped.Count == 0) return;
         foreach (var name in stopped.Where(n => Names.Contains(n)))
-            SecurityAudit.Run("sc.exe", $"start {name}", 20_000);
+        {
+            if (!Infrastructure.ServiceStatus.StartService(name))
+                SecurityAudit.Run("sc.exe", $"start {name}", 20_000);
+        }
         s.Mutate(s.StoppedServices.Clear);
         s.Save();
     }

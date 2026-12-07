@@ -26,8 +26,10 @@ public sealed record LoadSample(
 
 public static class BottleneckAnalyzer
 {
-    /// <summary>Lê os sensores atuais (LibreHardwareMonitor + NVML) da GPU principal e da CPU.</summary>
-    public static LoadSample Sample(SensorMonitor m, GpuInfo? gpu, FrameStats? frames)
+    /// <summary>Lê os sensores atuais (LibreHardwareMonitor + snapshot GPU já coletado em background) da GPU principal e da CPU.</summary>
+    public static LoadSample Sample(SensorMonitor m, GpuInfo? gpu, FrameStats? frames) => Sample(m, gpu, frames, null);
+
+    public static LoadSample Sample(SensorMonitor m, GpuInfo? gpu, FrameStats? frames, Core.Hardware.GpuTelemetrySnapshot? gpuSnap)
     {
         var rows = m.Rows;
         // Uma passada só pela lista: o overlay pede isto a cada atualização, e a lista tem centenas de sensores.
@@ -52,7 +54,7 @@ public static class BottleneckAnalyzer
                     if (row.Name == "GPU Core") gpuCoreTemp ??= row;
                     else if (row.Name.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase)) gpuHotspotTemp ??= row;
                 }
-                if (row.Name == "GPU Memory Used") vramUsed ??= row;
+                if (row.Name == "GPU Memory Used" || (vramUsed == null && row.Name == "D3D Dedicated Memory Used")) vramUsed ??= row;
                 else if (row.Name == "GPU Memory Total") vramTotal ??= row;
             }
             if (row.Type != SensorType.Load) continue;
@@ -104,11 +106,16 @@ public static class BottleneckAnalyzer
         bool thermal = false;
         if (gpu != null)
         {
-            if (gpu.NvmlHandle != IntPtr.Zero && Nvml.MemoryInfo(gpu.NvmlHandle) is Nvml.Memory mem && mem.Total > 0)
+            if (gpuSnap is { VramUsedGb: double su, VramTotalGb: > 0 and double st })
+                vramPct = 100.0 * su / st;
+            else if (gpuSnap == null && gpu.NvmlHandle != IntPtr.Zero && Nvml.MemoryInfo(gpu.NvmlHandle) is Nvml.Memory mem && mem.Total > 0)
                 vramPct = 100.0 * mem.Used / mem.Total;
             else if (vramUsed?.RawValue is float used && vramTotal?.RawValue is > 0 and float total)
                 vramPct = 100.0 * used / total;
-            if (gpu.NvmlHandle != IntPtr.Zero && Nvml.ThrottleReasons(gpu.NvmlHandle) is ulong r)
+
+            if (gpuSnap != null)
+                thermal = gpuSnap.PerfCapText.Contains("Térmico", StringComparison.OrdinalIgnoreCase);
+            else if (gpu.NvmlHandle != IntPtr.Zero && Nvml.ThrottleReasons(gpu.NvmlHandle) is ulong r)
                 thermal = (r & 0x60) != 0; // SW/HW thermal slowdown
             else if (gpuHotspotTemp?.RawValue >= 105 || (gpuCoreTemp ?? gpuFirstTemp)?.RawValue >= 92)
                 thermal = true; // AMD / Intel thermal throttling detection

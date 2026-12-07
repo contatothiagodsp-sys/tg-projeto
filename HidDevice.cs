@@ -8,16 +8,18 @@ namespace ThgOptimization;
 /// Dispositivo HID aberto pelo caminho do Windows (SetupAPI + CreateFile), com escrita e leitura com tempo limite:
 /// nenhuma operação espera mais que o timeout (padrão 2 s), então um aparelho que não responde nunca trava o app.
 /// </summary>
-public sealed class HidDevice : IDisposable
+public sealed unsafe class HidDevice : IDisposable
 {
     public string Path { get; }
     public ushort UsagePage { get; }
     public int InputLength { get; }
     public int OutputLength { get; }
-    private readonly FileStream _fs;
+    private readonly SafeFileHandle _handle;
+    private readonly ManualResetEvent _writeEv = new(false);
+    private readonly ManualResetEvent _readEv = new(false);
 
-    private HidDevice(string path, FileStream fs, ushort usagePage, int inLen, int outLen)
-    { Path = path; _fs = fs; UsagePage = usagePage; InputLength = inLen; OutputLength = outLen; }
+    private HidDevice(string path, SafeFileHandle handle, ushort usagePage, int inLen, int outLen)
+    { Path = path; _handle = handle; UsagePage = usagePage; InputLength = inLen; OutputLength = outLen; }
 
     /// <summary>Caminhos das interfaces HID presentes com este VID/PID.</summary>
     public static List<string> Find(ushort vid, ushort pid)
@@ -53,56 +55,100 @@ public sealed class HidDevice : IDisposable
     public static HidDevice? Open(string path)
     {
         var h = CreateFile(path, 0xC0000000 /* READ|WRITE */, 3 /* SHARE_READ|WRITE */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x40000000 /* OVERLAPPED */, IntPtr.Zero);
-        if (h.IsInvalid) return null;
+        if (h.IsInvalid) { h.Dispose(); return null; }
         ushort page = 0; int inLen = 0, outLen = 0;
-        if (HidD_GetPreparsedData(h, out IntPtr pre))
+        try
         {
-            var caps = new byte[64];
-            if (HidP_GetCaps(pre, caps) == 0x00110000 /* HIDP_STATUS_SUCCESS */)
+            if (HidD_GetPreparsedData(h, out IntPtr pre))
             {
-                page = BitConverter.ToUInt16(caps, 2);
-                inLen = BitConverter.ToUInt16(caps, 4);
-                outLen = BitConverter.ToUInt16(caps, 6);
+                var caps = new byte[64];
+                if (HidP_GetCaps(pre, caps) == 0x00110000 /* HIDP_STATUS_SUCCESS */)
+                {
+                    page = BitConverter.ToUInt16(caps, 2);
+                    inLen = BitConverter.ToUInt16(caps, 4);
+                    outLen = BitConverter.ToUInt16(caps, 6);
+                }
+                HidD_FreePreparsedData(pre);
             }
-            HidD_FreePreparsedData(pre);
+            if (outLen == 0) { h.Dispose(); return null; }
+            return new HidDevice(path, h, page, inLen, outLen);
         }
-        if (outLen == 0) { h.Dispose(); return null; }
-        return new HidDevice(path, new FileStream(h, FileAccess.ReadWrite, 0, isAsync: true), page, inLen, outLen);
+        catch { h.Dispose(); throw; }
     }
 
-    /// <summary>Escreve um relatório (o 1º byte é o ID do relatório), completado com zeros até o tamanho do aparelho.</summary>
+    /// <summary>Escreve um relatório (o 1º byte é o ID do relatório), completado com zeros até o tamanho do aparelho, sem alocar CTS/Tasks.</summary>
     public void Write(ReadOnlySpan<byte> report, int timeoutMs = 2000)
     {
-        // O mesmo buffer em todas as escritas (as telas LCD mandam centenas de relatórios por segundo).
         lock (_wlock)
         {
             var buf = _wbuf ??= new byte[OutputLength];
             int n = Math.Min(report.Length, OutputLength);
             report[..n].CopyTo(buf);
             buf.AsSpan(n).Clear();
-            using var cts = new CancellationTokenSource(timeoutMs);
-            try { _fs.WriteAsync(buf, cts.Token).AsTask().GetAwaiter().GetResult(); }
-            catch (OperationCanceledException) { throw new TimeoutException("O aparelho não aceitou os dados a tempo."); }
+            _writeEv.Reset();
+            var ov = new NativeOverlapped { EventHandle = _writeEv.SafeWaitHandle.DangerousGetHandle() };
+            fixed (byte* p = buf)
+            {
+                bool ok = WriteFile(_handle, p, (uint)buf.Length, out _, &ov);
+                if (!ok)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err != 997 /* ERROR_IO_PENDING */)
+                        throw new IOException($"Falha na escrita HID (Win32 {err}).");
+                    if (!_writeEv.WaitOne(timeoutMs))
+                    {
+                        CancelIoEx(_handle, &ov);
+                        GetOverlappedResult(_handle, &ov, out _, true);
+                        throw new TimeoutException("O aparelho não aceitou os dados a tempo.");
+                    }
+                    if (!GetOverlappedResult(_handle, &ov, out _, false))
+                        throw new IOException($"Falha ao concluir escrita HID (Win32 {Marshal.GetLastWin32Error()}).");
+                }
+            }
         }
     }
-    private readonly object _wlock = new();
-    private byte[]? _wbuf;
+    private readonly object _wlock = new(), _rlock = new();
+    private byte[]? _wbuf, _rbuf;
 
     /// <summary>Lê um relatório. Devolve null se nada chegou dentro do tempo.</summary>
     public byte[]? Read(int timeoutMs)
     {
         if (InputLength <= 0) return null;
-        var buf = new byte[InputLength];
-        using var cts = new CancellationTokenSource(timeoutMs);
-        try
+        lock (_rlock)
         {
-            int n = _fs.ReadAsync(buf, cts.Token).AsTask().GetAwaiter().GetResult();
-            return n > 0 ? buf : null;
+            var buf = _rbuf ??= new byte[InputLength];
+            _readEv.Reset();
+            var ov = new NativeOverlapped { EventHandle = _readEv.SafeWaitHandle.DangerousGetHandle() };
+            fixed (byte* p = buf)
+            {
+                uint read = 0;
+                bool ok = ReadFile(_handle, p, (uint)buf.Length, &read, &ov);
+                if (!ok)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err != 997 /* ERROR_IO_PENDING */) return null;
+                    if (!_readEv.WaitOne(timeoutMs))
+                    {
+                        CancelIoEx(_handle, &ov);
+                        GetOverlappedResult(_handle, &ov, out _, true);
+                        return null;
+                    }
+                    if (!GetOverlappedResult(_handle, &ov, out read, false)) return null;
+                }
+                if (read == 0) return null;
+                var copy = new byte[InputLength];
+                Buffer.BlockCopy(buf, 0, copy, 0, InputLength);
+                return copy;
+            }
         }
-        catch (OperationCanceledException) { return null; }
     }
 
-    public void Dispose() { try { _fs.Dispose(); } catch { } }
+    public void Dispose()
+    {
+        try { _handle.Dispose(); } catch { }
+        try { _writeEv.Dispose(); } catch { }
+        try { _readEv.Dispose(); } catch { }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SP_DEVICE_INTERFACE_DATA { public int cbSize; public Guid InterfaceClassGuid; public int Flags; public IntPtr Reserved; }
@@ -120,4 +166,12 @@ public sealed class HidDevice : IDisposable
     [DllImport("setupapi.dll")] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool WriteFile(SafeFileHandle hFile, byte* lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, NativeOverlapped* lpOverlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadFile(SafeFileHandle hFile, byte* lpBuffer, uint nNumberOfBytesToRead, uint* lpNumberOfBytesRead, NativeOverlapped* lpOverlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelIoEx(SafeFileHandle hFile, NativeOverlapped* lpOverlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetOverlappedResult(SafeFileHandle hFile, NativeOverlapped* lpOverlapped, out uint lpNumberOfBytesTransferred, bool bWait);
 }

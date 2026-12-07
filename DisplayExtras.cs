@@ -93,7 +93,7 @@ public static class DisplayExtras
     public static int ScreenOffMinutes()
     {
         if (Infrastructure.PowerApi.ReadAc(null, SubVideo, VideoIdle) is int seconds) return seconds / 60;
-        var (_, o) = SecurityAudit.Run("powercfg.exe", $"/qh scheme_current {SubVideo} {VideoIdle}", 10_000);
+        var (_, o) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("powercfg.exe"), $"/qh scheme_current {SubVideo} {VideoIdle}", 10_000);
         var hex = System.Text.RegularExpressions.Regex.Matches(o, @"0x([0-9a-fA-F]{8})");
         return hex.Count >= 2 ? Convert.ToInt32(hex[^2].Groups[1].Value, 16) / 60 : -1;
     }
@@ -105,8 +105,7 @@ public static class DisplayExtras
             s.TweakBackup["oled.screenoff"] = cur.ToString();
             s.Save(); // a cópia vai para o disco antes de mudar
         }
-        SecurityAudit.Run("powercfg.exe", $"/setacvalueindex scheme_current {SubVideo} {VideoIdle} {Math.Clamp(minutes, 0, 600) * 60}", 10_000);
-        SecurityAudit.Run("powercfg.exe", "/setactive scheme_current", 10_000);
+        WriteScreenOffSeconds((uint)(Math.Clamp(minutes, 0, 600) * 60));
     }
 
     public static void RestoreOled(AppSettings s)
@@ -117,12 +116,18 @@ public static class DisplayExtras
             SHAppBarMessage(10, ref d);
         }
         if (s.TweakBackup.GetValueOrDefault("oled.screenoff") is string m && int.TryParse(m, out int min))
-        {
-            SecurityAudit.Run("powercfg.exe", $"/setacvalueindex scheme_current {SubVideo} {VideoIdle} {Math.Clamp(min, 0, 600) * 60}", 10_000);
-            SecurityAudit.Run("powercfg.exe", "/setactive scheme_current", 10_000);
-        }
+            WriteScreenOffSeconds((uint)(Math.Clamp(min, 0, 600) * 60));
         foreach (var k in s.TweakBackup.Keys.Where(k => k.StartsWith("oled.")).ToList()) s.TweakBackup.Remove(k);
         s.Save();
+    }
+
+    private static void WriteScreenOffSeconds(uint seconds)
+    {
+        if (Infrastructure.PowerApi.WriteAc(null, SubVideo, VideoIdle, seconds))
+            return;
+        string pcfg = Infrastructure.ProcessRunner.SystemTool("powercfg.exe");
+        SecurityAudit.Run(pcfg, $"/setacvalueindex scheme_current {SubVideo} {VideoIdle} {seconds}", 10_000);
+        SecurityAudit.Run(pcfg, "/setactive scheme_current", 10_000);
     }
 
     [DllImport("user32.dll")] private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);

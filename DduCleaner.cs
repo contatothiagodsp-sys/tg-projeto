@@ -171,7 +171,12 @@ public static class DduCleaner
         switch (v)
         {
             case VideoVendor.Nvidia:
-                return prov.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
+                return prov.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+                       && (cls.Equals("Display", StringComparison.OrdinalIgnoreCase)
+                           || cls.Equals("MEDIA", StringComparison.OrdinalIgnoreCase)
+                           || cls.Equals("SoftwareComponent", StringComparison.OrdinalIgnoreCase)
+                           || cls.Equals("Extension", StringComparison.OrdinalIgnoreCase)
+                           || (cls.Equals("System", StringComparison.OrdinalIgnoreCase) && orig.StartsWith("nv")));
             case VideoVendor.Amd:
                 if (!(prov.Contains("Advanced Micro Devices", StringComparison.OrdinalIgnoreCase) || prov.Equals("AMD", StringComparison.OrdinalIgnoreCase)
                       || prov.Contains("ATI Technologies", StringComparison.OrdinalIgnoreCase))) return false;
@@ -307,6 +312,27 @@ public static class DduCleaner
             });
         else L("  – Não alterado");
 
+        // Encerra os processos/serviços do painel antes de apagar o Driver Store, senão o container trava arquivos do driver.
+        void ClosePanelProcesses()
+        {
+            foreach (var proc in Processes(v))
+                Infrastructure.ProcessUtil.ForEach(proc, p => { p.Kill(true); p.WaitForExit(3000); L($"  ✓ Programa fechado: {proc}.exe (PID {p.Id})"); });
+        }
+        if (o.Leftovers)
+        {
+            Step("parar serviços do painel", () =>
+            {
+                ClosePanelProcesses();
+                foreach (var svc in Services(v))
+                {
+                    var (qc, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("sc.exe"), $"query \"{svc}\"", 15_000);
+                    if (qc != 0) continue;
+                    SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("sc.exe"), $"stop \"{svc}\"", 30_000);
+                    Infrastructure.ServiceStatus.WaitStopped(svc, TimeSpan.FromSeconds(5));
+                }
+            });
+        }
+
         // ---------------- 4. Dispositivos
         L("");
         L("[4/8] Removendo os dispositivos (a tela passa para o vídeo básico da Microsoft)");
@@ -338,13 +364,7 @@ public static class DduCleaner
         if (o.Leftovers)
             Step("serviços e pastas", () =>
             {
-                // Programas primeiro, depois serviços, por último as pastas: arquivo de programa aberto não sai da pasta.
-                void CloseAll()
-                {
-                    foreach (var proc in Processes(v))
-                        Infrastructure.ProcessUtil.ForEach(proc, p => { p.Kill(true); p.WaitForExit(3000); L($"  ✓ Programa fechado: {proc}.exe (PID {p.Id})"); });
-                }
-                CloseAll();
+                ClosePanelProcesses();
                 foreach (var svc in Services(v))
                 {
                     var (qc, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("sc.exe"), $"query \"{svc}\"", 15_000);
@@ -355,7 +375,7 @@ public static class DduCleaner
                     if (dc == 0) { removed++; L($"  ✓ Serviço removido: {svc}"); } else L($"  ✗ Serviço {svc}: código {dc}. {Short(dout)}");
                 }
                 // O Windows religa o serviço cujo processo foi fechado (NVDisplay.Container, por exemplo): agora que ele saiu, fecha o que voltou.
-                CloseAll();
+                ClosePanelProcesses();
                 var trusted = TrustedRoots();
                 foreach (var dir in Folders(v))
                 {
@@ -390,10 +410,17 @@ public static class DduCleaner
             {
                 string raw = SecurityAudit.Ps("Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | ForEach-Object { $_.InstanceId + '|' + $_.FriendlyName + '|' + $_.Status }",
                                               60_000, returnOutput: true);
-                foreach (var line in raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                var parsed = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                .Select(line => line.Split('|'))
+                                .Select(parts => (Id: parts[0], Name: parts.Length > 1 ? parts[1] : parts[0], Ok: parts.Length > 2 && parts[2] == "OK"))
+                                .ToList();
+                // Em notebook com 1 tela interna ativa, evita remover o painel eDP ativo para não correr risco de tela preta.
+                bool hasBattery = GetSystemPowerStatus(out var sps) && (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255;
+                bool keepSingleActive = hasBattery && parsed.Count(m => m.Ok) == 1;
+                foreach (var (id, name, ok) in parsed)
                 {
-                    var parts = line.Split('|');
-                    string id = parts[0], name = parts.Length > 1 ? parts[1] : id, state = parts.Length > 2 && parts[2] == "OK" ? "conectado" : "antigo";
+                    if (keepSingleActive && ok) { L($"  – Monitor interno preservado: {name}"); continue; }
+                    string state = ok ? "conectado" : "antigo";
                     var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/remove-device \"{id}\"", 30_000);
                     L(code is 0 or 3010 ? $"  ✓ Monitor ({state}): {name}" : $"  ✗ Monitor {name}: código {code}");
                 }
@@ -510,8 +537,13 @@ public static class DduCleaner
         try
         {
             if (keepRoot)
+            {
                 foreach (var d in Directory.EnumerateDirectories(dir))
-                    Directory.Delete(d, recursive: !new DirectoryInfo(d).Attributes.HasFlag(FileAttributes.ReparsePoint));
+                {
+                    try { Directory.Delete(d, recursive: !new DirectoryInfo(d).Attributes.HasFlag(FileAttributes.ReparsePoint)); }
+                    catch { }
+                }
+            }
             else Directory.Delete(dir, true); // o Delete recursivo do .NET remove o ponto de reparse sem atravessá-lo
         }
         catch { }
@@ -706,7 +738,8 @@ public static class DduCleaner
     public static bool SuspendBitLockerOneReboot(string drive)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(drive, @"^[A-Za-z]:$")) return false;
-        var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("manage-bde.exe"), $"-protectors -disable {drive} -RebootCount 1", 15_000);
+        // A ida para o Modo de Segurança conta como 1 reboot e a volta ao Windows normal como 2: 2 garante que o Windows não peça chave na volta.
+        var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("manage-bde.exe"), $"-protectors -disable {drive} -RebootCount 2", 15_000);
         return code == 0;
     }
 
@@ -782,5 +815,8 @@ public static class DduCleaner
             SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("shutdown.exe"), "/s /t 10 /c \"tHg Optimization: limpeza concluída, desligando para a troca da placa\"", 15_000);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEM_POWER_STATUS { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
+    [DllImport("kernel32.dll")] private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
 }

@@ -2,6 +2,28 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [2.3.0] - 2026-12-07
+
+Reengenharia completa v2.3 focada em Modo Gamer 1-Clique, validação Antes × Depois e ganhos reais de desempenho, 1% low e latência no Windows 10/11:
+
+### Modo Gamer 1-Clique, UX & Validador Antes × Depois
+- **Modo Gamer 1-Clique (`Core/Performance/GamerBoostOrchestrator.cs`, `MainWindow.xaml`, `MainWindow.GameMode.cs`, `MainWindow.Dash.cs`, `MainWindow.Tray.cs`):** ativa em um clique todo o pacote seguro para jogos — ajustes recomendados do Windows, perfis competitivos IFEO, Shader Cache NVIDIA ilimitado, Wi-Fi Boost, ProBalance, EcoQoS, plano de energia, Hz máximo e limpeza da Standby List, respeitando notebooks e CPUs Ryzen Dual-CCD X3D — com atalho direto na Visão Geral, Modo Jogo, bandeja e botão `ATIVAR RECOMENDADOS` em Ajustes.
+- **Validador Rápido Antes × Depois (`Core/Benchmark/QuickSystemValidator.cs`, `MainWindow.Validator.cs`):** benchmark instantâneo (~6 s) que compara resposta da CPU (1T), jitter do agendador (p99), largura de banda/latência de RAM (SIMD `Vector256<long>`), RAM livre, resolução do timer do Windows e ajustes aplicados com bandas mortas de ruído.
+
+### FPS em Jogos, Modo Jogo & Win32 Nativo
+- **Overlay, animações e HID zero-stutter (`UiFeedback.cs`, `OverlayWindow.xaml.cs`, `HidDevice.cs`, `LightBackends.cs`, `TuringSerial.cs`, `SensorMonitor.cs`):** eliminação do vazamento de animação WPF a 60 Hz em segundo plano, detecção real de tela cheia exclusiva (`SHQueryUserNotificationState`) e Z-order via Win32, I/O HID assíncrono nativo sem alocação por frame e bloqueio do bypass de coleta em segundo monitor durante jogos.
+- **APIs Win32 nativas em vez de subprocessos (`PowerApi.cs`, `ServiceStatus.cs`, `WlanBoost.cs`, `GameMode.cs`, `Optimizer.cs`):** troca direta de planos e índices de energia via `powrprof.dll`, controle nativo de serviços via `advapi32.dll`, pausa de varredura Wi-Fi em segundo plano (`wlanapi.dll`), `SeProfileSingleProcessPrivilege` na limpeza de Standby List, bloqueio de prioridade/afinidade em anti-cheats (EAC/BattlEye/Ricochet), proteção Dual-CCD X3D e timer 0,5 ms compatível com Windows 11 24H2 (`SetIgnoreTimerResolution`).
+
+### FrameMonitor ETW, Drivers de GPU & Controle Térmico
+- **ETW por SwapChain (`FrameMonitor.cs`, `SessionTimeline.cs`, `FrameTimeStatistics.cs`):** filtro de `DXGI_PRESENT_TEST`/`DO_NOT_SEQUENCE`, agrupamento por `SwapChainAddress`, estatística `t` de Welch no comparador A/B e limpeza emergencial de sessões ETW órfãs.
+- **Drivers GPU, Display & DDU (`NvDriverProfiles.cs`, `Nvml.cs`, `DisplayTuner.cs`, `DisplayExtras.cs`, `DduCleaner.cs`, `AmdChipset.cs`):** perfil global de cache de shaders ilimitado (`BaseProfile`), correção de leitura NVAPI (`!create`), verificação de fabricante no ADLX, `ApplyTransient` em mudanças de taxa de atualização, proteção de BitLocker por 2 reinícios no Modo de Segurança do DDU e restauração do renderizador da UI.
+- **Fans & Overclock (`FanControl.cs`, `FanEngine.cs`, `MainWindow.Fans.cs`, `MainWindow.Oc.cs`, `OcCore.cs`):** histerese renovável, failsafe de 15 s sem disparo súbito a 100%, `EmergencyReleaseAll` em queda inesperada e reversão térmica/WHEA automática durante stress de GPU.
+
+### Tweaks Windows, Intelligence, Segurança & Redes
+- **Tweaks & Diagnóstico (`SchedulerTweak.cs`, `SystemSecurityAdvisor.cs`, `MsiSecurityAdvisor.cs`, `X3dGuardian.cs`, `WindowsTweaks.cs`, `StartupManager.cs`):** `Win32PrioritySeparation = 0x26`, suporte Intel 10ª geração mobile e Ryzen AI, placa MSI AM5 mATX/ITX, tweaks de NVMe (`nvmepm`) e Auto HDR (`autohdr`), preservação de flags DirectX no `comp.gta` e leitura correta de `StartupApproved` em HKCU.
+- **Intelligence, Criptografia & Rede (`Actions.cs`, `IntelligenceOrchestrator.cs`, `CryptoVault.cs`, `BinaryTrust.cs`, `NistThreatGuardian.cs`, `NetworkUtil.cs`, `NetworkTest.cs`, `LatencyTest.cs`, `MemoryBench.cs`):** remoção de deadlock entre `Store` e `Executor`, autenticação do cabeçalho de 6 bytes no AAD do `CryptoVault` com retrocompatibilidade, classificação offline de CRL como `Unverifiable`, detecção nativa de interface ativa (`GetBestInterface`), bufferbloat bidirecional (download + upload), busca binária kernel ETW em `LatencyTest` e SIMD `Vector256<long>` no `MemoryBench`.
+- **Hardening & Responsividade (`NativeHardening.cs`, `AppSettings.cs`, `GameIconCache.cs`, `TrayIcon.cs`, `installer/tHgOptimization.iss`):** `DefaultDllImportSearchPaths(System32)`, salvamento com debounce, cache de ícones limitado, `BinaryFormatter` desabilitado e desinstalação limpa da tarefa agendada.
+
 ## [2.2.0] - 2026-12-07
 
 Reestruturação completa de segurança, paridade GPU multi-fabricante, UX acessível e otimização de memória e responsividade:

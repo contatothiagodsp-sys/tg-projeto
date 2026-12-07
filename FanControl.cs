@@ -194,7 +194,21 @@ public static class FanCurves
                 v.PeakT = Math.Max(v.PeakT, v.SmoothT);
                 bool cooled = v.SmoothT <= v.PeakT - g.HysteresisC;
                 v.LowFor = cooled ? v.LowFor + dt : 0;
-                if (v.LowFor >= g.FallDelayS) v.Duty = Math.Max(want, v.Duty - g.FallRate * dt);
+                if (v.LowFor >= g.FallDelayS)
+                {
+                    v.Duty = Math.Max(want, v.Duty - g.FallRate * dt);
+                    if (Math.Abs(want - v.Duty) <= 0.5)
+                    {
+                        v.PeakT = v.SmoothT;
+                        v.LowFor = 0;
+                    }
+                }
+            }
+            else
+            {
+                // Já convergiu para o alvo: renova o pico base para a próxima oscilação de temperatura.
+                v.PeakT = v.SmoothT;
+                v.LowFor = 0;
             }
             if (minFloor > 0) v.Duty = Math.Max(v.Duty, minFloor);
             target = v.Duty;

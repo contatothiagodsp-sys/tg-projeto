@@ -37,17 +37,22 @@ public class SensorRow : INotifyPropertyChanged
     public string Min => Format(_min);
     public string Max => Format(_max);
 
-    private static readonly PropertyChangedEventArgs ValueArgs = new(nameof(Value)), MinArgs = new(nameof(Min)), MaxArgs = new(nameof(Max));
+    private static readonly PropertyChangedEventArgs ValueArgs = new(nameof(Value)), MinArgs = new(nameof(Min)), MaxArgs = new(nameof(Max)), UnavailArgs = new(nameof(IsUnavailable));
+
+    private static bool SameFloat(float? a, float? b) =>
+        a == b || (a is float fa && b is float fb && float.IsNaN(fa) && float.IsNaN(fb));
 
     /// <summary>Só avisa a tela do que mudou: centenas de sensores por segundo, a maioria parada entre leituras.</summary>
     /// <param name="unavailable">O sensor existe mas não entregou leitura válida: a linha diz isso em vez de sumir ou mostrar um valor velho.</param>
     public void Update(float? value, float? min, float? max, bool unavailable = false)
     {
-        bool v = _value != value || _unavailable != unavailable, lo = _min != min, hi = _max != max;
+        bool unavailChanged = _unavailable != unavailable;
+        bool v = !SameFloat(_value, value) || unavailChanged, lo = !SameFloat(_min, min), hi = !SameFloat(_max, max);
         _value = value; _min = min; _max = max; _unavailable = unavailable;
         if (Type == SensorType.Level && !_levelIsPercent)
             _levelIsPercent = HardwareType is HardwareType.Storage or HardwareType.Battery || value > 1.5f || max > 1.5f;
         if (PropertyChanged is not { } changed) return;
+        if (unavailChanged) changed(this, UnavailArgs);
         if (v) changed(this, ValueArgs);
         if (lo) changed(this, MinArgs);
         if (hi) changed(this, MaxArgs);

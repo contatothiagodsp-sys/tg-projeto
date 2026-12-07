@@ -46,7 +46,7 @@ public sealed class RegistryDword : IRegistryDword
 public static class SchedulerTweak
 {
     public const string W32Backup = "sec.sched.w32", GpuBackup = "sec.sched.gpu";
-    public const int W32Target = 0x2A, GpuTarget = 8;
+    public const int W32Target = 0x26, GpuTarget = 8;
     private const string Absent = "<ausente>";
 
     public static readonly IRegistryDword W32Value = new RegistryDword(@"SYSTEM\CurrentControlSet\Control\PriorityControl", "Win32PrioritySeparation");
@@ -71,10 +71,10 @@ public static class SchedulerTweak
         {
             Id = "comp.scheduler.measure", Area = "WINDOWS", Title = "Prioridade do agendador (W32PrioritySeparation) — medir", Weight = 0, Level = CheckLevel.Info,
             Found = "Atual: " + now,
-            Advice = "Define quanto o Windows favorece o programa em primeiro plano. 0x2A dá ao jogo intervalos curtos e fixos, e o resto do sistema responde um pouco menos. O ganho depende do jogo: pode não existir.",
+            Advice = "Define quanto o Windows favorece o programa em primeiro plano. 0x26 dá ao jogo intervalos curtos e variáveis com prioridade 3× maior sem travar tarefas de entrada e áudio em segundo plano. O ganho depende do jogo: pode não existir.",
             Fix = FixKind.Bios, FixLabel = "COMO MEDIR",
-            FixTarget = "1. Anote o valor atual e rode um benchmark na página BENCH.\n2. Mude para 0x2A e reinicie o PC.\n3. Rode o mesmo benchmark e compare.\n4. Se não ganhar, volte ao valor anotado.",
-            SecondaryLabel = hasBackup ? "VOLTAR AO ANTERIOR" : current == W32Target ? "" : "APLICAR 0x2A",
+            FixTarget = "1. Anote o valor atual e rode um benchmark na página BENCH.\n2. Mude para 0x26 e reinicie o PC.\n3. Rode o mesmo benchmark e compare.\n4. Se não ganhar, volte ao valor anotado.",
+            SecondaryLabel = hasBackup ? "VOLTAR AO ANTERIOR" : current == W32Target ? "" : "APLICAR 0x26",
         };
     }
 

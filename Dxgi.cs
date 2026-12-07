@@ -31,8 +31,24 @@ internal static class Dxgi
             }
             finally { Marshal.ReleaseComObject(factory); }
         }
-        catch { }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("dxgi", ex); }
         return list;
+    }
+
+    /// <summary>Indica se a pilha DXGI/DWM suporta Flip com tearing (necessário para VRR sem V-Sync com latência mínima).</summary>
+    public static bool SupportsVrrTearing()
+    {
+        try
+        {
+            using var factory = Vortice.DXGI.DXGI.CreateDXGIFactory1<Vortice.DXGI.IDXGIFactory2>();
+            using var f5 = factory.QueryInterfaceOrNull<Vortice.DXGI.IDXGIFactory5>();
+            return f5?.PresentAllowTearing ?? false;
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Debug("dxgi", ex);
+            return false;
+        }
     }
 
     /// <summary>Maior feature level aceito. Com ppDevice nulo o D3D12 só testa, sem criar o dispositivo.</summary>
@@ -48,7 +64,7 @@ internal static class Dxgi
             foreach (var (level, name) in levels)
                 if (D3D12CreateDevice(adapter, level, ref iid, IntPtr.Zero) >= 0) return name;
         }
-        catch { }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("dxgi", ex); }
         return null;
     }
 

@@ -8,9 +8,13 @@ public partial class MainWindow
     private bool _makerInit, _makerBusy;
     private List<SerialDeviceRow> _makerDevices = new();
 
-    private void InitMakerDrivers()
+    private async void InitMakerDrivers()
     {
-        if (_makerInit) { RefreshMakerDevices(); return; }
+        if (_makerInit)
+        {
+            await RefreshMakerDevicesAsync();
+            return;
+        }
         _makerInit = true;
         BtnMakerScan_Click(this, new RoutedEventArgs());
     }
@@ -27,9 +31,9 @@ public partial class MainWindow
     {
         if (_makerBusy) return;
         MakerBusy(true, "Verificando placas, conversores e drivers…");
-        RefreshMakerDevices();
+        await RefreshMakerDevicesAsync();
         await RefreshMakerPackagesAsync();
-        RefreshMakerIde();
+        await RefreshMakerIdeAsync();
         MakerBusy(false);
         int bad = _makerDevices.Count(d => !d.Ok);
         MakerStatus.Text = _makerDevices.Count == 0 ? "Nenhuma placa conectada agora. Os drivers instalados aparecem abaixo."
@@ -37,9 +41,12 @@ public partial class MainWindow
                          : $"{bad} de {_makerDevices.Count} com problema: veja a orientação em cada um.";
     }, ex => { MakerBusy(false); Toast("MAKER", "Não foi possível concluir: " + Err(ex), ""); });
 
-    private void RefreshMakerDevices()
+    private void RefreshMakerDevices() => _ = RefreshMakerDevicesAsync();
+    private void RefreshMakerIde() => _ = RefreshMakerIdeAsync();
+
+    private async Task RefreshMakerDevicesAsync()
     {
-        try { _makerDevices = MakerDrivers.ConnectedDevices(); }
+        try { _makerDevices = await Task.Run(MakerDrivers.ConnectedDevices); }
         catch (Exception ex) { MakerStatus.Text = $"Não foi possível listar os dispositivos: {Err(ex)}"; _makerDevices = new(); }
         MakerDevices.ItemsSource = _makerDevices;
         MakerNoDevices.Visibility = _makerDevices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -56,15 +63,21 @@ public partial class MainWindow
         BtnMakerRestore.IsEnabled = MakerDrivers.HasBackups;
     }
 
-    private void RefreshMakerIde()
+    private async Task RefreshMakerIdeAsync()
     {
-        string? v = MakerDrivers.IdeVersion();
-        MakerIde.Text = v != null ? $"Arduino IDE {v} instalada{(MakerDrivers.IdeRunning ? " · aberta agora" : "")}." : "Arduino IDE não instalada.";
+        var (v, running, names) = await Task.Run(() =>
+        {
+            string? ver = MakerDrivers.IdeVersion();
+            bool open = MakerDrivers.IdeRunning;
+            var holders = MakerDrivers.RunningPortHolders();
+            var procNames = holders.Select(p => p.ProcessName).Distinct().ToList();
+            foreach (var p in holders) p.Dispose();
+            return (ver, open, procNames);
+        });
+        MakerIde.Text = v != null ? $"Arduino IDE {v} instalada{(running ? " · aberta agora" : "")}." : "Arduino IDE não instalada.";
         BtnMakerIde.Content = v != null ? "ATUALIZAR A IDE" : "INSTALAR A IDE";
-        var holders = MakerDrivers.RunningPortHolders();
-        MakerHolders.Text = holders.Count == 0 ? "Nenhum programa conhecido prendendo portas COM agora."
-                          : "Podem estar prendendo a porta: " + string.Join(", ", holders.Select(p => p.ProcessName).Distinct()) + ".";
-        foreach (var p in holders) p.Dispose();
+        MakerHolders.Text = names.Count == 0 ? "Nenhum programa conhecido prendendo portas COM agora."
+                          : "Podem estar prendendo a porta: " + string.Join(", ", names) + ".";
     }
 
     private async void MakerReinstall_Click(object sender, RoutedEventArgs e) =>
@@ -76,7 +89,7 @@ public partial class MainWindow
         try { MakerStatus.Text = await MakerDrivers.ReinstallAsync(row.Device); }
         catch (Exception ex) { MakerStatus.Text = $"Falhou: {Err(ex)}"; }
         await Task.Delay(1500); // dá tempo do Windows terminar a instalação antes de reler
-        RefreshMakerDevices();
+        await RefreshMakerDevicesAsync();
         MakerBusy(false);
     }, ex => { MakerBusy(false); Toast("MAKER", "Não foi possível concluir: " + Err(ex), ""); });
 
@@ -112,7 +125,7 @@ public partial class MainWindow
             catch (Exception ex) { results.Add($"{c.Name}: falhou ({Err(ex)})"); }
         }
         await Task.Delay(1000);
-        RefreshMakerDevices();
+        await RefreshMakerDevicesAsync();
         await RefreshMakerPackagesAsync();
         MakerBusy(false, string.Join(" ", results.Where(r => !r.Contains("não está incluído"))));
     }
@@ -132,7 +145,7 @@ public partial class MainWindow
         try { MakerStatus.Text = await MakerDrivers.RemovePackageAsync(p); }
         catch (Exception ex) { MakerStatus.Text = $"Falhou: {Err(ex)}"; }
         await Task.Delay(1000);
-        RefreshMakerDevices();
+        await RefreshMakerDevicesAsync();
         await RefreshMakerPackagesAsync();
         MakerBusy(false);
     }, ex => { MakerBusy(false); Toast("MAKER", "Não foi possível concluir: " + Err(ex), ""); });
@@ -147,7 +160,7 @@ public partial class MainWindow
         MakerBusy(true, "Restaurando drivers…");
         try { MakerStatus.Text = await MakerDrivers.RestoreBackupsAsync(); }
         catch (Exception ex) { MakerStatus.Text = $"Falhou: {Err(ex)}"; }
-        RefreshMakerDevices();
+        await RefreshMakerDevicesAsync();
         await RefreshMakerPackagesAsync();
         MakerBusy(false);
     }, ex => { MakerBusy(false); Toast("MAKER", "Não foi possível concluir: " + Err(ex), ""); });
@@ -176,7 +189,7 @@ public partial class MainWindow
             MakerIdeResult.Text = installed && ok && msg != "Instalado." ? "A IDE já está na versão mais recente." : msg;
         }
         catch (Exception ex) { MakerIdeResult.Text = $"Falhou: {Err(ex)}"; }
-        RefreshMakerIde();
+        await RefreshMakerIdeAsync();
         MakerBusy(false);
     }
 

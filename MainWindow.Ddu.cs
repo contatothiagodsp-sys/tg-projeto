@@ -225,8 +225,8 @@ public partial class MainWindow
             if (readiness.BitLockerActive && readiness.BitLockerDrive is string blDrive)
             {
                 bool suspend = ThgDialog.Confirm("BitLocker ativo",
-                    readiness.WarningMessage + "\n\nSuspender o BitLocker por 1 reinicialização automaticamente (recomendado) para evitar a tela de chave de recuperação?",
-                    "Suspender por 1 reboot", "Cancelar", MessageBoxImage.Warning);
+                    readiness.WarningMessage + "\n\nSuspender o BitLocker pelos próximos 2 reinícios (ida ao Modo de Segurança e volta) automaticamente?",
+                    "Suspender automaticamente", "Cancelar", MessageBoxImage.Warning);
                 if (!suspend) return;
                 if (!await Task.Run(() => DduCleaner.SuspendBitLockerOneReboot(blDrive)))
                 {
@@ -261,7 +261,7 @@ public partial class MainWindow
                 foreach (var l in lines) DduLog.Text += l + "\n";
             }
             foreach (var l in DduCleaner.ReadLogFrom(pos).Lines) DduLog.Text += l + "\n";
-            int removed = worker.ExitCode;
+            int removed = worker.HasExited ? worker.ExitCode : 0;
             if (removed == 0)
                 ThgDialog.Info("DDU", "Nada foi removido, então o PC não vai reiniciar. Veja o registro da limpeza para o motivo.", MessageBoxImage.Warning);
         }
@@ -272,6 +272,8 @@ public partial class MainWindow
         }
         finally
         {
+            if (!_exiting)
+                System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.Default;
             _dduBusy = false;
             BtnDduRestart.IsEnabled = BtnDduShutdown.IsEnabled = true;
             UpdateDduButtons();

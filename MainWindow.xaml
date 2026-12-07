@@ -661,6 +661,37 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Modo Gamer 1-Clique (ativa tudo em 1 clique) -->
+                        <Border x:Name="DashGamerBoostCard" Style="{StaticResource CardBorder}" Padding="24,18" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,20,0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                        <TextBlock Text="MODO GAMER · 1-CLIQUE" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0"/>
+                                        <Border x:Name="DashBoostPill" CornerRadius="9" Padding="8,2" Margin="10,0,0,0" Background="{DynamicResource Hover}">
+                                            <TextBlock x:Name="DashBoostPillText" Text="DESLIGADO" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Muted}"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="DashBoostHeadline" Text="Ative o Modo Gamer com um clique" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="DashBoostStatus"
+                                               Text="Aplica os ajustes recomendados do Windows, Wi-Fi Boost, ProBalance, planos de energia, perfis competitivos e limpa a RAM em espera sem precisar configurar etapa por etapa."
+                                               Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                                    <WrapPanel x:Name="DashBoostPills"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="210">
+                                    <Button x:Name="BtnDashGamerBoost" Style="{StaticResource PrimaryButton}" Content="ATIVAR MODO GAMER"
+                                            FontSize="14" Padding="24,12" Click="BtnGamerBoost_Click"
+                                            ToolTip="Ativa em 1 clique o Modo Jogo automático e aplica os ajustes seguros do Windows, RAM, Wi-Fi e perfis"/>
+                                    <Button x:Name="BtnDashValidate" Style="{StaticResource OutlineButton}" Content="VALIDAR ANTES × DEPOIS"
+                                            Padding="14,8" FontSize="11" Margin="0,8,0,0" Click="BtnGoValidator_Click"
+                                            ToolTip="Abre o Validador Rápido para medir e provar o ganho no seu PC"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
                         <!-- tHg Intelligence: estado da sessão, último diagnóstico e a recomendação principal -->
                         <Border x:Name="DashIntel" Style="{StaticResource CardBorder}" Padding="24,16" Margin="0,0,0,16">
                             <Grid>
@@ -2679,6 +2710,60 @@
                     </StackPanel>
                     <ScrollViewer x:Name="BenchScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
+                            <Border x:Name="QuickValCard" Style="{StaticResource CardBorder}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,6">
+                                        <TextBlock Text="VALIDADOR RÁPIDO · ANTES × DEPOIS" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0"/>
+                                        <Button x:Name="BtnValClear" Style="{StaticResource OutlineButton}" Content="LIMPAR" Padding="10,4" FontSize="11"
+                                                HorizontalAlignment="Right" Click="BtnValClear_Click" Visibility="Collapsed"/>
+                                    </Grid>
+                                    <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12">
+                                        Meça o sistema em ~6 segundos antes e depois de ativar o Modo Gamer para comprovar mudanças reais na resposta da CPU,
+                                        jitter do agendador (p99), largura de banda/latência de RAM, memória livre, timer do Windows e ajustes aplicados.
+                                    </TextBlock>
+                                    <WrapPanel Margin="0,0,0,12">
+                                        <Button x:Name="BtnValBefore" Style="{StaticResource OutlineButton}" Content="1. MEDIR ANTES" Margin="0,0,8,8" Click="BtnValBefore_Click"/>
+                                        <Button x:Name="BtnValBoost" Style="{StaticResource PrimaryButton}" Content="2. ATIVAR MODO GAMER" Margin="0,0,8,8" Click="BtnGamerBoost_Click"/>
+                                        <Button x:Name="BtnValAfter" Style="{StaticResource PrimaryButton}" Content="3. MEDIR DEPOIS E COMPARAR" Margin="0,0,8,8" Click="BtnValAfter_Click"/>
+                                        <Button x:Name="BtnValInGame" Style="{StaticResource OutlineButton}" Content="VALIDAR EM JOGO (LAB)" Margin="0,0,8,8" Click="BtnValInGame_Click"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="ValStatus" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="ValHeadline" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="ValSummary" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,10" Visibility="Collapsed"/>
+                                    <ItemsControl x:Name="ValRows" Visibility="Collapsed">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,8">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="180"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Metric}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding Before}" FontFamily="{StaticResource Mono}" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="2" Text="{Binding After}" FontFamily="{StaticResource Mono}" VerticalAlignment="Center"/>
+                                                        <Border x:Name="valPill" Grid.Column="3" CornerRadius="9" Padding="10,3" Background="{DynamicResource Hover}" HorizontalAlignment="Right">
+                                                            <TextBlock x:Name="valText" Text="{Binding DeltaText}" FontFamily="{StaticResource Mono}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Muted}"/>
+                                                        </Border>
+                                                    </Grid>
+                                                </Border>
+                                                <DataTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding DeltaTone}" Value="Good">
+                                                        <Setter TargetName="valPill" Property="Background" Value="{DynamicResource GoodSoft}"/>
+                                                        <Setter TargetName="valText" Property="Foreground" Value="{DynamicResource Good}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding DeltaTone}" Value="Bad">
+                                                        <Setter TargetName="valPill" Property="Background" Value="{DynamicResource BadSoft}"/>
+                                                        <Setter TargetName="valText" Property="Foreground" Value="{DynamicResource Bad}"/>
+                                                    </DataTrigger>
+                                                </DataTemplate.Triggers>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
                             <Border x:Name="LabCard" Style="{StaticResource CardBorder}" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="PERFORMANCE LAB" Style="{StaticResource Label}"/>
@@ -3312,9 +3397,13 @@
                             <Border Grid.Column="2" Style="{StaticResource CardBorder}" VerticalAlignment="Top">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,8">
-                                        <TextBlock Text="AJUSTES DO WINDOWS PARA JOGOS" Style="{StaticResource Label}"/>
-                                        <Button ToolTip="Volta todos os ajustes do Windows para como estavam antes do tHg" Style="{StaticResource OutlineButton}" Content="RESTAURAR ORIGINAIS" Padding="12,4" FontSize="11"
-                                                HorizontalAlignment="Right" VerticalAlignment="Top" Click="BtnRestoreTweaks_Click"/>
+                                        <TextBlock Text="AJUSTES DO WINDOWS PARA JOGOS" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                            <Button x:Name="BtnApplyAllTweaks" ToolTip="Aplica de uma vez todos os ajustes seguros e recomendados para este PC" Style="{StaticResource PrimaryButton}" Content="ATIVAR RECOMENDADOS" Padding="12,4" FontSize="11" Margin="0,0,8,0"
+                                                    Click="BtnApplyAllTweaks_Click"/>
+                                            <Button ToolTip="Volta todos os ajustes do Windows para como estavam antes do tHg" Style="{StaticResource OutlineButton}" Content="RESTAURAR ORIGINAIS" Padding="12,4" FontSize="11"
+                                                    Click="BtnRestoreTweaks_Click"/>
+                                        </StackPanel>
                                     </Grid>
                                     <TextBlock Foreground="{DynamicResource Faint}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12">
                                         O interruptor mostra o estado atual e aplica na hora. O valor original é guardado na primeira
@@ -3859,7 +3948,7 @@
                             <TextBlock Text="Detecta o jogo, prepara o PC sozinho e configura o driver de vídeo como os profissionais" Style="{StaticResource Sub}"/>
                         </StackPanel>
 
-                        <!-- Automático -->
+                        <!-- Automático 1-Clique -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16" Padding="24,20">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -3867,35 +3956,16 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,24,0">
-                                    <TextBlock Text="MODO JOGO AUTOMÁTICO" Style="{StaticResource Label}"/>
-                                    <TextBlock x:Name="GmStatus" Text="Desligado" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                    <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12">
-                                        Quando um jogo da sua biblioteca (Steam, Epic, GOG, Ubisoft, Riot e os adicionados à mão) vai para a tela,
-                                        o tHg prepara o Windows e desfaz tudo quando o jogo fecha. Cada sessão fica registrada com FPS médio e 1% low.
+                                    <TextBlock Text="MODO GAMER · 1-CLIQUE" Style="{StaticResource Label}"/>
+                                    <TextBlock x:Name="GmStatus" Text="Desligado" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                    <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10">
+                                        Ao ativar o Modo Gamer, o tHg configura automaticamente o Windows (ajustes seguros), prepara os perfis competitivos,
+                                        limpa a RAM em espera, ativa Wi-Fi Boost, ProBalance, EcoQoS, plano de energia e monitor em Hz máximo assim que o jogo abre — e desfaz quando ele fecha.
                                     </TextBlock>
-                                    <CheckBox x:Name="GmCleanRam" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Limpar a memória em espera ao abrir o jogo" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmPower" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Plano Alto desempenho enquanto joga (exceto Ryzen X3D de dois CCDs)" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmQuiet" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Silenciar as notificações do Windows durante o jogo (Discord, WhatsApp, e-mail…); voltam ao fechar o jogo" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <CheckBox x:Name="GmMaxHz" Click="GmOption_Click" Margin="0,0,0,8">
-                                        <TextBlock Text="Garantir o monitor na taxa máxima (Hz) quando o jogo abre" TextWrapping="Wrap"/>
-                                    </CheckBox>
-                                    <Expander Header="Ajustes avançados do Modo Jogo" Style="{StaticResource ThgExpander}" IsExpanded="False" Margin="0,4,0,0">
+                                    <WrapPanel x:Name="GmAutoPills" Margin="0,0,0,8"/>
+                                    <TextBlock x:Name="GmBoostSummary" Foreground="{DynamicResource Good}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+                                    <Expander Header="Opções extras (opcional)" Style="{StaticResource ThgExpander}" IsExpanded="False" Margin="0,2,0,4">
                                         <StackPanel Margin="0,6,0,0">
-                                            <CheckBox x:Name="GmAffinity" Click="GmOption_Click" Margin="0,0,0,8">
-                                                <TextBlock x:Name="GmAffinityText" Text="Prender o jogo nos núcleos mais rápidos para jogos" TextWrapping="Wrap"/>
-                                            </CheckBox>
-                                            <CheckBox x:Name="GmTimer" Click="GmOption_Click" Margin="0,0,0,8">
-                                                <TextBlock Text="Pedir o timer mais fino que o Windows aceitar (alvo de 0,5 ms) enquanto joga e esvaziar a memória em espera quando faltar RAM. O efeito varia por PC e por jogo." TextWrapping="Wrap"/>
-                                            </CheckBox>
-                                            <CheckBox x:Name="GmProBalance" Click="GmOption_Click" Margin="0,0,0,8">
-                                                <TextBlock Text="Rebaixar programas de fundo que monopolizam a CPU durante o jogo (como o ProBalance do Process Lasso)" TextWrapping="Wrap"/>
-                                            </CheckBox>
                                             <CheckBox x:Name="GmCloseApps" Click="GmOption_Click" Margin="0,0,0,8">
                                                 <TextBlock Text="Fechar OneDrive, Teams, Widgets e outros apps de fundo (lista do OTIMIZA)" TextWrapping="Wrap"/>
                                             </CheckBox>
@@ -3903,14 +3973,39 @@
                                                 <TextBlock Text="Pausar estes programas durante o jogo (voltam de onde pararam ao fechar o jogo):" TextWrapping="Wrap"/>
                                             </CheckBox>
                                             <TextBox x:Name="GmSuspendList" Margin="28,0,0,8" LostFocus="GmOption_Click"/>
+                                            <CheckBox x:Name="GmTimer" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Pedir o timer mais fino que o Windows aceitar (alvo de 0,5 ms) enquanto joga e esvaziar a memória em espera quando faltar RAM. O efeito varia por PC e por jogo." TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmAvoidCpu0" Click="GmOption_Click">
+                                                <TextBlock Text="Tirar o núcleo 0 dos núcleos preferidos do jogo (avançado: reduz os núcleos do jogo, sem ganho comprovado em CPUs de CCD único)" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                        </StackPanel>
+                                    </Expander>
+                                    <Expander Header="Ver/personalizar itens incluídos automaticamente" Style="{StaticResource ThgExpander}" IsExpanded="False" Margin="0,4,0,0">
+                                        <StackPanel Margin="0,6,0,0">
+                                            <CheckBox x:Name="GmCleanRam" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Limpar a memória em espera ao abrir o jogo" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmPower" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Plano Alto desempenho enquanto joga (exceto Ryzen X3D de dois CCDs)" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmQuiet" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Silenciar as notificações do Windows durante o jogo (Discord, WhatsApp, e-mail…); voltam ao fechar o jogo" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmMaxHz" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Garantir o monitor na taxa máxima (Hz) quando o jogo abre" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmAffinity" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock x:Name="GmAffinityText" Text="Prender o jogo nos núcleos mais rápidos para jogos" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                            <CheckBox x:Name="GmProBalance" Click="GmOption_Click" Margin="0,0,0,8">
+                                                <TextBlock Text="Rebaixar programas de fundo que monopolizam a CPU durante o jogo (como o ProBalance do Process Lasso)" TextWrapping="Wrap"/>
+                                            </CheckBox>
                                             <CheckBox x:Name="GmEcoQos" Click="GmOption_Click" Margin="0,0,0,8">
                                                 <TextBlock Text="Modo de eficiência (EcoQoS) em navegadores, Steam/Epic e Discord enquanto o jogo roda" TextWrapping="Wrap"/>
                                             </CheckBox>
                                             <CheckBox x:Name="GmBgCores" Click="GmOption_Click" Margin="0,0,0,8">
                                                 <TextBlock x:Name="GmBgCoresText" Text="Prender Discord, navegadores, Spotify e launchers nos 2 últimos threads (prioridade abaixo do normal) e deixar o resto da CPU para o jogo" TextWrapping="Wrap"/>
-                                            </CheckBox>
-                                            <CheckBox x:Name="GmAvoidCpu0" Click="GmOption_Click" Margin="0,0,0,8">
-                                                <TextBlock Text="Tirar o núcleo 0 dos núcleos preferidos do jogo (avançado: reduz os núcleos do jogo, sem ganho comprovado em CPUs de CCD único)" TextWrapping="Wrap"/>
                                             </CheckBox>
                                             <CheckBox x:Name="GmServices" Click="GmOption_Click">
                                                 <TextBlock Text="Pausar SysMain e Windows Search (leitura de disco em segundo plano) durante o jogo" TextWrapping="Wrap"/>
@@ -3918,8 +4013,12 @@
                                         </StackPanel>
                                     </Expander>
                                 </StackPanel>
-                                <Button ToolTip="Liga ou desliga o Modo Jogo automático (prepara o PC sozinho quando um jogo abre)" x:Name="BtnGameMode" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="LIGAR"
-                                        FontSize="16" Padding="36,16" VerticalAlignment="Center" Click="BtnGameMode_Click"/>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="200">
+                                    <Button ToolTip="Liga ou desliga o Modo Gamer completo (prepara o Windows, ajusta perfis e otimiza o PC quando um jogo abre)" x:Name="BtnGameMode" Style="{StaticResource PrimaryButton}" Content="ATIVAR MODO GAMER"
+                                            FontSize="15" Padding="24,14" Click="BtnGameMode_Click"/>
+                                    <Button ToolTip="Abre o Validador Rápido Antes × Depois para comprovar as mudanças neste PC" Style="{StaticResource OutlineButton}" Content="VALIDAR GANHO"
+                                            Padding="14,8" FontSize="11" Margin="0,8,0,0" Click="BtnGoValidator_Click"/>
+                                </StackPanel>
                             </Grid>
                         </Border>
 

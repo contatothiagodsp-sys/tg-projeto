@@ -25,11 +25,16 @@ public sealed class FanSensorReader
     public bool IsGpuPaused => _gpuPaused();
 
     /// <summary>false = sensores fechados: a rodada é pulada, sem mexer nas fans.</summary>
-    public bool TryRead(bool needCpu, bool needGpu, bool board, out float? cpu, out float? gpu)
+    public bool TryRead(bool needCpu, bool needGpu, bool board, out float? cpu, out float? gpu) =>
+        TryRead(needCpu, needGpu, board, out cpu, out gpu, out _);
+
+    /// <summary>freshOk = true quando todos os sensores necessários responderam nesta leitura (sem depender do cache de espera).</summary>
+    internal bool TryRead(bool needCpu, bool needGpu, bool board, out float? cpu, out float? gpu, out bool freshOk)
     {
         bool paused = needGpu && _gpuPaused();
         bool readGpu = needGpu && !paused;
         cpu = gpu = null;
+        freshOk = false;
         FanInputs inputs = default;
         if (needCpu || readGpu || board)
         {
@@ -39,6 +44,9 @@ public sealed class FanSensorReader
         long now = Stopwatch.GetTimestamp();
         if (inputs.CpuC is float c) { _lastCpu = c; _cpuAt = now; }
         if (readGpu && inputs.GpuC is float g) { _lastGpu = g; _gpuAt = now; }
+        bool freshCpu = !needCpu || inputs.CpuC != null;
+        bool freshGpu = !readGpu || inputs.GpuC != null;
+        freshOk = freshCpu && freshGpu;
         cpu = needCpu ? Held(_lastCpu, _cpuAt, now) : null;
         gpu = paused ? _lastGpu : Held(_lastGpu, _gpuAt, now);
         return true;
@@ -116,13 +124,18 @@ public sealed class FanControlEngine : IDisposable
     /// <summary>Lê (cpu, gpu, placa-mãe). Null = sensores fechados: a rodada é pulada, sem mandar a fan a 100%.</summary>
     public delegate FanInputs? InputReader(bool cpu, bool gpu, bool motherboard);
 
+    private static readonly object LiveRegistryGate = new();
+    private static readonly List<WeakReference<FanControlEngine>> LiveEngines = new();
+
     private readonly FanSensorReader _sensors;
     private readonly FanOutputController _outputs = new();
     private readonly Func<FanSettings> _settings;
     private readonly TimeSpan _interval;
     private readonly object _gate = new();
+    private readonly object _outputGate = new();
     private volatile FanChannelView[] _channels = Array.Empty<FanChannelView>();
     private volatile bool _liveWanted;
+    private volatile bool _released;
     private CancellationTokenSource? _cts;
     private Task _loop = Task.CompletedTask;
     private long _lastStep;
@@ -136,6 +149,39 @@ public sealed class FanControlEngine : IDisposable
         _sensors = new FanSensorReader(read, gpuPaused);
         _settings = settings;
         _interval = interval ?? TimeSpan.FromSeconds(1);
+        lock (LiveRegistryGate)
+            LiveEngines.Add(new WeakReference<FanControlEngine>(this));
+    }
+
+    /// <summary>Devolve todas as saídas ativas para a BIOS em caso de fechamento abrupto ou queda sem tratamento.</summary>
+    public static void EmergencyReleaseAll()
+    {
+        List<FanControlEngine> engines;
+        lock (LiveRegistryGate)
+        {
+            engines = new List<FanControlEngine>(LiveEngines.Count);
+            for (int i = LiveEngines.Count - 1; i >= 0; i--)
+            {
+                if (LiveEngines[i].TryGetTarget(out var eng)) engines.Add(eng);
+                else LiveEngines.RemoveAt(i);
+            }
+        }
+        foreach (var eng in engines)
+        {
+            try
+            {
+                lock (eng._gate)
+                {
+                    eng._released = true;
+                    eng._cts?.Cancel();
+                }
+                lock (eng._outputGate)
+                {
+                    FanCurves.ReleaseAll(eng._channels.Where(v => v.Config.Preset != "bios"));
+                }
+            }
+            catch (Exception ex) { AppLog.Error("fans", ex); }
+        }
     }
 
     public FanSensorReader Sensors => _sensors;
@@ -173,6 +219,7 @@ public sealed class FanControlEngine : IDisposable
         lock (_gate)
         {
             if (_disposed) return false;
+            _released = false;
             if (!_loop.IsCompleted)
             {
                 if (_cts is { IsCancellationRequested: false }) return true;
@@ -259,10 +306,10 @@ public sealed class FanControlEngine : IDisposable
         }
         double dt = Math.Clamp(Stopwatch.GetElapsedTime(_lastStep).TotalSeconds, 0.2, 5);
         _lastStep = Stopwatch.GetTimestamp();
-        if (ct.IsCancellationRequested) return;
+        if (ct.IsCancellationRequested || _released) return;
         float? cpu = null, gpu = null;
-        bool read;
-        try { read = _sensors.TryRead(needCpu, needGpu, _liveWanted, out cpu, out gpu); }
+        bool read, freshOk = false;
+        try { read = _sensors.TryRead(needCpu, needGpu, _liveWanted, out cpu, out gpu, out freshOk); }
         catch (Exception ex)
         {
             AppLog.Error("fans", ex);
@@ -276,16 +323,26 @@ public sealed class FanControlEngine : IDisposable
         }
         bool gpuPaused = needGpu && _sensors.IsGpuPaused;
         bool missingRequired = (needCpu && cpu == null) || (needGpu && !gpuPaused && gpu == null);
-        if (missingRequired)
+        if (!freshOk && (needCpu || (needGpu && !gpuPaused)))
         {
+            // Mantém o relógio de falha correndo enquanto o cache segura a leitura, evitando 15s + 15s de atraso e 100% súbito antes da BIOS.
             OnSensorFailure(channels, ct);
             if (_sensorUnavailable) return;
         }
-        else
+        if (missingRequired)
+        {
+            if (freshOk) OnSensorFailure(channels, ct);
+            if (_sensorUnavailable) return;
+        }
+        else if (freshOk)
         {
             OnSensorRead();
         }
-        _outputs.Apply(channels, _settings(), cpu, gpu, dt, ct, gpuPaused);
+        lock (_outputGate)
+        {
+            if (ct.IsCancellationRequested || _released) return;
+            _outputs.Apply(channels, _settings(), cpu, gpu, dt, ct, gpuPaused);
+        }
     }
 
     private void OnSensorFailure(FanChannelView[] channels, CancellationToken ct)
@@ -295,7 +352,10 @@ public sealed class FanControlEngine : IDisposable
         if (_sensorUnavailable || Stopwatch.GetElapsedTime(_lastGoodRead, now) <= SensorFailsafeAfter) return;
         _sensorUnavailable = true;
         AppLog.Warn("fans", "Sensores sem leitura: as curvas foram suspensas até a leitura voltar.");
-        _outputs.EnterFailsafe(channels, ct);
+        lock (_outputGate)
+        {
+            if (!_released) _outputs.EnterFailsafe(channels, ct);
+        }
         Raise(true);
     }
 

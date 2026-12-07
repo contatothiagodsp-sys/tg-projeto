@@ -17,8 +17,11 @@ namespace ThgOptimization.UI.Services;
 /// </summary>
 public static class UiFeedback
 {
+    private static int _registered;
+
     public static void Register()
     {
+        if (Interlocked.Exchange(ref _registered, 1) != 0) return;
         EventManager.RegisterClassHandler(typeof(Button), ButtonBase.ClickEvent, new RoutedEventHandler(OnClick), handledEventsToo: true);
         EventManager.RegisterClassHandler(typeof(ButtonBase), FrameworkElement.LoadedEvent, new RoutedEventHandler(OnLoaded));
     }
@@ -56,8 +59,12 @@ public static class UiFeedback
 
         DependencyPropertyChangedEventHandler? changed = null;
         RoutedEventHandler? unloaded = null;
+        bool done = false;
         void Done()
         {
+            if (done) return;
+            done = true;
+            a.Stop();
             layer.Remove(a);
             AutomationProperties.SetItemStatus(b, "");
             b.IsEnabledChanged -= changed;
@@ -72,23 +79,30 @@ public static class UiFeedback
     }
 
     /// <summary>Arco girando no canto direito do botão (14 px, cor do texto do botão).</summary>
-    private sealed class SpinnerAdorner : Adorner
+    internal sealed class SpinnerAdorner : Adorner
     {
         private readonly Path _arc;
+        private readonly RotateTransform _rotate;
 
         public SpinnerAdorner(Button b) : base(b)
         {
             IsHitTestVisible = false;
-            var rotate = new RotateTransform(0, 7, 7);
+            _rotate = new RotateTransform(0, 7, 7);
             _arc = new Path
             {
                 Width = 14, Height = 14, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                Data = Geometry.Parse("M 7,1 A 6,6 0 1 1 1,7"), RenderTransform = rotate,
+                Data = Geometry.Parse("M 7,1 A 6,6 0 1 1 1,7"), RenderTransform = _rotate,
             };
             _arc.SetBinding(Shape.StrokeProperty, new System.Windows.Data.Binding(nameof(Control.Foreground)) { Source = b });
             AddVisualChild(_arc);
-            rotate.BeginAnimation(RotateTransform.AngleProperty,
+            _rotate.BeginAnimation(RotateTransform.AngleProperty,
                 new DoubleAnimation(0, 360, new Duration(TimeSpan.FromSeconds(0.9))) { RepeatBehavior = RepeatBehavior.Forever });
+        }
+
+        public void Stop()
+        {
+            _rotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            System.Windows.Data.BindingOperations.ClearAllBindings(_arc);
         }
 
         protected override int VisualChildrenCount => 1;

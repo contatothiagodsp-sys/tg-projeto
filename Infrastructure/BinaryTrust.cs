@@ -45,7 +45,10 @@ internal readonly record struct SignerIdentity(string Subject, string KeyId);
 public static class BinaryTrust
 {
     private const int TrustENoSignature = unchecked((int)0x800B0100), TrustESubjectFormUnknown = unchecked((int)0x800B0003),
-                      TrustEProviderUnknown = unchecked((int)0x800B0001);
+                      TrustEProviderUnknown = unchecked((int)0x800B0001),
+                      CertERevocationFailure = unchecked((int)0x800B010E),
+                      CryptERevocationOffline = unchecked((int)0x80092013),
+                      CryptENoRevocationCheck = unchecked((int)0x80092012);
 
     /// <summary>Costuras de teste: a chamada ao WinVerifyTrust e a leitura do certificado do arquivo.</summary>
     internal static Func<string, int> TrustProbe = CorsairSdkInstaller.WinVerifyTrustFile;
@@ -86,6 +89,7 @@ public static class BinaryTrust
     {
         0 => SignatureState.Valid,
         TrustENoSignature or TrustESubjectFormUnknown or TrustEProviderUnknown => SignatureState.Unsigned,
+        CertERevocationFailure or CryptERevocationOffline or CryptENoRevocationCheck => SignatureState.Unverifiable,
         _ when (trust & unchecked((int)0xFFFF0000)) is unchecked((int)0x800B0000) or unchecked((int)0x80090000) => SignatureState.Invalid,
         _ => SignatureState.Unverifiable,
     };

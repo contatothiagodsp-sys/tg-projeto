@@ -30,6 +30,8 @@ public static class X3dGuardian
 
     private static bool OptimizerInstalled()
     {
+        if (Infrastructure.ServiceStatus.IsRunning("amd3dvcacheSvc") == true)
+            return true;
         try
         {
             using var searcher = new ManagementObjectSearcher("SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%3D V-Cache%'");
@@ -69,8 +71,14 @@ public static class X3dGuardian
 
     private static string Repair(X3dStatus status, Tweak? gameMode, AppSettings s)
     {
-        if (!status.BalancedPlan && SecurityAudit.Run("powercfg.exe", $"/setactive {PowerPlan.Balanced}", 10_000).Code != 0)
-            return "O Windows recusou a troca do plano.";
+        if (!status.BalancedPlan)
+        {
+            if (!s.TweakBackup.ContainsKey("power") && PowerPlan.Active() is string prev)
+                s.TweakBackup["power"] = prev;
+            if (!Infrastructure.PowerApi.SetActiveScheme(PowerPlan.Balanced)
+                && SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("powercfg.exe"), $"/setactive {PowerPlan.Balanced}", 10_000).Code != 0)
+                return "O Windows recusou a troca do plano.";
+        }
         // Pelo ajuste do OTIMIZA: guarda o valor anterior, e DESFAZER TUDO volta.
         if (!status.GameModeOn) gameMode?.Write(true, s);
         return "";

@@ -84,7 +84,7 @@ public sealed class TrayIcon : IDisposable
     {
         if (msg == WM_APP_TRAY)
         {
-            int ev = lParam.ToInt32() & 0xFFFF; // NOTIFYICON_VERSION_4: o evento vem na parte baixa
+            int ev = unchecked((int)(lParam.ToInt64() & 0xFFFF)); // NOTIFYICON_VERSION_4: o evento vem na parte baixa (evita OverflowException em 64 bits)
             if (ev is WM_LBUTTONUP or WM_LBUTTONDBLCLK) Click?.Invoke();
             // Versão 4 manda WM_CONTEXTMENU (botão direito ou teclado); sem ela, WM_RBUTTONUP. Nunca os dois, senão o menu abre duas vezes.
             else if ((_v4 ? ev == WM_CONTEXTMENU : ev == WM_RBUTTONUP) && (DateTime.Now - _menuClosed).TotalMilliseconds > 300) RightClick?.Invoke();

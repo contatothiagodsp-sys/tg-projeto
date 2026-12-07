@@ -1,3 +1,11 @@
+## tHg Optimization 2.3
+
+**Modo Gamer 1-Clique, Validador Antes × Depois e Motor Win32 Nativo (2.3.0)**
+- **Modo Gamer 1-Clique (Visão Geral, Modo Jogo e Bandeja):** com um único clique em **ATIVAR MODO GAMER**, o tHg aplica automaticamente todos os ajustes seguros do Windows recomendados para o seu PC (respeitando notebooks e Ryzen X3D de 2 CCDs), prepara perfis competitivos (CS2/Valorant), ativa Shader Cache NVIDIA ilimitado, detecta G-SYNC/VRR, habilita Wi-Fi Boost, ProBalance, EcoQoS, silencia notificações e limpa a memória em espera. Em Ajustes do Windows, o botão **ATIVAR RECOMENDADOS** também aplica tudo de uma vez.
+- **Novo Validador Rápido (Antes × Depois em `Desempenho › Benchmark`):** mede em ~6 segundos resposta single-thread da CPU, jitter do agendador (p99), banda e latência de RAM (acelerado via AVX2 SIMD), RAM livre, timer do Windows e total de ajustes aplicados para comprovar ganhos reais no seu PC.
+- **APIs Win32 nativas em vez de subprocessos:** `powrprof.dll` (planos e índices de energia), `advapi32.dll` (serviços), `wlanapi.dll` (pausa de varredura Wi-Fi em segundo plano durante jogos), `SeProfileSingleProcessPrivilege` na limpeza real de RAM, `SetIgnoreTimerResolution` (Windows 11 24H2) e I/O HID overlapped sem alocações.
+- **Overlay, ETW FrameMonitor, Drivers GPU & Failsafe:** zero vazamentos de animação a 60 Hz, detecção de tela cheia exclusiva (`SHQueryUserNotificationState`), filtragem por `SwapChainAddress` e teste t de Welch, `Win32PrioritySeparation = 0x26`, proteções de ventoinhas/OC e hardening nativo (`DefaultDllImportSearchPaths(System32)`).
+
 ## tHg Optimization 2.2
 
 **Segurança avançada, paridade total NVIDIA/AMD/Intel, Modo Fácil e mais fluidez (2.2.0)**

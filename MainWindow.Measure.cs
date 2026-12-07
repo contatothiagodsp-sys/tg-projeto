@@ -21,7 +21,7 @@ public partial class MainWindow
         {
             case "sec.hvci.impact": BeginHvciMeasurement(c); break;
             case "gpu.hags.advice": BeginHagsMeasurement(c); break;
-            case "comp.scheduler.measure": ToggleScheduler(c, SchedulerTweak.W32Backup, SchedulerTweak.W32Value, SchedulerTweak.W32Target, "0x2A"); break;
+            case "comp.scheduler.measure": ToggleScheduler(c, SchedulerTweak.W32Backup, SchedulerTweak.W32Value, SchedulerTweak.W32Target, "0x26"); break;
             case "comp.scheduler.gpu": ToggleScheduler(c, SchedulerTweak.GpuBackup, SchedulerTweak.GpuValue, SchedulerTweak.GpuTarget, "8"); break;
         }
     }
@@ -93,6 +93,7 @@ public partial class MainWindow
         _settings.PendingMeasurement = new PendingMeasurement
         {
             Kind = kind, BenchmarkKind = baseline.Test, ScoreBefore = baseline.Score, Timestamp = DateTime.Now, StateAtStart = stateAtStart,
+            StartedAtBootUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64),
         };
         _settings.Save();
     }
@@ -116,7 +117,8 @@ public partial class MainWindow
             return;
         }
         string name = pending.Kind == "hvci" ? "A Integridade de Memória" : "O agendamento de GPU";
-        switch (MeasurementFlow.Decide(pending, state))
+        DateTime currentBootUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        switch (MeasurementFlow.Decide(pending, state, currentBootUtc))
         {
             case MeasurementStep.RemindOnce:
                 _settings.PendingMeasurement = pending with { Reminded = true };

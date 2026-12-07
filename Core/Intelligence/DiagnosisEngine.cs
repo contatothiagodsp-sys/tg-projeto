@@ -103,7 +103,7 @@ public sealed class DiagnosisEngine
                 "Houve perda de fluidez, mas nenhuma das condições medidas (CPU, GPU, memória, temperatura, programas de fundo) acompanha os momentos ruins. " +
                 "Pode ser compilação de shaders, carregamento do próprio jogo ou algo que estes dados não observam.",
                 new Confidence(1, new[] { "nenhuma associação encontrada nos dados" }), Array.Empty<Evidence>(),
-                new[] { "DPC/ISR, disco e rede do servidor não são medidos segundo a segundo durante a partida." }));
+                new[] { "DPC/ISR em tempo real e rede interna do servidor do jogo não são observados diretamente." }));
 
         return new DiagnosisReport(session.Context, q, findings, ruledOut, limits, frames);
     }

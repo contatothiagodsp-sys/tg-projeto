@@ -187,9 +187,14 @@ public sealed class EtwPresentationModeMonitor : IPresentationModeMonitor
         {
             if (session != null)
             {
-                // Source só existe numa sessão que chegou a abrir: sem administrador, pedi-la aqui lançaria por cima do motivo real.
-                try { if (pump != null) session.Source.StopProcessing(); session.Dispose(); }
+                // Source só existe numa sessão que chegou a abrir: Dispose precisa rodar mesmo se StopProcessing lançar.
+                try { if (pump != null) session.Source.StopProcessing(); }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException) { AppLog.Error("apresentação", ex); }
+                finally
+                {
+                    try { session.Dispose(); }
+                    catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException) { AppLog.Error("apresentação", ex); }
+                }
             }
             if (pump != null)
                 try { await pump.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false); }
@@ -232,13 +237,16 @@ public sealed class EtwPresentationModeMonitor : IPresentationModeMonitor
                 if (_tokens.Count >= MaxTrackedTokens) _tokens.Clear();
                 _tokens.Add(Key(e));
             }
-            else if (id == Win32kTokenState && Convert.ToInt32(e.PayloadByName("NewState")) == TokenStateInFrame && _tokens.Remove(Key(e)))
+            else if (id == Win32kTokenState && PayloadInt(e, "NewState") == TokenStateInFrame && _tokens.Remove(Key(e)))
             {
                 // Quem emite este evento é o DWM: o processo só é conhecido pela chave guardada acima.
-                if (Convert.ToInt32(e.PayloadByName("IndependentFlip")) != 0) Interlocked.Increment(ref _independent);
+                if (PayloadInt(e, "IndependentFlip") != 0) Interlocked.Increment(ref _independent);
                 else Interlocked.Increment(ref _composed);
             }
         }
+
+        private static int? PayloadInt(TraceEvent e, string name) =>
+            e.PayloadByName(name) is object v ? Convert.ToInt32(v) : null;
 
         private static (ulong, ulong, ulong) Key(TraceEvent e) =>
             (Convert.ToUInt64(e.PayloadByName("CompositionSurfaceLuid")), Convert.ToUInt64(e.PayloadByName("PresentCount")), Convert.ToUInt64(e.PayloadByName("BindId")));
@@ -251,7 +259,7 @@ public sealed class EtwPresentationModeMonitor : IPresentationModeMonitor
                 if (e.PayloadByName("PresentIdOrPhysicalAddress") is Array planes)
                 {
                     int active = 0;
-                    foreach (object? plane in planes) if (Convert.ToUInt64(plane) != 0) active++;
+                    foreach (object? plane in planes) if (plane != null && Convert.ToUInt64(plane) != 0) active++;
                     if (active > 1) Interlocked.Increment(ref _multiPlane);
                 }
                 return;
@@ -260,8 +268,11 @@ public sealed class EtwPresentationModeMonitor : IPresentationModeMonitor
             switch (id)
             {
                 case DxgkBlit:
-                    if (Convert.ToInt32(e.PayloadByName("bRedirectedPresent")) != 0) Interlocked.Increment(ref _blitsRedirected);
-                    else Interlocked.Increment(ref _blitsDirect);
+                    if (PayloadInt(e, "bRedirectedPresent") is int redir)
+                    {
+                        if (redir != 0) Interlocked.Increment(ref _blitsRedirected);
+                        else Interlocked.Increment(ref _blitsDirect);
+                    }
                     break;
                 case DxgkFlip: Interlocked.Increment(ref _flips); break;
                 case DxgkPresentHistoryStart or DxgkPresentHistoryDetailed: Interlocked.Increment(ref _history); break;

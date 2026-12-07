@@ -268,12 +268,26 @@ public sealed class TuringRevC : IDisposable
         _port.Write(msg, 0, total);
     }
 
-    /// <summary>Lê e descarta até n bytes (confirmações), sem alocar.</summary>
+    /// <summary>Lê e descarta até n bytes já disponíveis (com breve espera <= 50 ms), evitando bloquear 1000 ms por timeout em cada quadro.</summary>
     private void Drain(int n)
     {
-        int got = 0;
-        try { while (got < n) { int r = _port.Read(_ack, got, Math.Min(n, _ack.Length) - got); if (r <= 0) break; got += r; } }
+        int prevTimeout = _port.ReadTimeout;
+        try
+        {
+            _port.ReadTimeout = 35;
+            int got = 0;
+            while (got < n)
+            {
+                int avail = _port.BytesToRead;
+                int want = avail > 0 ? Math.Min(avail, Math.Min(n - got, _ack.Length)) : Math.Min(n - got, _ack.Length);
+                int r = _port.Read(_ack, 0, want);
+                if (r <= 0) break;
+                got += r;
+                if (_port.BytesToRead == 0) break;
+            }
+        }
         catch (TimeoutException) { }
+        finally { try { _port.ReadTimeout = prevTimeout; } catch { } }
     }
 
     private byte[] Read(int n)

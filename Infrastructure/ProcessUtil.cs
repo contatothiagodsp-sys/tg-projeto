@@ -122,6 +122,7 @@ public static class ProcessUtil
                 };
                 uint returned;
                 int status = NtQuerySystemInformation(SystemProcessIdInformation, &info, (uint)sizeof(SYSTEM_PROCESS_ID_INFORMATION), &returned);
+                if (status == unchecked((int)0xC000000B) /* STATUS_INVALID_CID */) return null;
                 // O tamanho vem do kernel: o Span recusa o que passar do buffer, em vez de ler memória alheia.
                 if (status == 0 && info.ImageName.Length is > 0 and <= 2048 && info.ImageName.Length % 2 == 0)
                     return ShortName(chars[..(info.ImageName.Length / sizeof(char))]);
@@ -200,15 +201,16 @@ public static class ProcessUtil
     public static string? ImagePath(Process p) => ImagePath(p.Id);
 
     /// <inheritdoc cref="ImagePath(Process)"/>
-    public static string? ImagePath(int pid)
+    public static unsafe string? ImagePath(int pid)
     {
         try
         {
             using SafeProcessHandle h = OpenProcessSafe(QueryLimited, false, pid);
             if (h.IsInvalid) return null;
-            var sb = new System.Text.StringBuilder(1024);
-            int size = sb.Capacity;
-            return QueryFullProcessImageName(h, 0, sb, ref size) ? sb.ToString(0, size) : null;
+            Span<char> buf = stackalloc char[1024];
+            int size = buf.Length;
+            fixed (char* p = buf)
+                return QueryFullProcessImageName(h, 0, p, ref size) && size > 0 ? new string(buf[..size]) : null;
         }
         catch { return null; }
     }
@@ -216,14 +218,14 @@ public static class ProcessUtil
     [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "OpenProcess", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcessSafe(uint access, bool inherit, int pid);
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern bool QueryFullProcessImageName(SafeProcessHandle h, int flags, System.Text.StringBuilder name, ref int size);
+    private static extern unsafe bool QueryFullProcessImageName(SafeProcessHandle h, int flags, char* name, ref int size);
 
     /// <summary>Há algum processo com este nome (sem ".exe")?</summary>
     public static bool IsRunning(string name)
     {
-        var procs = Process.GetProcessesByName(name);
-        foreach (var p in procs) p.Dispose();
-        return procs.Length > 0;
+        foreach (var s in Snapshot())
+            if (s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     /// <summary>Executa a ação em cada processo com este nome e descarta todos depois.</summary>

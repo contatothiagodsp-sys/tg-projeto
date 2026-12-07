@@ -18,6 +18,7 @@ public partial class OverlayWindow : Window
 
     private IntPtr _hwnd, _hook;
     private IntPtr _monitor;                  // monitor do jogo (o da última janela ativa de outro programa)
+    private IntPtr _lastGameHwnd;
     private double _dpiScale = 1.0;
     private readonly WinEventProc _onForeground; // guardado num campo para o GC não coletar o callback
 
@@ -96,9 +97,28 @@ public partial class OverlayWindow : Window
         var r = mi.rcMonitor;
         int x = Corner.EndsWith("R") ? r.Right - w - m : r.Left + m;
         int y = Corner.StartsWith("B") ? r.Bottom - h - m : r.Top + m;
-        // Já no lugar e sem nenhuma janela acima (nem o jogo "sempre no topo"): nada a fazer.
-        if (wr.Left == x && wr.Top == y && GetWindow(_hwnd, GW_HWNDPREV) == IntPtr.Zero) return;
+        // Já no lugar e sem que o jogo tenha passado na frente na ordem Z: evita SetWindowPos desnecessário (DWM).
+        if (wr.Left == x && wr.Top == y && !IsWindowAbove(_lastGameHwnd, _hwnd)) return;
         SetWindowPos(_hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    private static bool IsWindowAbove(IntPtr candidate, IntPtr reference)
+    {
+        if (candidate == IntPtr.Zero || reference == IntPtr.Zero || candidate == reference) return false;
+        IntPtr cur = reference;
+        for (int i = 0; i < 24; i++)
+        {
+            cur = GetWindow(cur, GW_HWNDPREV);
+            if (cur == IntPtr.Zero) return false;
+            if (cur == candidate) return true;
+        }
+        return false;
+    }
+
+    public static bool IsFullscreenExclusive()
+    {
+        try { return SHQueryUserNotificationState(out int state) == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN; }
+        catch { return false; }
     }
 
     /// <summary>Segue o monitor da janela ativa, a não ser que seja do próprio tHg Optimization.</summary>
@@ -107,6 +127,7 @@ public partial class OverlayWindow : Window
         if (fg == IntPtr.Zero) return;
         GetWindowThreadProcessId(fg, out uint pid);
         if (pid == (uint)Environment.ProcessId) return;
+        _lastGameHwnd = fg;
         _monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     }
 
@@ -202,6 +223,9 @@ public partial class OverlayWindow : Window
         if (t.Text != text) t.Text = text;
     }
 
+    private int _lastGraphLen = -1;
+    private double _lastGraphLastFt = double.NaN;
+
     /// <summary>Frametimes recentes: picos para cima = engasgos.</summary>
     private void DrawGraph(ReadOnlySpan<double> ft)
     {
@@ -213,7 +237,11 @@ public partial class OverlayWindow : Window
             OGraph.Children.Add(_graphBase);
             OGraph.Children.Add(_graphLine);
         }
-        if (ft.Length < 2) { _graphLine.Visibility = Visibility.Collapsed; return; }
+        if (ft.Length < 2) { _graphLine.Visibility = Visibility.Collapsed; _lastGraphLen = -1; return; }
+        double lastVal = ft[^1];
+        if (ft.Length == _lastGraphLen && lastVal == _lastGraphLastFt && _graphLine.Visibility == Visibility.Visible) return;
+        _lastGraphLen = ft.Length;
+        _lastGraphLastFt = lastVal;
 
         double peak = 0, sum = 0;
         for (int i = 0; i < ft.Length; i++) { peak = Math.Max(peak, ft[i]); sum += ft[i]; }
@@ -237,6 +265,7 @@ public partial class OverlayWindow : Window
     private const uint SWP_NOSIZE = 0x1, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200, GW_HWNDPREV = 3;
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003, WINEVENT_OUTOFCONTEXT = 0;
     private const uint MONITOR_DEFAULTTOPRIMARY = 1, MONITOR_DEFAULTTONEAREST = 2;
+    private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
@@ -254,4 +283,5 @@ public partial class OverlayWindow : Window
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO mi);
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int pquns);
 }

@@ -593,7 +593,7 @@ public static class SecurityAudit
                         : "Impede que programas leiam as senhas e tokens guardados na memória do Windows (técnica de ferramentas como o Mimikatz). " +
                           "Já vem ligada nas instalações novas do Windows 11. Vale depois de reiniciar.",
             Fix = on ? FixKind.None : FixKind.Auto, FixLabel = "LIGAR",
-            AutoFix = s => SetReg(s, "sec.lsa", Registry.LocalMachine, path, "RunAsPPL", 1),
+            AutoFix = s => SetReg(s, "sec.lsa", Registry.LocalMachine, path, "RunAsPPL", 2),
         };
     }
 
@@ -874,6 +874,11 @@ public static class SecurityAudit
             RestoreReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "ProxyEnable", prev);
             return null;
         }
+        if (key == "guardian.proxy.pac")
+        {
+            RestoreReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "AutoConfigURL", prev);
+            return null;
+        }
         if (Core.Performance.SchedulerTweak.RestoreByKey(key, s)) return null;
         if (RegBackups.TryGetValue(key, out var r)) RestoreReg(r.Hive, r.Path, r.Name, prev);
         return null;
@@ -889,11 +894,11 @@ public static class SecurityAudit
         "sec.pua" => "Proteção contra aplicativos indesejados",
         "sec.smb1" => "SMB 1.0",
         "sec.guest" => "Conta de convidado",
-        "sec.smartscreen" => "SmartScreen",
+        "sec.smartscreen" or "sec.smartscreen.pol" => "SmartScreen",
         "sec.uac.lua" or "sec.uac.prompt" => "Controle de Conta de Usuário (UAC)",
         "sec.lsa" => "Proteção da LSA",
         _ when key.StartsWith("guardian.fw.") => "Regra de Firewall do Guardião",
-        "guardian.proxy" => "Proxy de usuário",
+        "guardian.proxy" or "guardian.proxy.pac" => "Proxy de usuário",
         _ => key,
     };
 
@@ -937,6 +942,7 @@ public static class SecurityAudit
     static SecurityAudit()
     {
         RegBackups["sec.smartscreen"] = (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer", "SmartScreenEnabled");
+        RegBackups["sec.smartscreen.pol"] = (Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\System", "EnableSmartScreen");
         RegBackups["sec.uac.lua"] = (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA");
         RegBackups["sec.uac.prompt"] = (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "ConsentPromptBehaviorAdmin");
         RegBackups["sec.lsa"] = (Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL");

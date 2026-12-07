@@ -35,53 +35,77 @@ internal static class Nvml
 
     public const int ClockGraphics = 0, ClockSm = 1, ClockMem = 2, ClockVideo = 3;
 
-    [DllImport(Dll, EntryPoint = "nvmlInit_v2")] private static extern int nvmlInit();
-    [DllImport(Dll, EntryPoint = "nvmlDeviceGetCount_v2")] private static extern int nvmlDeviceGetCount(out uint count);
-    [DllImport(Dll, EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] private static extern int nvmlDeviceGetHandleByIndex(uint index, out IntPtr device);
-    [DllImport(Dll, EntryPoint = "nvmlDeviceGetPciInfo_v3")] private static extern int nvmlDeviceGetPciInfo(IntPtr device, out PciInfo pci);
-    [DllImport(Dll, CharSet = CharSet.Ansi)] private static extern int nvmlDeviceGetVbiosVersion(IntPtr device, StringBuilder version, uint length);
-    [DllImport(Dll, CharSet = CharSet.Ansi)] private static extern int nvmlSystemGetDriverVersion(StringBuilder version, uint length);
-    [DllImport(Dll, EntryPoint = "nvmlSystemGetCudaDriverVersion_v2")] private static extern int nvmlSystemGetCudaDriverVersion(out int version);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out Memory memory);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetBAR1MemoryInfo(IntPtr device, out Memory bar1);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetMemoryBusWidth(IntPtr device, out uint width);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetNumGpuCores(IntPtr device, out uint cores);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetCudaComputeCapability(IntPtr device, out int major, out int minor);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetMaxPcieLinkGeneration(IntPtr device, out uint gen);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetMaxPcieLinkWidth(IntPtr device, out uint width);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetCurrPcieLinkGeneration(IntPtr device, out uint gen);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetCurrPcieLinkWidth(IntPtr device, out uint width);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetMaxClockInfo(IntPtr device, int type, out uint mhz);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetClockInfo(IntPtr device, int type, out uint mhz);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementDefaultLimit(IntPtr device, out uint mw);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr device, out uint mw);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minMw, out uint maxMw);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint mw);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetPerformanceState(IntPtr device, out int pstate);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr device, out ulong reasons);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetEncoderUtilization(IntPtr device, out uint util, out uint periodUs);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetDecoderUtilization(IntPtr device, out uint util, out uint periodUs);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out Utilization util);
-    [DllImport(Dll)] private static extern int nvmlDeviceSetPowerManagementLimit(IntPtr device, uint mw);
-    [DllImport(Dll)] private static extern int nvmlDeviceSetGpuLockedClocks(IntPtr device, uint minMhz, uint maxMhz);
-    [DllImport(Dll)] private static extern int nvmlDeviceResetGpuLockedClocks(IntPtr device);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetGpcClkVfOffset(IntPtr device, out int offset);
-    [DllImport(Dll)] private static extern int nvmlDeviceSetGpcClkVfOffset(IntPtr device, int offset);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetClockOffsets(IntPtr device, ref nvmlClockOffset_v1_t info);
-    [DllImport(Dll)] private static extern int nvmlDeviceSetClockOffsets(IntPtr device, ref nvmlClockOffset_v1_t info);
-    [DllImport(Dll)] private static extern int nvmlDeviceGetTemperature(IntPtr device, int sensor, out uint celsius);
+    private const DllImportSearchPath NvmlPaths = DllImportSearchPath.System32 | DllImportSearchPath.SafeDirectories;
 
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlInit_v2")] private static extern int nvmlInit();
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlDeviceGetCount_v2")] private static extern int nvmlDeviceGetCount(out uint count);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] private static extern int nvmlDeviceGetHandleByIndex(uint index, out IntPtr device);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlDeviceGetPciInfo_v3")] private static extern int nvmlDeviceGetPciInfo(IntPtr device, out PciInfo pci);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, CharSet = CharSet.Ansi)] private static extern int nvmlDeviceGetVbiosVersion(IntPtr device, StringBuilder version, uint length);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, CharSet = CharSet.Ansi)] private static extern int nvmlSystemGetDriverVersion(StringBuilder version, uint length);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlSystemGetCudaDriverVersion_v2")] private static extern int nvmlSystemGetCudaDriverVersion(out int version);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out Memory memory);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetBAR1MemoryInfo(IntPtr device, out Memory bar1);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetMemoryBusWidth(IntPtr device, out uint width);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetNumGpuCores(IntPtr device, out uint cores);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetCudaComputeCapability(IntPtr device, out int major, out int minor);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetMaxPcieLinkGeneration(IntPtr device, out uint gen);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetMaxPcieLinkWidth(IntPtr device, out uint width);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetCurrPcieLinkGeneration(IntPtr device, out uint gen);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetCurrPcieLinkWidth(IntPtr device, out uint width);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetMaxClockInfo(IntPtr device, int type, out uint mhz);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetClockInfo(IntPtr device, int type, out uint mhz);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementDefaultLimit(IntPtr device, out uint mw);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr device, out uint mw);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minMw, out uint maxMw);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint mw);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetPerformanceState(IntPtr device, out int pstate);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr device, out ulong reasons);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetEncoderUtilization(IntPtr device, out uint util, out uint periodUs);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetDecoderUtilization(IntPtr device, out uint util, out uint periodUs);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out Utilization util);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceSetPowerManagementLimit(IntPtr device, uint mw);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceSetGpuLockedClocks(IntPtr device, uint minMhz, uint maxMhz);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceResetGpuLockedClocks(IntPtr device);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetGpcClkVfOffset(IntPtr device, out int offset);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceSetGpcClkVfOffset(IntPtr device, int offset);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetClockOffsets(IntPtr device, ref nvmlClockOffset_v1_t info);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceSetClockOffsets(IntPtr device, ref nvmlClockOffset_v1_t info);
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlDeviceGetTemperature(IntPtr device, int sensor, out uint celsius);
+
+    private static readonly object InitGate = new();
     private static bool? _ok;
 
-    /// <summary>Inicializa uma única vez; false se não houver driver NVIDIA.</summary>
+    /// <summary>Inicializa uma única vez (thread-safe); false se não houver driver NVIDIA.</summary>
     public static bool Available
     {
         get
         {
-            _ok ??= Call(() => nvmlInit());
-            return _ok.Value;
+            if (_ok is bool ready) return ready;
+            lock (InitGate)
+            {
+                _ok ??= Call(() => nvmlInit());
+                return _ok.Value;
+            }
         }
     }
+
+    /// <summary>Encerra a sessão NVML quando inicializada, liberando recursos nativos ao fechar o app.</summary>
+    public static void Shutdown()
+    {
+        lock (InitGate)
+        {
+            if (_ok == true)
+            {
+                try { nvmlShutdown(); }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+            }
+            _ok = null;
+        }
+    }
+
+    [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll)] private static extern int nvmlShutdown();
 
     /// <summary>Executa uma chamada NVML tolerando DLL/função ausentes (drivers antigos).</summary>
     private static bool Call(Func<int> f)

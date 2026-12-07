@@ -1,16 +1,18 @@
 using System.Management;
+using System.Runtime.InteropServices;
 
 namespace ThgOptimization;
 
 /// <summary>Gera carga sintética de CPU (todos os threads) e/ou RAM (escrita + verificação).</summary>
 public sealed class StressTester
 {
+    private readonly object _gate = new();
     private CancellationTokenSource? _cts;
     private readonly List<Thread> _threads = new();
     private long _memErrors;
     private long _memPasses;
 
-    public bool Running => _cts != null;
+    public bool Running { get { lock (_gate) return _cts != null; } }
     public long MemoryErrors => Interlocked.Read(ref _memErrors);
     public long MemoryPasses => Interlocked.Read(ref _memPasses);
     public long MemoryAllocatedBytes { get; private set; }
@@ -20,41 +22,51 @@ public sealed class StressTester
     /// <param name="ramFraction">Fração da memória livre a usar (0.1 a 0.9).</param>
     public void Start(bool cpu, bool ram, double ramFraction = 0.6)
     {
-        if (Running) return;
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        Interlocked.Exchange(ref _memErrors, 0);
-        Interlocked.Exchange(ref _memPasses, 0);
-        MemoryAllocatedBytes = 0;
-
-        int cpuThreads = Environment.ProcessorCount;
-        // Com RAM ativa, reserva um thread para o worker de memória.
-        if (cpu && ram && cpuThreads > 1) cpuThreads--;
-
-        if (cpu)
-            for (int i = 0; i < cpuThreads; i++)
-            {
-                int seed = i;
-                StartThread(() => CpuWorker(token, seed), $"Stress CPU {seed}");
-            }
-
-        if (ram)
+        lock (_gate)
         {
-            long bytes = (long)(FreePhysicalMemory() * Math.Clamp(ramFraction, 0.1, 0.9));
-            MemoryAllocatedBytes = bytes;
-            StartThread(() => RamWorker(token, bytes), "Stress RAM");
+            if (_cts != null) return;
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            Interlocked.Exchange(ref _memErrors, 0);
+            Interlocked.Exchange(ref _memPasses, 0);
+            MemoryAllocatedBytes = 0;
+
+            int cpuThreads = Environment.ProcessorCount;
+            // Com RAM ativa, reserva um thread para o worker de memória.
+            if (cpu && ram && cpuThreads > 1) cpuThreads--;
+
+            if (cpu)
+                for (int i = 0; i < cpuThreads; i++)
+                {
+                    int seed = i;
+                    StartThread(() => CpuWorker(token, seed), $"Stress CPU {seed}");
+                }
+
+            if (ram)
+            {
+                long bytes = (long)(FreePhysicalMemory() * Math.Clamp(ramFraction, 0.1, 0.9));
+                MemoryAllocatedBytes = bytes;
+                StartThread(() => RamWorker(token, bytes), "Stress RAM");
+            }
         }
     }
 
     public void Stop()
     {
-        if (_cts == null) return;
-        _cts.Cancel();
+        CancellationTokenSource? cts;
+        Thread[] threads;
+        lock (_gate)
+        {
+            if (_cts == null) return;
+            cts = _cts;
+            _cts = null;
+            threads = _threads.ToArray();
+            _threads.Clear();
+        }
+        cts.Cancel();
         // O worker de RAM confere o cancelamento a cada 1 MB: sai em milissegundos e libera os blocos no finally.
-        foreach (var t in _threads) t.Join(10_000);
-        _threads.Clear();
-        _cts.Dispose();
-        _cts = null;
+        foreach (var t in threads) t.Join(10_000);
+        cts.Dispose();
         MemoryAllocatedBytes = 0;
         MemoryRelease.Trim();
     }
@@ -149,8 +161,15 @@ public sealed class StressTester
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX { public uint dwLength, dwMemoryLoad; public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual; }
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
     private static long FreePhysicalMemory()
     {
+        var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        if (GlobalMemoryStatusEx(ref ms) && ms.ullAvailPhys > 0)
+            return (long)Math.Min(ms.ullAvailPhys, (ulong)long.MaxValue);
         try
         {
             using var s = new ManagementObjectSearcher("SELECT FreePhysicalMemory FROM Win32_OperatingSystem");

@@ -51,7 +51,8 @@ public sealed class FrameMonitor : IDisposable
         private readonly double[] _buf = new double[Capacity];
         private long _head;      // total de frames gravados; publicado com Volatile
         private long _lastSeen;  // Stopwatch do último evento
-        private double _first = double.NaN;
+        private ulong _primarySwapChain;
+        private long _swapChainSeen;
         /// <summary>Tirado do mapa pela limpeza: o escritor procura de novo se o processo voltar a desenhar.</summary>
         public volatile bool Detached;
         /// <summary>Gravações deste processo. Troca o vetor inteiro, nunca altera: o escritor lê uma referência por evento.</summary>
@@ -60,11 +61,29 @@ public sealed class FrameMonitor : IDisposable
         public long Total => Volatile.Read(ref _head);
         public long LastSeen => Volatile.Read(ref _lastSeen);
 
+        /// <summary>Filtra swapchains secundários (CEF/overlay interno) sem alocar. 0 = sem filtro (D3D9 / testes).</summary>
+        internal bool AcceptsSwapChain(ulong swapChain, long now)
+        {
+            if (swapChain == 0) return true;
+            if (_primarySwapChain == 0 || swapChain == _primarySwapChain)
+            {
+                _primarySwapChain = swapChain;
+                _swapChainSeen = now;
+                return true;
+            }
+            if (Stopwatch.GetElapsedTime(_swapChainSeen, now).TotalMilliseconds > 500)
+            {
+                _primarySwapChain = swapChain;
+                _swapChainSeen = now;
+                return true;
+            }
+            return false;
+        }
+
         /// <summary>Só a thread do ETW chama.</summary>
         public void Add(double t, long now)
         {
             long h = _head;
-            if (h == 0) Volatile.Write(ref _first, t);
             _buf[h & Mask] = t;
             Volatile.Write(ref _head, h + 1);
             Volatile.Write(ref _lastSeen, now);
@@ -86,6 +105,32 @@ public sealed class FrameMonitor : IDisposable
             int skip = (int)Math.Min(n, firstValid - start);
             Array.Copy(dst, skip, dst, 0, n - skip);
             return n - skip;
+        }
+
+        /// <summary>Copia apenas os frames dentro da janela recente (evita copiar 131 KB em jogos de FPS moderado).</summary>
+        public int CopyWindow(double[] dst, double windowMs, out long headSnapshot)
+        {
+            headSnapshot = Volatile.Read(ref _head);
+            if (headSnapshot <= 0) return 0;
+            int maxAvail = (int)Math.Min(headSnapshot, Capacity - 1);
+            double last = _buf[(int)((headSnapshot - 1) & Mask)];
+            double cutoff = last - windowMs;
+            int count = 1;
+            while (count < maxAvail && _buf[(int)((headSnapshot - 1 - count) & Mask)] >= cutoff)
+                count++;
+            // Inclui 1 amostra anterior à janela para preservar o delta do primeiro frame da janela.
+            if (count < maxAvail) count++;
+            long start = headSnapshot - count;
+            int from = (int)(start & Mask);
+            int first = Math.Min(count, Capacity - from);
+            Array.Copy(_buf, from, dst, 0, first);
+            Array.Copy(_buf, 0, dst, first, count - first);
+            Thread.MemoryBarrier();
+            long firstValid = Volatile.Read(ref _head) - Capacity + 1;
+            if (firstValid <= start) return count;
+            int skip = (int)Math.Min(count, firstValid - start);
+            Array.Copy(dst, skip, dst, 0, count - skip);
+            return count - skip;
         }
     }
 
@@ -169,22 +214,32 @@ public sealed class FrameMonitor : IDisposable
         }
     }
 
-    private void OnEvent(TraceEvent e)
+    private unsafe void OnEvent(TraceEvent e)
     {
         int id = (int)e.ID;
         if (id != DxgiPresentStart && id != DxgiPresentMpoStart && id != D3D9PresentStart) return;
         var provider = e.ProviderGuid;
-        if (id == D3D9PresentStart ? provider != D3D9Provider : provider != DxgiProvider) return;
+        bool isDxgi = id != D3D9PresentStart;
+        if (isDxgi ? provider != DxgiProvider : provider != D3D9Provider) return;
         int pid = e.ProcessID;
         if (IsIgnoredPresenter(pid)) return;
-        OnPresent(pid, e.TimeStampRelativeMSec);
+        ulong swapChain = 0;
+        if (isDxgi && e.EventDataLength >= IntPtr.Size + 4 && e.DataStart != IntPtr.Zero)
+        {
+            byte* data = (byte*)e.DataStart;
+            swapChain = IntPtr.Size == 8 ? *(ulong*)data : *(uint*)data;
+            uint flags = *(uint*)(data + IntPtr.Size);
+            // DXGI_PRESENT_TEST (0x1) e DXGI_PRESENT_DO_NOT_SEQUENCE (0x2) não entregam frame novo na tela.
+            if ((flags & 0x3u) != 0) return;
+        }
+        OnPresent(pid, e.TimeStampRelativeMSec, swapChain);
     }
 
     /// <summary>
     /// Caminho de cada frame: localiza o buffer, grava o instante e o entrega às gravações ativas. Sem trava e sem alocar, exceto o
     /// buffer do primeiro frame de cada processo. Só a thread do ETW chama (e os testes, no lugar dela).
     /// </summary>
-    internal void OnPresent(int pid, double t)
+    internal void OnPresent(int pid, double t, ulong swapChain = 0)
     {
         var ring = _lastRing;
         if (ring == null || pid != _lastPid || ring.Detached)
@@ -193,7 +248,9 @@ public sealed class FrameMonitor : IDisposable
             _lastRing = ring;
             _lastPid = pid;
         }
-        ring.Add(t, Stopwatch.GetTimestamp());
+        long now = Stopwatch.GetTimestamp();
+        if (!ring.AcceptsSwapChain(swapChain, now)) return;
+        ring.Add(t, now);
         var captures = ring.Captures;
         for (int i = 0; i < captures.Length; i++) captures[i].Add(t);
         Interlocked.Increment(ref _events);
@@ -226,24 +283,31 @@ public sealed class FrameMonitor : IDisposable
     internal static bool IsIgnoredPresenter(int pid) => pid <= 4 || pid == Environment.ProcessId;
 
     [ThreadStatic] private static double[]? _recentBuffer;
+    [ThreadStatic] private static PresentRing? _cachedRing;
+    [ThreadStatic] private static long _cachedHead;
+    [ThreadStatic] private static FrameStats? _cachedStats;
 
     /// <summary>
     /// Estatísticas do processo, ou null se ele não apresentou frames nos últimos 2 s. Chamado pelo overlay várias vezes por segundo
-    /// durante o jogo: usa buffers do ArrayPool, devolvidos antes de sair, e não disputa nada com o evento de frame.
+    /// durante o jogo: copia apenas a janela recente e reaproveita o resultado se nenhum frame novo chegou na mesma thread.
     /// </summary>
     public FrameStats? GetStats(int pid)
     {
         if (!_rings.TryGetValue(pid, out var ring) || ring.Total < 3) return null;
         if (Stopwatch.GetElapsedTime(ring.LastSeen).TotalSeconds > 2) return null;
+        long curHead = ring.Total;
+        if (ReferenceEquals(ring, _cachedRing) && curHead == _cachedHead && _cachedStats != null)
+            return _cachedStats;
+
         var pool = ArrayPool<double>.Shared;
         var ts = pool.Rent(PresentRing.Capacity);
         var ft = pool.Rent(PresentRing.Capacity);
         try
         {
-            int total = ring.CopyLatest(ts);
+            int total = ring.CopyWindow(ts, HistoryMs, out long copiedHead);
             if (total < 3) return null;
             double last = ts[total - 1];
-            int oldest = 0; // a janela de 10 s é aplicada aqui, e não a cada evento
+            int oldest = 0; // a janela de 10 s já vem filtrada por CopyWindow, ajusta limite exato
             while (oldest < total - 3 && ts[oldest] < last - HistoryMs) oldest++;
             int n = total - oldest;
             int m = n - 1;
@@ -257,7 +321,6 @@ public sealed class FrameMonitor : IDisposable
             double fps = span > 0 ? frames * 1000 / span : 0;
 
             // Últimos 120 frametimes (gráfico), copiados antes de ordenar.
-            // O buffer é reaproveitado por thread: RecentFrameTimes vale até a próxima leitura nela (o overlay desenha na hora).
             int rc = Math.Min(120, m);
             var buffer = _recentBuffer ??= new double[120];
             Array.Copy(ft, m - rc, buffer, 0, rc);
@@ -265,7 +328,11 @@ public sealed class FrameMonitor : IDisposable
             double instant = ft[m - 1] > 0 ? 1000 / ft[m - 1] : 0;
 
             var detail = FrameStatistics.FromFrameTimes(ft.AsSpan(0, m), instant); // ordena ft no lugar
-            return new FrameStats(pid, ProcessName(pid), fps, fps > 0 ? 1000 / fps : 0, detail.Low1PercentileFps, recent) { Detail = detail };
+            var result = new FrameStats(pid, ProcessName(pid), fps, fps > 0 ? 1000 / fps : 0, detail.Low1PercentileFps, recent) { Detail = detail };
+            _cachedRing = ring;
+            _cachedHead = copiedHead;
+            _cachedStats = result;
+            return result;
         }
         finally
         {
@@ -390,10 +457,31 @@ public sealed class FrameMonitor : IDisposable
             try { session.Dispose(); }
             catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { AppLog.Error("frames", ex); }
         }
-        if (thread != null && thread != Thread.CurrentThread && !thread.Join(ThreadStopWait))
+        bool joined = thread == null || thread == Thread.CurrentThread || thread.Join(ThreadStopWait);
+        if (!joined)
             AppLog.Error("frames", "A thread do ETW não terminou no tempo.");
-        _lastRing = null;
-        _lastPid = -1;
+        if (joined)
+        {
+            _lastRing = null;
+            _lastPid = -1;
+        }
+    }
+
+    /// <summary>Encerra eventuais sessões ETW órfãs no kernel ao fechar com erro ou queda inesperada.</summary>
+    public static void EmergencyStopSessions()
+    {
+        foreach (string name in new[] { SessionName, "tHgOptimization-Presentation" })
+        {
+            try
+            {
+                using var active = TraceEventSession.GetActiveSession(name);
+                active?.Stop(noThrow: true);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Debug("frames", ex);
+            }
+        }
     }
 
     public void Dispose()

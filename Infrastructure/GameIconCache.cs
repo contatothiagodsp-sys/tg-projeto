@@ -14,12 +14,37 @@ namespace ThgOptimization.Infrastructure;
 /// </summary>
 public static class GameIconCache
 {
+    public const int MaxEntries = 256;
     private static readonly ConcurrentDictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentQueue<string> Order = new();
+    private static readonly object EvictGate = new();
+
+    public static int Count => Cache.Count;
 
     public static ImageSource? Get(string? exePath)
     {
         if (string.IsNullOrWhiteSpace(exePath)) return null;
-        return Cache.GetOrAdd(exePath, Extract);
+        if (Cache.TryGetValue(exePath, out var existing)) return existing;
+        var extracted = Extract(exePath);
+        lock (EvictGate)
+        {
+            if (Cache.TryAdd(exePath, extracted))
+            {
+                Order.Enqueue(exePath);
+                while (Cache.Count > MaxEntries && Order.TryDequeue(out var oldest))
+                    Cache.TryRemove(oldest, out _);
+            }
+            return Cache.TryGetValue(exePath, out var cur) ? cur : extracted;
+        }
+    }
+
+    public static void Clear()
+    {
+        lock (EvictGate)
+        {
+            Cache.Clear();
+            while (Order.TryDequeue(out _)) { }
+        }
     }
 
     private static ImageSource? Extract(string path)

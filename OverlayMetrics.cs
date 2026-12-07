@@ -67,7 +67,7 @@ public static class OverlayMetrics
         return false;
     }
 
-    public static bool NeedsVram(IReadOnlySet<string> show) => show.Contains("vram_used");
+    public static bool NeedsVram(IReadOnlySet<string> show) => show.Contains("vram_used") || show.Contains("vram_pct");
     public static bool NeedsMemoryStatus(IReadOnlySet<string> show) => show.Contains("ram_used") || show.Contains("mem_pressure");
 }
 

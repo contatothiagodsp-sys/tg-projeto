@@ -32,9 +32,15 @@ public partial class MainWindow
     private List<ProRow> _proRows = new();
     private bool _gmPageInit;
 
-    /// <summary>Liga o motor do Modo Jogo apenas se AutoGameMode estiver ativado.</summary>
+    /// <summary>Liga o motor do Modo Jogo (sempre recupera pendências de crash anterior fora da UI, mesmo com AutoGameMode desligado).</summary>
     private void StartGameModeEngineIfEnabled()
     {
+        _ = Task.Run(() =>
+        {
+            Notifications.Restore(_settings);
+            ProcessPause.ResumeAll(_settings);
+            GameServices.Restart(_settings);
+        });
         if (_settings.AutoGameMode && _gm == null)
             StartGameModeEngine();
     }
@@ -46,9 +52,6 @@ public partial class MainWindow
     private async Task StartGameModeEngineAsync()
     {
         if (_gm != null) return;
-        Notifications.Restore(_settings); // o tHg fechou no meio de um jogo: devolve as notificações
-        ProcessPause.ResumeAll(_settings);   // e retoma os programas pausados
-        GameServices.Restart(_settings);     // e religa os serviços de disco
         _gm = new GameModeEngine(_settings) { CpuName = _cpuName };
         // O aviso de "jogo detectado" fica só na lista de eventos: aparecer na tela bem quando o jogo abre atrapalha.
         _gm.Notify += (title, text) => Dispatcher.BeginInvoke(() => Toast(title, text, "", quietInGame: !title.StartsWith("Modo Jogo encerrado", StringComparison.Ordinal)));
@@ -93,6 +96,16 @@ public partial class MainWindow
 
     private void InitGameMode()
     {
+        SyncGameModeControls();
+        UpdateGameModeStatus();
+        UpdateSessions();
+        _ = UpdateShaderSizeAsync();
+        if (!_gmPageInit) { _gmPageInit = true; _ = InitDriverProfilesAsync(); }
+    }
+
+    private void SyncGameModeControls()
+    {
+        if (GmCleanRam == null) return;
         GmCleanRam.IsChecked = _settings.GameModeCleanRam;
         GmPower.IsChecked = _settings.GameModePowerPlan;
         GmAffinity.IsChecked = _settings.GameModeAffinity;
@@ -123,31 +136,198 @@ public partial class MainWindow
                               : mask != null ? $"Prender o jogo nos núcleos mais rápidos para jogos: {what}"
                                            : "Prender o jogo nos núcleos mais rápidos (sem efeito nesta CPU: todos os núcleos são iguais)";
         GmAffinity.IsEnabled = mask != null;
-        UpdateGameModeStatus();
-        UpdateSessions();
-        _ = UpdateShaderSizeAsync();
-        if (!_gmPageInit) { _gmPageInit = true; _ = InitDriverProfilesAsync(); }
     }
 
     private void UpdateGameModeStatus()
     {
         GmStatus.Text = _gm?.Status ?? (_settings.AutoGameMode ? "Iniciando…" : "Desligado");
-        BtnGameMode.Content = _settings.AutoGameMode ? "DESLIGAR" : "LIGAR";
+        BtnGameMode.Content = _settings.AutoGameMode ? "DESATIVAR" : "ATIVAR MODO GAMER";
         UpdateProfileBadges();
+        UpdateGamerBoostVisuals();
     }
 
-    /// <summary>Selos dos perfis automáticos: o ativo em verde; CS2 e Valorant mostram se o registro já está pronto.</summary>
+    private bool _boostBusy;
+    private string _lastBoostPillKey = "";
+
+    private void UpdateGamerBoostVisuals()
+    {
+        bool on = _settings.AutoGameMode;
+        bool busy = _boostBusy;
+
+        if (BtnDashGamerBoost != null)
+        {
+            BtnDashGamerBoost.IsEnabled = !busy;
+            BtnDashGamerBoost.Content = busy ? "ATIVANDO…" : on ? "DESATIVAR MODO GAMER" : "ATIVAR MODO GAMER";
+        }
+        if (BtnGameMode != null)
+        {
+            BtnGameMode.IsEnabled = !busy;
+            BtnGameMode.Content = busy ? "ATIVANDO…" : on ? "DESATIVAR" : "ATIVAR MODO GAMER";
+        }
+        if (BtnValBoost != null)
+        {
+            BtnValBoost.IsEnabled = !busy;
+            BtnValBoost.Content = busy ? "ATIVANDO…" : on ? "2. REATIVAR / ATUALIZAR GAMER" : "2. ATIVAR MODO GAMER";
+        }
+        if (DashBoostPillText != null && DashBoostPill != null)
+        {
+            DashBoostPillText.Text = on ? "ATIVO" : "DESLIGADO";
+            DashBoostPillText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, on ? "Good" : "Muted");
+            DashBoostPill.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, on ? "GoodSoft" : "Hover");
+        }
+        if (DashBoostHeadline != null)
+        {
+            DashBoostHeadline.Text = on
+                ? (_gm?.Active == true ? $"Modo Gamer em ação · {_gm.ActiveGameName}" : "Modo Gamer ativo e pronto para jogar")
+                : "Ative o Modo Gamer com um clique";
+        }
+        if (DashBoostStatus != null && !busy && !on)
+        {
+            DashBoostStatus.Text = "Aplica os ajustes recomendados do Windows, Wi-Fi Boost, ProBalance, planos de energia, perfis competitivos e limpa a RAM em espera sem precisar configurar etapa por etapa.";
+        }
+
+        int onTweaks = _tweaks.Count(t => t.IsOn);
+        bool prep = CompetitiveProfiles.IsPrepared("cs2.exe") || CompetitiveProfiles.IsPrepared(CompetitiveProfiles.ValorantExe);
+        bool hasNv = _gpus.Any(g => g.Vendor == "NVIDIA");
+        bool x3d = WindowsTweaks.IsDualCcdX3D(_cpuName) || Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache;
+        string key = $"{on}|{onTweaks}|{_settings.GameModeCleanRam}|{_settings.GameModeProBalance}|{_settings.GameModeMaxRefresh}|{prep}|{hasNv}|{x3d}";
+        if (key == _lastBoostPillKey) return;
+        _lastBoostPillKey = key;
+
+        var items = new List<(string Label, bool Active)>
+        {
+            (onTweaks > 0 ? $"Windows ({onTweaks} ajustes)" : "Ajustes Windows", on && onTweaks > 0),
+            ("Wi-Fi Boost", on),
+            ("ProBalance + EcoQoS", on && (_settings.GameModeProBalance || _settings.GameModeEcoQos)),
+            ("RAM Standby", on && _settings.GameModeCleanRam),
+            ("Max Hz + Notificações", on && _settings.GameModeMaxRefresh),
+            ("Perfis IFEO", on && prep),
+        };
+        if (hasNv) items.Add(("Shader Cache NVIDIA", on));
+        if (x3d) items.Add(("Ryzen X3D seguro", on));
+
+        void Populate(System.Windows.Controls.WrapPanel? panel)
+        {
+            if (panel == null) return;
+            panel.Children.Clear();
+            foreach (var (lbl, active) in items)
+            {
+                var txt = new System.Windows.Controls.TextBlock
+                {
+                    Text = (active ? "✓ " : "• ") + lbl,
+                    FontSize = 11,
+                    FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                };
+                txt.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, active ? "Good" : "Muted");
+                var pill = new System.Windows.Controls.Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(9, 3, 9, 3),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    Child = txt,
+                };
+                pill.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, active ? "GoodSoft" : "Hover");
+                panel.Children.Add(pill);
+            }
+        }
+
+        Populate(DashBoostPills);
+        Populate(GmAutoPills);
+    }
+
+    private async Task ActivateGamerBoostAsync()
+    {
+        if (_boostBusy) return;
+        _boostBusy = true;
+        UpdateGamerBoostVisuals();
+        try
+        {
+            bool isLaptop = await Task.Run(() => GamerAudit.Power().HasBattery);
+            bool hasNv = _gpus.Any(g => g.Vendor == "NVIDIA");
+            bool elevated = SensorMonitor.IsElevated;
+            var report = await Task.Run(() => Core.Performance.GamerBoostOrchestrator.Execute(
+                _settings,
+                _tweaks,
+                _cpuName,
+                isLaptop,
+                hasNv,
+                elevated,
+                msg => Dispatcher.BeginInvoke(() =>
+                {
+                    if (DashBoostStatus != null) DashBoostStatus.Text = msg;
+                    if (GmBoostSummary != null) { GmBoostSummary.Text = msg; GmBoostSummary.Visibility = Visibility.Visible; }
+                })));
+
+            if (_gm == null) await StartGameModeEngineAsync();
+            SyncGameModeControls();
+            await RefreshTweakStatesAsync();
+            await RunTurboAuditAsync();
+
+            if (DashBoostStatus != null) DashBoostStatus.Text = report.Summary;
+            if (GmBoostSummary != null)
+            {
+                GmBoostSummary.Text = report.Summary + (report.Notes.Count > 0 ? " (" + string.Join("; ", report.Notes) + ")" : "");
+                GmBoostSummary.Visibility = Visibility.Visible;
+            }
+            UpdateGameModeStatus();
+            UpdateQuickValidatorView();
+            Toast("Modo Gamer ativado", report.Summary, "");
+        }
+        finally
+        {
+            _boostBusy = false;
+            UpdateGamerBoostVisuals();
+        }
+    }
+
+    private async Task DeactivateGamerBoostAsync()
+    {
+        if (_boostBusy) return;
+        _boostBusy = true;
+        UpdateGamerBoostVisuals();
+        try
+        {
+            _settings.AutoGameMode = false;
+            _settings.Save();
+            _gmTimer?.Stop();
+            _gmTimer = null;
+            var oldGm = _gm;
+            _gm = null;
+            if (oldGm != null) await Task.Run(oldGm.Dispose);
+            if (GmBoostSummary != null) GmBoostSummary.Visibility = Visibility.Collapsed;
+            UpdateGameModeStatus();
+            UpdateSideStatus();
+            Toast("Modo Gamer", "Modo Gamer desativado.", "");
+        }
+        finally
+        {
+            _boostBusy = false;
+            UpdateGamerBoostVisuals();
+        }
+    }
+
+    private AutoProfile? _lastBadgeActive = (AutoProfile)(-1);
+    private bool? _lastBadgeAuto, _lastBadgeCs2, _lastBadgeVal;
+
+    /// <summary>Selos dos perfis automáticos: só reconstroi controles quando algo realmente mudou.</summary>
     private void UpdateProfileBadges()
     {
         var active = _gm?.ActiveProfile;
+        bool autoOn = _settings.AutoGameMode;
+        bool cs2Prep = CompetitiveProfiles.IsPrepared("cs2.exe");
+        bool valPrep = CompetitiveProfiles.IsPrepared(CompetitiveProfiles.ValorantExe);
+        if (active == _lastBadgeActive && autoOn == _lastBadgeAuto && cs2Prep == _lastBadgeCs2 && valPrep == _lastBadgeVal)
+            return;
+        _lastBadgeActive = active; _lastBadgeAuto = autoOn; _lastBadgeCs2 = cs2Prep; _lastBadgeVal = valPrep;
+
         GmProfileBadges.Children.Clear();
         foreach (var p in new[] { AutoProfile.Cs2, AutoProfile.Valorant, AutoProfile.Lol, AutoProfile.Universal })
         {
             string state = p == active ? "ATIVO"
                 : p switch
                 {
-                    AutoProfile.Cs2 => CompetitiveProfiles.IsPrepared("cs2.exe") ? "pronto" : "pronto · registro na 1ª partida",
-                    AutoProfile.Valorant => CompetitiveProfiles.IsPrepared(CompetitiveProfiles.ValorantExe) ? "pronto" : "pronto · registro na 1ª partida",
+                    AutoProfile.Cs2 => cs2Prep ? "pronto" : "pronto · registro na 1ª partida",
+                    AutoProfile.Valorant => valPrep ? "pronto" : "pronto · registro na 1ª partida",
                     _ => "pronto",
                 };
             var text = new System.Windows.Controls.TextBlock { Text = $"{CompetitiveProfiles.Label(p)} · {state}", FontSize = 12, FontWeight = p == active ? FontWeights.Bold : FontWeights.SemiBold };
@@ -159,8 +339,8 @@ public partial class MainWindow
         }
         GmProfileText.Text = active is AutoProfile a
             ? $"Ativo agora: {CompetitiveProfiles.Label(a)}. {CompetitiveProfiles.Description(a)}"
-            : _settings.AutoGameMode ? "Nenhum jogo aberto. Passe o mouse num perfil para ver o que ele faz."
-                                     : "Ligue o Modo Jogo automático para os perfis entrarem sozinhos quando o jogo abrir.";
+            : autoOn ? "Nenhum jogo aberto. Passe o mouse num perfil para ver o que ele faz."
+                     : "Ligue o Modo Jogo automático para os perfis entrarem sozinhos quando o jogo abrir.";
     }
 
     private async void BtnProfPrepare_Click(object sender, RoutedEventArgs e)
@@ -187,13 +367,22 @@ public partial class MainWindow
         }, ex => Toast("Perfis automáticos", "Não foi possível restaurar: " + Err(ex), ""));
     }
 
-    private void BtnGameMode_Click(object sender, RoutedEventArgs e)
+    private async void BtnGamerBoost_Click(object sender, RoutedEventArgs e) =>
+        await Infrastructure.UiGuard.RunAsync("gamemode", async () =>
     {
-        _settings.AutoGameMode = !_settings.AutoGameMode;
-        _settings.Save();
-        StartGameModeEngineIfEnabled();
-        UpdateGameModeStatus();
-    }
+        // Na etapa 2 do Validador, reexecuta a ativação/reforço se o usuário clicar para garantir tudo aplicado antes de medir depois.
+        if (_settings.AutoGameMode && !ReferenceEquals(sender, BtnValBoost))
+            await DeactivateGamerBoostAsync();
+        else
+            await ActivateGamerBoostAsync();
+    }, ex => Toast("Modo Gamer", "Não foi possível concluir: " + Err(ex), ""));
+
+    private async void BtnGameMode_Click(object sender, RoutedEventArgs e) =>
+        await Infrastructure.UiGuard.RunAsync("gamemode", async () =>
+    {
+        if (_settings.AutoGameMode) await DeactivateGamerBoostAsync();
+        else await ActivateGamerBoostAsync();
+    }, ex => Toast("Modo Gamer", "Não foi possível concluir: " + Err(ex), ""));
 
     private void GmOption_Click(object sender, RoutedEventArgs e)
     {

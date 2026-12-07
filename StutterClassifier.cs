@@ -34,18 +34,24 @@ public sealed record FrameStatistics(int Frames, double Seconds, double AvgFps, 
     /// <summary>Calcula tudo a partir dos frametimes. Ordena o vetor recebido no lugar: quem chama passa um buffer próprio.</summary>
     public static FrameStatistics FromFrameTimes(Span<double> frameTimes, double instantFps = 0)
     {
-        if (frameTimes.Length == 0) return new FrameStatistics(0, 0, 0, instantFps, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, new int[HistogramLimits.Length + 1]);
+        if (frameTimes.Length == 0) return Empty(instantFps);
+        frameTimes.Sort();
+        return FromSortedFrameTimes(frameTimes, instantFps);
+    }
+
+    /// <summary>Versão sem reordenar quando o vetor já foi ordenado por quem chamou.</summary>
+    public static FrameStatistics FromSortedFrameTimes(ReadOnlySpan<double> s, double instantFps = 0)
+    {
+        if (s.Length == 0) return Empty(instantFps);
         double sum = 0;
         var histogram = new int[HistogramLimits.Length + 1];
-        foreach (double ft in frameTimes)
+        foreach (double ft in s)
         {
             sum += ft;
             int bucket = 0;
             while (bucket < HistogramLimits.Length && ft > HistogramLimits[bucket]) bucket++;
             histogram[bucket]++;
         }
-        frameTimes.Sort();
-        ReadOnlySpan<double> s = frameTimes;
         double p50 = Percentile(s, 0.50), p99 = Percentile(s, 0.99), p999 = Percentile(s, 0.999);
         double limit = Math.Max(p50 * StutterMedianFactor, StutterMinMs);
         int stutters = 0;
@@ -54,6 +60,9 @@ public sealed record FrameStatistics(int Frames, double Seconds, double AvgFps, 
                                    p99 > 0 ? 1000 / p99 : 0, p999 > 0 ? 1000 / p999 : 0, LowAverageFps(s, 0.01), LowAverageFps(s, 0.001),
                                    sum / s.Length, p50, Percentile(s, 0.90), Percentile(s, 0.95), p99, p999, s[^1], stutters, histogram);
     }
+
+    private static FrameStatistics Empty(double instantFps) =>
+        new(0, 0, 0, instantFps, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, new int[HistogramLimits.Length + 1]);
 
     public double StuttersPerMinute => Seconds > 0 ? Stutters * 60 / Seconds : 0;
 }
@@ -112,15 +121,28 @@ public static class StutterClassifier
     private const int IsolationFrames = 5;
 
     /// <param name="times">Instante de cada frame (ms), em ordem.</param>
-    public static StutterReport Classify(IReadOnlyList<double> times, StutterCriteria? criteria = null, IReadOnlyList<MemorySample>? memory = null)
+    public static StutterReport Classify(IReadOnlyList<double> times, StutterCriteria? criteria = null, IReadOnlyList<MemorySample>? memory = null,
+                                         double[]? precomputedFrameTimes = null, double? knownMedian = null)
     {
         var c = criteria ?? new StutterCriteria();
         if (times.Count < 3) return new StutterReport(StutterVerdict.None, 0, 0, 0, 0, 0, 0, false);
-        var ft = new double[times.Count - 1];
-        for (int i = 0; i < ft.Length; i++) ft[i] = times[i + 1] - times[i];
-        var sorted = (double[])ft.Clone();
-        Array.Sort(sorted);
-        double median = FrameStatistics.Percentile(sorted, 0.5);
+        double[] ft;
+        if (precomputedFrameTimes != null && precomputedFrameTimes.Length == times.Count - 1)
+            ft = precomputedFrameTimes;
+        else
+        {
+            ft = new double[times.Count - 1];
+            for (int i = 0; i < ft.Length; i++) ft[i] = Math.Max(0, times[i + 1] - times[i]);
+        }
+        double median;
+        if (knownMedian is double km)
+            median = km;
+        else
+        {
+            var sorted = (double[])ft.Clone();
+            Array.Sort(sorted);
+            median = FrameStatistics.Percentile(sorted, 0.5);
+        }
         double spikeLimit = Math.Max(c.SpikeMedianFactor * median, c.SpikeMinMs);
 
         int high = 0;

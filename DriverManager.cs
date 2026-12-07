@@ -304,6 +304,11 @@ public static class DriverManager
             using var req = new HttpRequestMessage(HttpMethod.Get, page);
             req.Headers.Referrer = new Uri("https://www.amd.com/");
             using var resp = await Http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                g.Message = $"AMD: o site respondeu HTTP {(int)resp.StatusCode}. Abra a página oficial do seu modelo.";
+                return;
+            }
             string html = await resp.Content.ReadAsStringAsync(ct);
             var hit = Regex.Match(html, @"https://drivers\.amd\.com/drivers/[^""'\s<>\\]*win11[^""'\s<>\\]*\.exe", RegexOptions.IgnoreCase);
             if (!hit.Success) hit = Regex.Match(html, @"https://drivers\.amd\.com/drivers/[^""'\s<>\\]*\.exe", RegexOptions.IgnoreCase);
@@ -439,7 +444,24 @@ public static class DriverManager
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Referrer = new Uri("https://www.amd.com/");
         using var resp = await Http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadAsStringAsync(ct);
+    }
+
+    /// <summary>Confere somente leitura (não apaga o arquivo em caso de falha): uso em DLLs de driver no System32.</summary>
+    internal static bool HasPublisher(string path, string publisher)
+    {
+        try
+        {
+            if (CorsairSdkInstaller.WinVerifyTrustFile(path) != 0) return false;
+#pragma warning disable SYSLIB0057
+            using var cert = X509Certificate.CreateFromSignedFile(path);
+            using var cert2 = new X509Certificate2(cert);
+            string signer = cert2.Subject;
+#pragma warning restore SYSLIB0057
+            return PublisherMatches(signer, publisher, publisher + ", Inc.", publisher + " Corporation", publisher + " Inc.");
+        }
+        catch { return false; }
     }
 
     /// <summary>Exige assinatura válida do fabricante (O= ou CN= exatos). Se falhar, apaga o arquivo e lança exceção.</summary>
@@ -541,32 +563,65 @@ public static class DriverManager
     public static Task<List<WuDriver>> SearchWindowsUpdateAsync() => Task.Run(() =>
     {
         var list = new List<WuDriver>();
-        dynamic session = NewCom("Microsoft.Update.Session");
-        dynamic searcher = session.CreateUpdateSearcher();
-        dynamic result = searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0");
-        foreach (dynamic u in result.Updates)
-            list.Add(new WuDriver { Title = (string)u.Title, SizeBytes = (long)Convert.ToInt64(u.MaxDownloadSize), Update = u });
-        return list;
+        dynamic? session = null, searcher = null, result = null;
+        try
+        {
+            session = NewCom("Microsoft.Update.Session");
+            searcher = session.CreateUpdateSearcher();
+            result = searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0");
+            foreach (dynamic u in result.Updates)
+                list.Add(new WuDriver { Title = (string)u.Title, SizeBytes = (long)Convert.ToInt64(u.MaxDownloadSize), Update = u });
+            return list;
+        }
+        finally
+        {
+            ReleaseCom(result);
+            ReleaseCom(searcher);
+            ReleaseCom(session);
+        }
     });
 
     public static Task<string> InstallWindowsUpdateAsync(List<WuDriver> items, Action<string> progress) => Task.Run(() =>
     {
-        dynamic session = NewCom("Microsoft.Update.Session");
-        dynamic coll = NewCom("Microsoft.Update.UpdateColl");
-        foreach (var d in items) { dynamic u = d.Update!; try { u.AcceptEula(); } catch { } coll.Add(u); }
-        progress("Baixando drivers do Windows Update…");
-        dynamic dl = session.CreateUpdateDownloader();
-        dl.Updates = coll;
-        dl.Download();
-        progress("Instalando…");
-        dynamic inst = session.CreateUpdateInstaller();
-        inst.Updates = coll;
-        dynamic res = inst.Install();
-        int code = (int)res.ResultCode; // 2 = sucesso, 3 = sucesso com erros
-        bool reboot = (bool)res.RebootRequired;
-        string r = code is 2 or 3 ? "Instalação concluída." : $"Instalação terminou com código {code}.";
-        return r + (reboot ? " Reinicie o PC para finalizar." : "");
+        dynamic? session = null, coll = null, dl = null, inst = null, res = null;
+        try
+        {
+            session = NewCom("Microsoft.Update.Session");
+            coll = NewCom("Microsoft.Update.UpdateColl");
+            foreach (var d in items) { dynamic u = d.Update!; try { u.AcceptEula(); } catch { } coll.Add(u); }
+            progress("Baixando drivers do Windows Update…");
+            dl = session.CreateUpdateDownloader();
+            dl.Updates = coll;
+            dl.Download();
+            progress("Instalando…");
+            inst = session.CreateUpdateInstaller();
+            inst.Updates = coll;
+            res = inst.Install();
+            int code = (int)res.ResultCode; // 2 = sucesso, 3 = sucesso com erros
+            bool reboot = (bool)res.RebootRequired;
+            string r = code is 2 or 3 ? "Instalação concluída." : $"Instalação terminou com código {code}.";
+            return r + (reboot ? " Reinicie o PC para finalizar." : "");
+        }
+        finally
+        {
+            foreach (var d in items) ReleaseCom(d.Update);
+            ReleaseCom(res);
+            ReleaseCom(inst);
+            ReleaseCom(dl);
+            ReleaseCom(coll);
+            ReleaseCom(session);
+        }
     });
+
+    private static void ReleaseCom(object? obj)
+    {
+        try
+        {
+            if (obj != null && System.Runtime.InteropServices.Marshal.IsComObject(obj))
+                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(obj);
+        }
+        catch { }
+    }
 
     // ------------------------------------------------------------------ Backup
 

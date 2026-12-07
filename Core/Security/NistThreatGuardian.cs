@@ -645,9 +645,12 @@ public static class NistThreatGuardian
         using var k = Registry.CurrentUser.CreateSubKey(path);
         if (!settings.TweakBackup.ContainsKey("guardian.proxy"))
             settings.TweakBackup["guardian.proxy"] = k.GetValue("ProxyEnable") is int prev ? $"d:{prev}" : "<ausente>";
+        if (!settings.TweakBackup.ContainsKey("guardian.proxy.pac"))
+            settings.TweakBackup["guardian.proxy.pac"] = k.GetValue("AutoConfigURL") is string pac && !string.IsNullOrWhiteSpace(pac) ? $"s:{pac}" : "<ausente>";
         k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+        k.DeleteValue("AutoConfigURL", throwOnMissingValue: false);
         settings.Save();
-        return "Proxy de usuário desativado (backup salvo: use Desfazer se precisar restaurar).";
+        return "Proxy e script automático (PAC) do usuário desativados (backup salvo: use Desfazer se precisar restaurar).";
     }
 
     // ================================================================== iphlpapi GetExtendedTcpTable (Zero WMI / Zero processo externo)
@@ -782,6 +785,14 @@ public static class NistThreatGuardian
     internal static bool IsPublicIpv6(ReadOnlySpan<byte> addr)
     {
         if (addr.Length != 16) return false;
+        // IPv4-mapped IPv6 (::ffff:a.b.c.d): classifica usando as regras reais de IPv4.
+        bool isV4Mapped = true;
+        for (int i = 0; i < 10; i++) if (addr[i] != 0) { isV4Mapped = false; break; }
+        if (isV4Mapped && addr[10] == 0xFF && addr[11] == 0xFF)
+        {
+            uint v4 = (uint)(addr[12] | (addr[13] << 8) | (addr[14] << 16) | (addr[15] << 24));
+            return IsPublicIpv4(v4);
+        }
         bool allZeroExceptLast = true;
         for (int i = 0; i < 15; i++) if (addr[i] != 0) { allZeroExceptLast = false; break; }
         if (allZeroExceptLast && addr[15] <= 1) return false; // :: e ::1

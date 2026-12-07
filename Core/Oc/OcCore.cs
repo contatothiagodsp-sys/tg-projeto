@@ -194,11 +194,21 @@ public abstract class OverclockProviderBase : IOverclockProvider
             if (OcLimits.CheckTelemetry(Vendor, ReadTelemetry()) is string limit) return new(OcStatus.RejectedByLimit, limit);
             if (BlockWrite() is string blocked) return new(OcStatus.RejectedByLimit, blocked);
             if (ReadValue() is not int current) return new(OcStatus.Failed, "Não foi possível ler o valor atual: nada foi alterado.");
+            bool hadBaseline = _baseline != null;
             _baseline ??= current;
 
-            if (WriteValue(request.Value) is string error) return new(OcStatus.Failed, error + UndoFailedAttempt());
+            if (WriteValue(request.Value) is string error)
+            {
+                string undo = UndoFailedAttempt();
+                if (!hadBaseline && undo.Length == 0) _baseline = null;
+                return new(OcStatus.Failed, error + undo);
+            }
             if (ReadValue() != request.Value)
-                return new(OcStatus.Failed, "O valor lido depois de gravar é diferente do pedido: ajuste desfeito." + UndoFailedAttempt());
+            {
+                string undo = UndoFailedAttempt();
+                if (!hadBaseline && undo.Length == 0) _baseline = null;
+                return new(OcStatus.Failed, "O valor lido depois de gravar é diferente do pedido: ajuste desfeito." + undo);
+            }
             return new(OcStatus.Applied, $"Valor {request.Value} aplicado.");
         }
     }

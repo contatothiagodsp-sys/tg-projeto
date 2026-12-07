@@ -172,11 +172,10 @@ public sealed class SensorMonitor : IDisposable
     public float? GpuCoreLoad { get; private set; }
 
     /// <summary>Lê só a placa-mãe sem passar pelos discos: o barramento fora da janela, a lista de sensores na janela. Chamado da janela.</summary>
-    public async Task RefreshMotherboardAsync()
-    {
-        if (!_open) return;
-        Apply(await Task.Run(() => Poll(h => h.HardwareType == HardwareType.Motherboard, includesCpu: false)));
-    }
+    public Task RefreshMotherboardAsync() =>
+        !_open ? Task.CompletedTask : _refreshGate.RunAsync(light: false,
+            () => Task.Run(() => Poll(h => h.HardwareType == HardwareType.Motherboard, includesCpu: false)),
+            result => { if (_open) Apply(result); });
 
     /// <summary>
     /// Leitura do motor de fans, de qualquer thread e sem tocar na lista de sensores (ela é da janela). Atualiza só o hardware pedido
@@ -246,6 +245,8 @@ public sealed class SensorMonitor : IDisposable
     private readonly object _hw = new();
 
     public ObservableCollection<SensorRow> Rows { get; } = new();
+    /// <summary>Cópia segura (tirada na thread da janela) para leitura em background sem corrida com Rows.Add/Remove.</summary>
+    public SensorRow[] RowsSnapshot() => Rows.ToArray();
     public bool IsOpen => _open;
 
     public SensorMonitor()
@@ -387,11 +388,10 @@ public sealed class SensorMonitor : IDisposable
         try { hw.Update(); }
         catch (Exception ex) { failures++; Infrastructure.AppLog.Debug("sensores", ex); }
 
-        try
-        {
-            foreach (var s in hw.Sensors) list.Add(Read(hw, s, ref failures));
-            foreach (var sub in hw.SubHardware) Collect(sub, list, ref failures);
-        }
+        try { foreach (var s in hw.Sensors) list.Add(Read(hw, s, ref failures)); }
+        catch (Exception ex) { failures++; Infrastructure.AppLog.Debug("sensores", ex); }
+
+        try { foreach (var sub in hw.SubHardware) Collect(sub, list, ref failures); }
         catch (Exception ex) { failures++; Infrastructure.AppLog.Debug("sensores", ex); }
     }
 
@@ -464,8 +464,7 @@ public sealed class SensorMonitor : IDisposable
         bool unavailable = IsUnavailable(type, rawValue, failed);
         float? value = unavailable ? null : rawValue;
         {
-            // Saídas de fan (Control) seguem o caminho completo: lá elas entram na lista das curvas.
-            if (type != SensorType.Control && _bySensor.TryGetValue(s, out var row))
+            if (_bySensor.TryGetValue(s, out var row))
             {
                 row.Update(value, min, max, unavailable);
                 return;
@@ -493,7 +492,7 @@ public sealed class SensorMonitor : IDisposable
                 var rpm = hw.Sensors.FirstOrDefault(f => f.SensorType == SensorType.Fan && f.Index == s.Index);
                 _controls[id] = new FanOutput(id, hw.Name, s.Name,
                     v => { lock (_hw) control.SetSoftware(v); }, () => { lock (_hw) control.SetDefault(); },
-                    () => rpm?.Value is float r && r > 0 ? $"{r:0} RPM" : "sem leitura de RPM",
+                    () => { float? r; lock (_hw) r = rpm?.Value; return r is > 0 ? $"{r:0} RPM" : "sem leitura de RPM"; },
                     control.MinSoftwareValue, control.MaxSoftwareValue);
             }
         }

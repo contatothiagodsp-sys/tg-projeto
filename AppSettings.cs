@@ -117,8 +117,8 @@ public sealed class AppSettings
     public bool GameModePowerPlan { get; set; } = true;
     public bool GameModeAffinity { get; set; }
     public bool GameModeCloseApps { get; set; }
-    /// <summary>Timer do Windows em 0,5 ms enquanto o jogo roda.</summary>
-    public bool GameModeTimer { get; set; } = true;
+    /// <summary>Timer do Windows em 0,5 ms enquanto o jogo roda (opt-in pelo ajuste competitivo).</summary>
+    public bool GameModeTimer { get; set; }
     /// <summary>Notificações do Windows silenciadas durante o jogo.</summary>
     public bool GameModeQuiet { get; set; } = true;
     /// <summary>Monitor na taxa máxima quando o jogo abre.</summary>
@@ -170,6 +170,9 @@ public sealed class AppSettings
     public List<Core.Benchmark.BenchmarkSession> BenchLabSessions { get; set; } = new();
     /// <summary>Comparações do Performance Lab (máximo 50), uma por teste.</summary>
     public List<Core.Benchmark.AbComparison> AbComparisons { get; set; } = new();
+    /// <summary>Medições do Validador Rápido (Antes × Depois) na página Bench.</summary>
+    public Core.Benchmark.QuickValidationSnapshot? QuickValidationBefore { get; set; }
+    public Core.Benchmark.QuickValidationSnapshot? QuickValidationAfter { get; set; }
     /// <summary>Teste aberto no Lab: fechar o app no meio não perde as capturas já feitas.</summary>
     public string? BenchLabExperimentId { get; set; }
     /// <summary>Modificadores do atalho de captura do Lab (MOD_*). 0 = padrão Ctrl+Shift; 0x8000 = nenhum.</summary>
@@ -332,6 +335,9 @@ public sealed class AppSettings
     // O Modo Jogo salva de uma tarefa de fundo: uma gravação por vez. A mesma trava protege as coleções contra a cópia feita para gravar.
     internal static readonly object SaveLock = new();
     private static readonly object IoLock = new();
+    private readonly object _debounceGate = new();
+    private System.Threading.Timer? _saveTimer;
+    private bool _savePending;
     // Uma instância só: opções novas a cada Save refazem o cache de tipos do serializador.
     private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
 
@@ -404,8 +410,37 @@ public sealed class AppSettings
         return JsonSerializer.Serialize(copy, SaveOptions);
     }
 
+    /// <summary>Agenda gravação com debounce (agrupa alterações rápidas de sliders/controles na UI).</summary>
+    public void RequestSave(int delayMs = 350)
+    {
+        lock (_debounceGate)
+        {
+            _savePending = true;
+            _saveTimer ??= new System.Threading.Timer(_ => FlushSave(), null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            _saveTimer.Change(Math.Max(50, delayMs), System.Threading.Timeout.Infinite);
+        }
+    }
+
+    /// <summary>Garante que qualquer gravação pendente agendada por RequestSave foi escrita no disco.</summary>
+    public void FlushSave()
+    {
+        lock (_debounceGate)
+        {
+            _saveTimer?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            if (!_savePending) return;
+            _savePending = false;
+        }
+        try { Save(); }
+        catch (Exception ex) { Infrastructure.AppLog.Error("settings", ex); }
+    }
+
     public void Save()
     {
+        lock (_debounceGate)
+        {
+            _savePending = false;
+            _saveTimer?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+        }
         AppSettings copy;
         lock (SaveLock) copy = Snapshot();
         lock (IoLock)

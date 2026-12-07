@@ -16,11 +16,12 @@ public class SchedulerTweakTests
     [Fact]
     public void Item_w32_aparece_com_valor_atual()
     {
-        var check = SchedulerTweak.BuildW32Check(0x26, hasBackup: false);
+        var check = SchedulerTweak.BuildW32Check(0x2A, hasBackup: false);
         Assert.Equal("comp.scheduler.measure", check.Id);
         Assert.Equal(CheckLevel.Info, check.Level);
-        Assert.Contains("0x26", check.Found);
-        Assert.Equal("APLICAR 0x2A", check.SecondaryLabel);
+        Assert.Contains("0x2A", check.Found);
+        Assert.Equal("APLICAR 0x26", check.SecondaryLabel);
+        Assert.Empty(SchedulerTweak.BuildW32Check(0x26, false).SecondaryLabel);
     }
 
     [Fact]
@@ -36,7 +37,7 @@ public class SchedulerTweakTests
     [Fact]
     public void Itens_sao_guia_e_nunca_correcao_automatica()
     {
-        foreach (var check in new[] { SchedulerTweak.BuildW32Check(0x26, false), SchedulerTweak.BuildGpuCheck(4, false) })
+        foreach (var check in new[] { SchedulerTweak.BuildW32Check(0x2A, false), SchedulerTweak.BuildGpuCheck(4, false) })
         {
             Assert.Equal(FixKind.Bios, check.Fix);
             Assert.Null(check.AutoFix);
@@ -47,27 +48,27 @@ public class SchedulerTweakTests
     [Fact]
     public void AutoFix_de_w32_exige_confirmacao()
     {
-        var cell = new FakeCell { Value = 0x26 };
+        var cell = new FakeCell { Value = 0x2A };
         var s = new AppSettings();
-        Assert.NotEmpty(SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x2A, confirmed: false, cell, s));
+        Assert.NotEmpty(SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x26, confirmed: false, cell, s));
         Assert.Equal(0, cell.Writes);
         Assert.Empty(s.TweakBackup);
 
-        Assert.Empty(SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x2A, confirmed: true, cell, s));
-        Assert.Equal(0x2A, cell.Value);
-        Assert.Equal("d:38", s.TweakBackup[SchedulerTweak.W32Backup]);
+        Assert.Empty(SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x26, confirmed: true, cell, s));
+        Assert.Equal(0x26, cell.Value);
+        Assert.Equal("d:42", s.TweakBackup[SchedulerTweak.W32Backup]);
     }
 
     [Fact]
     public void Restaurar_de_w32_devolve_valor_anterior()
     {
-        var cell = new FakeCell { Value = 0x26 };
+        var cell = new FakeCell { Value = 0x2A };
         var s = new AppSettings();
-        SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x2A, true, cell, s);
+        SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x26, true, cell, s);
         SchedulerTweak.Apply(SchedulerTweak.W32Backup, 0x18, true, cell, s); // aplicar de novo não apaga o original
 
         Assert.True(SchedulerTweak.Restore(SchedulerTweak.W32Backup, cell, s));
-        Assert.Equal(0x26, cell.Value);
+        Assert.Equal(0x2A, cell.Value);
         Assert.False(s.TweakBackup.ContainsKey(SchedulerTweak.W32Backup));
     }
 

@@ -121,16 +121,16 @@ public static unsafe class CpuTopologyReader
     public static CpuTopologySnapshot Build(IReadOnlyList<LogicalCpu> cpus, IReadOnlyList<(ushort Group, ulong Mask, ulong Size)> l3, string vendor = "")
     {
         var caches = new List<CacheDomain>();
-        foreach (var id in cpus.Select(c => c.CacheId).Distinct())
+        foreach (var key in cpus.Select(c => (c.Group, c.CacheId)).Distinct())
         {
             ulong size = 0;
             foreach (var cpu in cpus)
             {
-                if (cpu.CacheId != id || cpu.Index >= 64) continue;
+                if (cpu.Group != key.Group || cpu.CacheId != key.CacheId || cpu.Index >= 64) continue;
                 foreach (var cache in l3)
                     if (cache.Group == cpu.Group && (cache.Mask & (1UL << cpu.Index)) != 0) size = Math.Max(size, cache.Size);
             }
-            caches.Add(new CacheDomain(id, size));
+            caches.Add(new CacheDomain(key.CacheId, size));
         }
         return new CpuTopologySnapshot(cpus, caches, vendor);
     }

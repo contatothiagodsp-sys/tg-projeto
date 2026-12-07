@@ -23,6 +23,7 @@ public partial class MainWindow
         if (key == _ovGameKey) return;
         _ovGameKey = key;
         _ovEffective = null;
+        if (_overlayTimer != null) _overlayTimer.Interval = MonitorProfiles.Interval(Profile);
         ApplyOverlayOptions();
         UpdateOverlayGameCard();
     }
@@ -214,7 +215,7 @@ public partial class MainWindow
     {
         var show = OvEffective;
         // A amostra percorre os sensores e consulta o driver de vídeo: só se algum item escolhido depende dela.
-        var s = OverlayMetrics.NeedsLoadSample(show) ? BottleneckAnalyzer.Sample(_monitor, _gpus.FirstOrDefault(), f) : null;
+        var s = OverlayMetrics.NeedsLoadSample(show) ? BottleneckAnalyzer.Sample(_monitor, _gpus.FirstOrDefault(), f, CurrentGpuSnapshot()) : null;
         // Listas reaproveitadas a cada quadro: OverlayWindow.Update copia os textos antes da próxima chamada.
         var lines = _ovLineCache;
         lines.Clear();

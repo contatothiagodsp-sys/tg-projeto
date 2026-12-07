@@ -58,8 +58,8 @@ public sealed class ReferenceBenchmarks
             if (!Regex.IsMatch(name, $@"(?<![\w]){Regex.Escape(key)}(?![\w])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
             if (best == null || key.Length > best.Length) best = key;
         }
-        // Se sobra algo depois da chave que muda o modelo ("RX 9070" em "RX 9070 XT"), a chave não serve.
-        if (best != null && Regex.IsMatch(name, $@"(?<![\w]){Regex.Escape(best)}\s+(XT|XTX|Ti|Super|X3D|GRE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return null;
+        // Se sobra algo depois da chave que muda o modelo ("RX 9070" em "RX 9070 XT" ou "RTX 4070 Laptop"), a chave não serve.
+        if (best != null && Regex.IsMatch(name, $@"(?<![\w]){Regex.Escape(best)}\s+(XT|XTX|Ti|Super|X3D|GRE|Laptop|Mobile|Max-Q|SE|LE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return null;
         return best;
     }
 

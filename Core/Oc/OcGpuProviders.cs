@@ -146,6 +146,8 @@ public sealed unsafe class AmdAdlxOverdriveTransport : IAmdOverdriveTransport, I
         if (!System.IO.File.Exists(path)) return Fail("O driver AMD (amdadlx64.dll) não está instalado.");
         int trust = CorsairSdkInstaller.WinVerifyTrustFile(path);
         if (trust != 0) return Fail($"A assinatura de {Dll} não confere (0x{trust:X8}): não foi carregada.");
+        if (!DriverManager.HasPublisher(path, "Advanced Micro Devices"))
+            return Fail($"O fabricante da assinatura de {Dll} não é Advanced Micro Devices: não foi carregada.");
         if (!NativeLibrary.TryLoad(path, out _library)) return Fail($"Não deu para carregar {Dll}.");
         if (NativeLibrary.TryGetExport(_library, "ADLXQueryFullVersion", out _queryVersion)
             && NativeLibrary.TryGetExport(_library, "ADLXInitialize", out _initialize)
@@ -157,7 +159,7 @@ public sealed unsafe class AmdAdlxOverdriveTransport : IAmdOverdriveTransport, I
 
     private bool FindGpu()
     {
-        nint services, performance, list;
+        nint services = 0, performance = 0, list = 0;
         if (!Ok(((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(_system, SystemGetTuningServices))(_system, &services)) || services == 0)
             return Fail("O driver não oferece ajuste de GPU.");
         _tuningServices = services;
@@ -171,7 +173,7 @@ public sealed unsafe class AmdAdlxOverdriveTransport : IAmdOverdriveTransport, I
             uint begin = ((delegate* unmanaged[Stdcall]<nint, uint>)Slot(list, ListBegin))(list);
             for (uint i = begin; i < begin + size; i++)
             {
-                nint gpu;
+                nint gpu = 0;
                 if (!Ok(((delegate* unmanaged[Stdcall]<nint, uint, nint*, int>)Slot(list, ListAtGpu))(list, i, &gpu)) || gpu == 0) continue;
                 if (TryManualTuning(gpu, out nint manual))
                 {
@@ -195,7 +197,7 @@ public sealed unsafe class AmdAdlxOverdriveTransport : IAmdOverdriveTransport, I
         byte supported = 0;
         if (!Ok(((delegate* unmanaged[Stdcall]<nint, nint, byte*, int>)Slot(_tuningServices, TuningIsManualGfxSupported))(_tuningServices, gpu, &supported)) || supported == 0)
             return false;
-        nint generic;
+        nint generic = 0;
         if (!Ok(((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)Slot(_tuningServices, TuningGetManualGfx))(_tuningServices, gpu, &generic)) || generic == 0)
             return false;
         nint specific = 0;

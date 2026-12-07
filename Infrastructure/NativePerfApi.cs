@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -21,6 +22,10 @@ public static class NativePerfApi
         try { return NtQueryTimerResolution(out uint max, out uint min, out uint cur) == 0 ? new TimerResolution(max, min, cur) : null; }
         catch { return null; }
     }
+
+    /// <summary>Resolução atual do timer do sistema em milissegundos (ex.: 15,625 ms ou 0,5 ms).</summary>
+    public static double? QueryTimerResolutionMs() =>
+        QueryTimer() is { } t ? t.Current / 10_000.0 : null;
 
     /// <summary>Chamada crua, com o NTSTATUS: é o que WindowsTimerResolutionLease usa para registrar a recusa do Windows.</summary>
     internal static int NtQueryTimer(out uint coarsest, out uint finest, out uint current) => NtQueryTimerResolution(out coarsest, out finest, out current);
@@ -55,6 +60,16 @@ public static class NativePerfApi
         catch (Exception ex) { error = ex.Message; return false; }
     }
 
+    private static readonly ConcurrentDictionary<string, bool> EnabledPrivileges = new(StringComparer.Ordinal);
+
+    /// <summary>Liga um privilégio se ainda não estiver ligado no processo atual (idempotente e sem syscalls repetidas).</summary>
+    public static bool EnsurePrivilege(string name)
+    {
+        if (EnabledPrivileges.GetValueOrDefault(name)) return true;
+        try { EnablePrivilege(name); EnabledPrivileges[name] = true; return true; }
+        catch { return false; }
+    }
+
     /// <summary>Liga um privilégio que o token do processo já tem (administrador), mas que vem desligado.</summary>
     public static void EnablePrivilege(string name)
     {
@@ -67,6 +82,7 @@ public static class NativePerfApi
             var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = 2 }; // SE_PRIVILEGE_ENABLED
             if (!AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
             ThrowIfNotAssigned(Marshal.GetLastWin32Error(), name); // devolver true não quer dizer que o privilégio veio
+            EnabledPrivileges[name] = true;
         }
     }
 
@@ -105,13 +121,13 @@ public static class NativePerfApi
         try
         {
             if (!GetLogicalProcessorInformationEx(0, buf, ref len)) return null;
-            for (uint off = 0; off < len;)
+            for (uint off = 0; off + 48 <= len;)
             {
                 byte* p = buf + off;
                 uint size = *(uint*)(p + 4);
+                if (size < 48 || off + size > len) break;
                 // PROCESSOR_RELATIONSHIP: GroupMask@32 (Mask, Group@40)
                 if (*(ushort*)(p + 40) == 0 && (*(ulong*)(p + 32) & 1) != 0) return *(ulong*)(p + 32);
-                if (size == 0) break;
                 off += size;
             }
             return null;

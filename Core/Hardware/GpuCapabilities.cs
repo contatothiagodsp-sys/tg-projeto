@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 namespace ThgOptimization.Core.Hardware;
@@ -28,6 +29,8 @@ public sealed record GpuCapabilities(
     string UnitLabel,
     string RecommendedUpscaler)
 {
+    private static readonly ConcurrentDictionary<(string Name, string Vendor, string Arch, ulong Vram), GpuCapabilities> Cache = new();
+
     public static GpuCapabilities Detect(GpuInfo? gpu) =>
         gpu == null
             ? Detect("", "", null, 0)
@@ -36,11 +39,17 @@ public sealed record GpuCapabilities(
     public static GpuCapabilities Detect(string name, string vendor, string? arch, ulong vramBytes)
     {
         string n = name ?? "";
+        string a = arch ?? "";
+        return Cache.GetOrAdd((n, vendor ?? "", a, vramBytes), static k => DetectCore(k.Name, k.Vendor, k.Arch, k.Vram));
+    }
+
+    private static GpuCapabilities DetectCore(string n, string vendor, string arch, ulong vramBytes)
+    {
         string v = NormalizeVendor(vendor, n);
-        bool mobile = Regex.IsMatch(n, @"\b(Laptop|Max-Q|Mobile|Notebook)\b|(\d{3,4}M\b)", RegexOptions.IgnoreCase);
+        bool mobile = RxMobile.IsMatch(n);
         bool igpu = IsIntegratedName(n, v);
         bool discrete = !igpu;
-        string resolvedArch = !string.IsNullOrWhiteSpace(arch) && arch != "—" ? arch! : InferArch(n, v);
+        string resolvedArch = !string.IsNullOrWhiteSpace(arch) && arch != "—" ? arch : InferArch(n, v);
         double? vramGb = vramBytes > 0 ? Math.Ceiling(vramBytes / (double)(1UL << 30) - 0.15) : null;
         var vramTier = vramGb switch
         {
@@ -91,7 +100,7 @@ public sealed record GpuCapabilities(
             ("NVIDIA", "Turing") => 64,
             ("NVIDIA", "Kepler") => 192,
             ("NVIDIA", _) => 128,
-            ("Intel", "Xe2-HPG" or "Xe2-LPG") => 8,
+            ("Intel", "Xe2-HPG" or "Xe2-LPG" or "Xe-HPG" or "Xe-LPG") => 128,
             ("Intel", _) => 16,
             _ => 64,
         };
@@ -135,14 +144,35 @@ public sealed record GpuCapabilities(
         return vendor;
     }
 
+    private static readonly Regex RxMobile = new(@"\b(Laptop|Max-Q|Mobile|Notebook)\b|(\d{3,4}M\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxAmdIgpu = new(@"\bRadeon\s*(\(TM\)\s*)?Graphics\b|\bVega\s*\d{1,2}\b|\b(680M|780M|890M|880M|660M|760M)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxIntelArcIgpu = new(@"\bArc(?:\s*\(TM\))?\s*(140V|130V|Graphics)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx50 = new(@"RTX\s*50\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx40 = new(@"RTX\s*40\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx30 = new(@"RTX\s*30\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx20 = new(@"(RTX\s*20\d\d|GTX\s*16\d\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx10 = new(@"GTX\s*10\d\d|GT\s*10\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx900 = new(@"GTX\s*9\d\d|GTX\s*750", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Rx600 = new(@"GTX\s*(6\d\d|7\d\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxRdna4 = new(@"RX\s*90\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxRdna35 = new(@"\b(880M|890M)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxRdna3 = new(@"RX\s*7\d\d\d|780M|760M", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxRdna2 = new(@"RX\s*6\d\d\d|680M|660M", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxRdna1 = new(@"RX\s*5\d\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxVega = new(@"Vega", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxPolaris = new(@"RX\s*[45]\d\d", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxGcn = new(@"R[579]\s*\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxXe2Lpg = new(@"\b(140V|130V)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxXe2Hpg = new(@"Arc(?:\s*\(TM\))?\s*B\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxXeHpg = new(@"Arc(?:\s*\(TM\))?\s*A\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RxXeLpg = new(@"Arc(?:\s*\(TM\))?\s*Graphics", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static bool IsIntegratedName(string name, string vendor)
     {
         if (vendor == "AMD")
-            return Regex.IsMatch(name, @"\bRadeon\s*(\(TM\)\s*)?Graphics\b|\bVega\s*\d{1,2}\b|\b(680M|780M|890M|880M|660M|760M)\b", RegexOptions.IgnoreCase)
-                   && !name.Contains("RX ", StringComparison.OrdinalIgnoreCase);
+            return RxAmdIgpu.IsMatch(name) && !name.Contains("RX ", StringComparison.OrdinalIgnoreCase);
         if (vendor == "Intel")
-            return !name.Contains("Arc", StringComparison.OrdinalIgnoreCase)
-                   || Regex.IsMatch(name, @"\bArc(?:\s*\(TM\))?\s*(140V|130V|Graphics)\b", RegexOptions.IgnoreCase);
+            return !name.Contains("Arc", StringComparison.OrdinalIgnoreCase) || RxIntelArcIgpu.IsMatch(name);
         return false;
     }
 
@@ -150,31 +180,31 @@ public sealed record GpuCapabilities(
     {
         if (vendor == "NVIDIA")
         {
-            if (Regex.IsMatch(name, @"RTX\s*50\d\d", RegexOptions.IgnoreCase)) return "Blackwell";
-            if (Regex.IsMatch(name, @"RTX\s*40\d\d", RegexOptions.IgnoreCase)) return "Ada Lovelace";
-            if (Regex.IsMatch(name, @"RTX\s*30\d\d", RegexOptions.IgnoreCase)) return "Ampere";
-            if (Regex.IsMatch(name, @"(RTX\s*20\d\d|GTX\s*16\d\d)", RegexOptions.IgnoreCase)) return "Turing";
-            if (Regex.IsMatch(name, @"GTX\s*10\d\d|GT\s*10\d\d", RegexOptions.IgnoreCase)) return "Pascal";
-            if (Regex.IsMatch(name, @"GTX\s*9\d\d|GTX\s*750", RegexOptions.IgnoreCase)) return "Maxwell";
-            if (Regex.IsMatch(name, @"GTX\s*(6\d\d|7\d\d)", RegexOptions.IgnoreCase)) return "Kepler";
+            if (Rx50.IsMatch(name)) return "Blackwell";
+            if (Rx40.IsMatch(name)) return "Ada Lovelace";
+            if (Rx30.IsMatch(name)) return "Ampere";
+            if (Rx20.IsMatch(name)) return "Turing";
+            if (Rx10.IsMatch(name)) return "Pascal";
+            if (Rx900.IsMatch(name)) return "Maxwell";
+            if (Rx600.IsMatch(name)) return "Kepler";
         }
         else if (vendor == "AMD")
         {
-            if (Regex.IsMatch(name, @"RX\s*90\d\d", RegexOptions.IgnoreCase)) return "RDNA 4";
-            if (Regex.IsMatch(name, @"\b(880M|890M)\b", RegexOptions.IgnoreCase)) return "RDNA 3.5";
-            if (Regex.IsMatch(name, @"RX\s*7\d\d\d|780M|760M", RegexOptions.IgnoreCase)) return "RDNA 3";
-            if (Regex.IsMatch(name, @"RX\s*6\d\d\d|680M|660M", RegexOptions.IgnoreCase)) return "RDNA 2";
-            if (Regex.IsMatch(name, @"RX\s*5\d\d\d", RegexOptions.IgnoreCase)) return "RDNA 1";
-            if (Regex.IsMatch(name, @"Vega", RegexOptions.IgnoreCase)) return "Vega";
-            if (Regex.IsMatch(name, @"RX\s*[45]\d\d", RegexOptions.IgnoreCase)) return "Polaris";
-            if (Regex.IsMatch(name, @"R[579]\s*\d{3}", RegexOptions.IgnoreCase)) return "GCN 1/2/3";
+            if (RxRdna4.IsMatch(name)) return "RDNA 4";
+            if (RxRdna35.IsMatch(name)) return "RDNA 3.5";
+            if (RxRdna3.IsMatch(name)) return "RDNA 3";
+            if (RxRdna2.IsMatch(name)) return "RDNA 2";
+            if (RxRdna1.IsMatch(name)) return "RDNA 1";
+            if (RxVega.IsMatch(name)) return "Vega";
+            if (RxPolaris.IsMatch(name)) return "Polaris";
+            if (RxGcn.IsMatch(name)) return "GCN 1/2/3";
         }
         else if (vendor == "Intel")
         {
-            if (Regex.IsMatch(name, @"\b(140V|130V)\b", RegexOptions.IgnoreCase)) return "Xe2-LPG";
-            if (Regex.IsMatch(name, @"Arc(?:\s*\(TM\))?\s*B\d{3}", RegexOptions.IgnoreCase)) return "Xe2-HPG";
-            if (Regex.IsMatch(name, @"Arc(?:\s*\(TM\))?\s*A\d{3}", RegexOptions.IgnoreCase)) return "Xe-HPG";
-            if (Regex.IsMatch(name, @"Arc(?:\s*\(TM\))?\s*Graphics", RegexOptions.IgnoreCase)) return "Xe-LPG";
+            if (RxXe2Lpg.IsMatch(name)) return "Xe2-LPG";
+            if (RxXe2Hpg.IsMatch(name)) return "Xe2-HPG";
+            if (RxXeHpg.IsMatch(name)) return "Xe-HPG";
+            if (RxXeLpg.IsMatch(name)) return "Xe-LPG";
             return "Intel UHD/Iris";
         }
         return "Desconhecida";

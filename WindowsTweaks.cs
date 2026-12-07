@@ -55,6 +55,8 @@ public static partial class WindowsTweaks
     // Subgrupos e configurações do plano de energia (GUIDs documentados pelo powercfg)
     private const string SubUsb = "2a737441-1930-4402-8d77-b2bebba308a3";
     private const string UsbSelectiveSuspend = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226";
+    private const string SubDisk = "0012ee47-9041-4b5d-9b77-535fba8b1442";
+    private const string DiskIdle = "6738e2c4-e8a5-4a42-b16a-e040e769756e";
     private const string SubPcie = "501a4d13-42af-4429-9fd1-a8218c268e20";
     private const string PcieAspm = "ee12f906-d277-404b-b6da-e5fa1a576df5";
     private const string SubProcessor = "54533251-82be-4824-96c1-47b60b740d00";
@@ -162,6 +164,19 @@ public static partial class WindowsTweaks
             "Impede o Windows de pôr portas USB para dormir para economizar energia (vale para o plano de energia ativo).",
             "Evita mouse, teclado ou headset sem fio \"travando\" ou sumindo por um instante no meio da partida.",
             SubUsb, UsbSelectiveSuspend, on: 0, weight: 3),
+        PowerSettingTweak("nvmepm", "Disco / NVMe sem hibernação ociosa",
+            "Define o tempo para desligar o disco (NVMe/SSD) na tomada como \"Nunca\" (0) no plano de energia ativo.",
+            "Evita engasgos de carregamento e streaming de texturas quando o SSD/NVMe acorda de estados de baixo consumo. Gasta um pouco mais em repouso.",
+            SubDisk, DiskIdle, on: 0, weight: 2, laptopCaution: true),
+        new Tweak
+        {
+            Id = "autohdr", Weight = 0, Available = () => IsWindows11, Title = "Desligar Auto HDR no Windows",
+            Description = "Desativa o Auto HDR do Windows em jogos DirectX (equivalente a AutoHDREnable=0 em Configurações gráficas).",
+            Effect = "Evita conversão de gama/contraste indesejada em jogos SDR competitivos e mantém latência mínima no desktop WDDM.",
+            Read = () => DxSettings().GetValueOrDefault("AutoHDREnable") == "0",
+            Write = (on, s) => SetDxFlag(s, "autohdr", "AutoHDREnable", !on),
+            Restore = s => RestoreDxFlag(s, "autohdr", "AutoHDREnable"),
+        },
         PowerSettingTweak("pcieaspm", "Desligar economia de energia do PCI Express",
             "Desliga o Link State Power Management: a placa de vídeo e o SSD NVMe não entram em economia no barramento.",
             "Tira pequenas latências ao sair do repouso (engasgos curtos em alguns PCs). Gasta um pouco mais em repouso.",
@@ -668,8 +683,12 @@ public static partial class WindowsTweaks
             if (!s.TweakBackup.ContainsKey(bk) && AcIndex(scheme, sub, setting) is int cur) { s.TweakBackup[bk] = cur.ToString(); s.Save(); }
             // TryParse: a cópia vem de um arquivo; valor ilegível volta ao padrão do Windows em vez de derrubar o ajuste.
             int value = enable ? on : (int.TryParse(s.TweakBackup.GetValueOrDefault(bk), out int prev) && prev != on ? prev : DefaultOff(on));
-            PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {value}");
-            PowerCfgChecked("/setactive scheme_current"); // aplica na hora
+            string? schemeOrNull = scheme == "scheme_current" ? null : scheme;
+            if (!Infrastructure.PowerApi.WriteAc(schemeOrNull, sub, setting, (uint)value))
+            {
+                PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {value}");
+                PowerCfgChecked("/setactive scheme_current"); // aplica na hora
+            }
         },
         Restore = s =>
         {
@@ -677,9 +696,12 @@ public static partial class WindowsTweaks
             {
                 if (prev is null) continue;
                 if (SafeGuid(key[(id.Length + 1)..]) is not string scheme || !int.TryParse(prev, out int v)) continue; // valor alterado fora do app
-                PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {v}");
+                string? schemeOrNull = scheme == "scheme_current" ? null : scheme;
+                if (!Infrastructure.PowerApi.WriteAc(schemeOrNull, sub, setting, (uint)v))
+                    PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {v}");
             }
-            PowerCfgChecked("/setactive scheme_current");
+            if (!Infrastructure.PowerApi.SetActiveScheme(ActiveScheme() ?? ""))
+                PowerCfgChecked("/setactive scheme_current");
         },
     };
 
@@ -734,7 +756,7 @@ public static partial class WindowsTweaks
     /// <summary>"Chave=Valor;Chave=Valor;" → dicionário (o valor pode ter outras opções do usuário, que preservamos).</summary>
     private static Dictionary<string, string> DxSettings()
     {
-        var d = new Dictionary<string, string>();
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using var k = Registry.CurrentUser.OpenSubKey(DxPath);
         string raw = k?.GetValue("DirectXUserGlobalSettings") as string ?? "";
         foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries))
@@ -848,6 +870,13 @@ public static partial class WindowsTweaks
         {
             foreach (var k in keys())
             {
+                if (on && ReadDword(Registry.LocalMachine, k, "MSISupported") == 1) continue;
+                int lastSlash = k.LastIndexOf('\\');
+                if (lastSlash > 0)
+                {
+                    using var parent = Registry.LocalMachine.OpenSubKey(k[..lastSlash], writable: false);
+                    if (parent == null) continue;
+                }
                 string bk = $"{id}.{k}";
                 if (!s.TweakBackup.ContainsKey(bk)) { s.TweakBackup[bk] = ReadDword(Registry.LocalMachine, k, "MSISupported")?.ToString() ?? "<ausente>"; s.Save(); }
                 using var key = Registry.LocalMachine.CreateSubKey(k);

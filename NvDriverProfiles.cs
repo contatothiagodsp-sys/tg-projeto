@@ -57,6 +57,7 @@ public static unsafe class NvDriverProfiles
     private const uint VSYNC_FORCEOFF = 0x08416747, VSYNC_FORCEON = 0x47814940;
     private const uint FRL_FPS_ID = 0x10835002;              // limite de FPS do driver (0 = sem limite)
     private const uint SHADERCACHE_SIZE_ID = 0x00AC8497;     // tamanho máximo do cache de shaders (0xFFFFFFFF = ilimitado)
+    private const uint SHADERCACHE_UNLIMITED = 0xFFFFFFFF;
     private const uint DLSS_SR_OVERRIDE_ID = 0x10E41E01;     // ligar a troca de preset do DLSS (1)
     private const uint DLSS_SR_PRESET_ID = 0x10E41DF3;       // preset do DLSS Super Resolution (0x00FFFFFF = o mais novo)
     private const uint DLSS_PRESET_LATEST = 0x00FFFFFF;
@@ -137,12 +138,24 @@ public static unsafe class NvDriverProfiles
         }
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, IntPtr> FnCache = new();
     private static delegate* unmanaged<uint, IntPtr> _query;
 
     private static IntPtr Fn(uint id)
     {
+        if (FnCache.TryGetValue(id, out IntPtr cached)) return cached;
         IntPtr p = _query(id);
         if (p == IntPtr.Zero) throw new InvalidOperationException($"Função 0x{id:X8} não existe neste driver NVIDIA.");
+        FnCache.TryAdd(id, p);
+        return p;
+    }
+
+    private static IntPtr? TryFn(uint id)
+    {
+        if (FnCache.TryGetValue(id, out IntPtr cached)) return cached;
+        IntPtr p = _query(id);
+        if (p == IntPtr.Zero) return null;
+        FnCache.TryAdd(id, p);
         return p;
     }
 
@@ -173,7 +186,18 @@ public static unsafe class NvDriverProfiles
             }
         }
         public void Save() => Check(((delegate* unmanaged<IntPtr, int>)Fn(0xFCBC7E14))(H), "SaveSettings");
-        public void Dispose() { if (H != IntPtr.Zero) ((delegate* unmanaged<IntPtr, int>)Fn(0xDAD9CFF8))(H); H = IntPtr.Zero; }
+        public void Dispose()
+        {
+            IntPtr h = H;
+            H = IntPtr.Zero;
+            if (h == IntPtr.Zero) return;
+            try
+            {
+                if (TryFn(0xDAD9CFF8) is IntPtr fn)
+                    ((delegate* unmanaged<IntPtr, int>)fn)(h);
+            }
+            catch (Exception ex) { Infrastructure.AppLog.Debug("nvapi", ex); }
+        }
     }
 
     private static void Check(int r, string what)
@@ -201,7 +225,15 @@ public static unsafe class NvDriverProfiles
             IntPtr prof;
             int r = ((delegate* unmanaged<IntPtr, byte*, IntPtr*, byte*, int>)Fn(0xEEE566B2))(s.H, name, &prof, app); // FindApplicationByName
             if (r == 0) return prof;
-            if (!create || r is not (NVAPI_EXECUTABLE_NOT_FOUND or NVAPI_PROFILE_NOT_FOUND)) { Check(r, "FindApplicationByName"); return IntPtr.Zero; }
+            if (r is NVAPI_EXECUTABLE_NOT_FOUND or NVAPI_PROFILE_NOT_FOUND)
+            {
+                if (!create) return IntPtr.Zero;
+            }
+            else
+            {
+                Check(r, "FindApplicationByName");
+                return IntPtr.Zero;
+            }
 
             // Sem perfil da NVIDIA para esse .exe: cria "tHg · Jogo" (ou reaproveita, se já existir) e adiciona o .exe.
             string profName = $"tHg · {p.Name}";
@@ -261,92 +293,158 @@ public static unsafe class NvDriverProfiles
         finally { NativeMemory.Free(st); }
     }
 
+    /// <summary>Garante Cache de Shaders ilimitado no perfil global da NVIDIA (BaseProfile), com backup.</summary>
+    public static (bool Applied, string? Error) EnsureGlobalShaderCache(AppSettings st)
+    {
+        if (Init() is string e) return (false, e);
+        try
+        {
+            using var s = new Session();
+            if (!ApplyGlobalShaderCache(s, st)) return (false, null);
+            s.Save();
+            st.Save();
+            return (true, null);
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    private static bool ApplyGlobalShaderCache(Session s, AppSettings st)
+    {
+        if (TryFn(0xDA8466A0) is not IntPtr getBaseFn) return false;
+        IntPtr baseProf;
+        int rb = ((delegate* unmanaged<IntPtr, IntPtr*, int>)getBaseFn)(s.H, &baseProf);
+        if (rb != 0 || baseProf == IntPtr.Zero) return false;
+        if (GetSetting(s, baseProf, SHADERCACHE_SIZE_ID) is { Value: SHADERCACHE_UNLIMITED }) return false;
+        string baseKey = $"nv.base.{SHADERCACHE_SIZE_ID:X8}";
+        if (!st.TweakBackup.ContainsKey(baseKey))
+            st.TweakBackup[baseKey] = GetSetting(s, baseProf, SHADERCACHE_SIZE_ID) switch
+            {
+                null => "<ausente>", { Predefined: true } => "pre", var (v, _) => $"u:{v}",
+            };
+        SetSetting(s, baseProf, SHADERCACHE_SIZE_ID, SHADERCACHE_UNLIMITED);
+        return true;
+    }
+
     /// <summary>Aplica a receita a cada jogo. Devolve (aplicados, erros).</summary>
     public static (int Applied, List<string> Errors) Apply(IEnumerable<GamePreset> presets, bool vrr, int refreshHz, AppSettings st)
     {
         if (Init() is string e) return (0, new List<string> { e });
         int ok = 0; var errors = new List<string>();
-        using var s = new Session();
-        foreach (var p in presets)
+        try
         {
-            try
+            using var s = new Session();
+            // Cache de shaders ilimitado no perfil global (BaseProfile), onde a configuração realmente mora na NVAPI DRS.
+            try { ApplyGlobalShaderCache(s, st); }
+            catch (Exception ex) { errors.Add($"BaseProfile (cache de shaders): {ex.Message}"); }
+
+            foreach (var p in presets)
             {
-                foreach (string exe in p.Exes)
+                try
                 {
-                    IntPtr prof = ProfileFor(s, p, exe, st, create: true);
-                    foreach (var (id, value) in Recipe(p, vrr, refreshHz))
+                    foreach (string exe in p.Exes)
                     {
-                        string key = $"nv.{exe}.{id:X8}";
-                        if (!st.TweakBackup.ContainsKey(key))
-                            st.TweakBackup[key] = GetSetting(s, prof, id) switch
-                            {
-                                null => "<ausente>", { Predefined: true } => "pre", var (v, _) => $"u:{v}",
-                            };
-                        SetSetting(s, prof, id, value);
-                    }
-                    // Se VRR foi desativado em jogo não-competitivo, restaura V-Sync/FRL salvos para não deixar o jogo preso no cap anterior.
-                    if (!vrr && !p.Competitive)
-                    {
-                        foreach (uint vrrId in new[] { VSYNCMODE_ID, FRL_FPS_ID })
+                        IntPtr prof = ProfileFor(s, p, exe, st, create: true);
+                        foreach (var (id, value) in Recipe(p, vrr, refreshHz))
                         {
-                            string vrrKey = $"nv.{exe}.{vrrId:X8}";
-                            if (st.TweakBackup.TryGetValue(vrrKey, out string? prevVal))
+                            string key = $"nv.{exe}.{id:X8}";
+                            if (!st.TweakBackup.ContainsKey(key))
+                                st.TweakBackup[key] = GetSetting(s, prof, id) switch
+                                {
+                                    null => "<ausente>", { Predefined: true } => "pre", var (v, _) => $"u:{v}",
+                                };
+                            SetSetting(s, prof, id, value);
+                        }
+                        // Se VRR foi desativado em jogo não-competitivo, restaura V-Sync/FRL salvos para não deixar o jogo preso no cap anterior.
+                        if (!vrr && !p.Competitive)
+                        {
+                            foreach (uint vrrId in new[] { VSYNCMODE_ID, FRL_FPS_ID })
                             {
-                                RestoreSingleSetting(s, prof, vrrId, prevVal);
-                                st.TweakBackup.Remove(vrrKey);
+                                string vrrKey = $"nv.{exe}.{vrrId:X8}";
+                                if (st.TweakBackup.TryGetValue(vrrKey, out string? prevVal))
+                                {
+                                    RestoreSingleSetting(s, prof, vrrId, prevVal);
+                                    st.TweakBackup.Remove(vrrKey);
+                                }
                             }
                         }
                     }
+                    ok++;
                 }
-                ok++;
+                catch (Exception ex) { errors.Add($"{p.Name}: {ex.Message}"); }
             }
-            catch (Exception ex) { errors.Add($"{p.Name}: {ex.Message}"); }
+            s.Save();
+            st.Save();
         }
-        s.Save();
-        st.Save();
+        catch (Exception ex) { errors.Add($"Sessão NVAPI: {ex.Message}"); }
         return (ok, errors);
     }
 
     /// <summary>Volta cada configuração ao valor anterior (do usuário) ou ao padrão da NVIDIA.</summary>
     public static string RestoreAll(AppSettings st)
     {
-        var keys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.") && !k.StartsWith("nv.profile.")).ToList();
+        var baseKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.base.")).ToList();
+        var keys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.") && !k.StartsWith("nv.profile.") && !k.StartsWith("nv.base.")).ToList();
         var profileKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.profile.")).ToList();
-        if (keys.Count == 0 && profileKeys.Count == 0) return "";
+        if (keys.Count == 0 && profileKeys.Count == 0 && baseKeys.Count == 0) return "";
         if (Init() is string e) return e;
-        using var s = new Session();
         var errors = new List<string>();
-        foreach (var key in keys)
+        try
         {
-            try
+            using var s = new Session();
+            if (baseKeys.Count > 0 && TryFn(0xDA8466A0) is IntPtr getBaseFn)
             {
-                int dot = key.LastIndexOf('.');
-                string exe = key[3..dot];
-                uint id = Convert.ToUInt32(key[(dot + 1)..], 16);
-                var preset = Catalog.FirstOrDefault(p => p.Exes.Any(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase)))
-                             ?? new GamePreset(exe, new[] { exe }, true, false);
-                IntPtr prof = ProfileFor(s, preset, exe, st, create: false);
-                if (prof == IntPtr.Zero) { st.TweakBackup.Remove(key); continue; }
-                string prev = st.TweakBackup[key]!;
-                int r = RestoreSingleSetting(s, prof, id, prev);
-                if (r != 0 && r != NVAPI_SETTING_NOT_FOUND) errors.Add($"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
+                IntPtr baseProf;
+                int rb = ((delegate* unmanaged<IntPtr, IntPtr*, int>)getBaseFn)(s.H, &baseProf);
+                if (rb == 0 && baseProf != IntPtr.Zero)
+                {
+                    foreach (var key in baseKeys)
+                    {
+                        try
+                        {
+                            uint id = Convert.ToUInt32(key["nv.base.".Length..], 16);
+                            int r = RestoreSingleSetting(s, baseProf, id, st.TweakBackup[key]);
+                            if (r != 0 && r != NVAPI_SETTING_NOT_FOUND)
+                                errors.Add($"Global · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
+                            st.TweakBackup.Remove(key);
+                        }
+                        catch (Exception ex) { errors.Add(ex.Message); }
+                    }
+                }
+            }
+
+            foreach (var key in keys)
+            {
+                try
+                {
+                    int dot = key.LastIndexOf('.');
+                    string exe = key[3..dot];
+                    uint id = Convert.ToUInt32(key[(dot + 1)..], 16);
+                    var preset = Catalog.FirstOrDefault(p => p.Exes.Any(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase)))
+                                 ?? new GamePreset(exe, new[] { exe }, true, false);
+                    IntPtr prof = ProfileFor(s, preset, exe, st, create: false);
+                    if (prof == IntPtr.Zero) { st.TweakBackup.Remove(key); continue; }
+                    string prev = st.TweakBackup[key]!;
+                    int r = RestoreSingleSetting(s, prof, id, prev);
+                    if (r != 0 && r != NVAPI_SETTING_NOT_FOUND) errors.Add($"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
+                    st.TweakBackup.Remove(key);
+                }
+                catch (Exception ex) { errors.Add(ex.Message); }
+            }
+
+            // Perfis criados pelo app: apaga (os da NVIDIA nunca são apagados).
+            byte* name = stackalloc byte[4096];
+            foreach (var key in profileKeys)
+            {
+                PutString(name, key["nv.profile.".Length..]);
+                IntPtr prof;
+                if (((delegate* unmanaged<IntPtr, byte*, IntPtr*, int>)Fn(0x7E4A9A0B))(s.H, name, &prof) == 0)
+                    ((delegate* unmanaged<IntPtr, IntPtr, int>)Fn(0x17093206))(s.H, prof); // DeleteProfile
                 st.TweakBackup.Remove(key);
             }
-            catch (Exception ex) { errors.Add(ex.Message); }
+            s.Save();
+            st.Save();
         }
-
-        // Perfis criados pelo app: apaga (os da NVIDIA nunca são apagados).
-        byte* name = stackalloc byte[4096];
-        foreach (var key in profileKeys)
-        {
-            PutString(name, key["nv.profile.".Length..]);
-            IntPtr prof;
-            if (((delegate* unmanaged<IntPtr, byte*, IntPtr*, int>)Fn(0x7E4A9A0B))(s.H, name, &prof) == 0)
-                ((delegate* unmanaged<IntPtr, IntPtr, int>)Fn(0x17093206))(s.H, prof); // DeleteProfile
-            st.TweakBackup.Remove(key);
-        }
-        s.Save();
-        st.Save();
+        catch (Exception ex) { errors.Add($"Sessão NVAPI: {ex.Message}"); }
         return string.Join("; ", errors);
     }
 

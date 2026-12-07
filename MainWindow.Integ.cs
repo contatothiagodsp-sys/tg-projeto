@@ -340,7 +340,7 @@ public partial class MainWindow
     {
         _aula ??= new AulaHeBackend();
         AulaAuto.IsChecked = _settings.AulaAutoProfile;
-        if (!_settings.AulaAutoProfile && _settings.HardwareCaps?.HasCompatibleKeyboard != true) return;
+        if (!_settings.AulaAutoProfile || _settings.HardwareCaps?.HasCompatibleKeyboard != true) return;
         _aulaTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         bool busy = false;
         _aulaTimer.Tick += async (_, _) =>
@@ -879,8 +879,12 @@ public partial class MainWindow
         return _smoothValue;
     }
 
+    private int _lightGameSkip;
+
     private void LightTick(object? sender, EventArgs e)
     {
+        // Durante jogo em primeiro plano, reduz RGB para ~10 Hz (1 em cada 3 tiques) para preservar ciclos de CPU/USB.
+        if (_gm?.Active == true && (++_lightGameSkip % 3) != 0) return;
         double t = _lightClock.Elapsed.TotalSeconds;
         double bright = LightBright.Value / 100.0;
         double speed = LightSpeed.Value;
@@ -890,7 +894,15 @@ public partial class MainWindow
         if (_effect is "cpu" or "gpu" or "load")
         {
             float? v = LiveValue();
-            if (v == null) { _lightLiveShown = int.MinValue; LightLive.Text = "Sensor indisponível."; live = (0, 0, 40); }
+            if (v == null)
+            {
+                if (_lightLiveShown != int.MinValue + 1)
+                {
+                    _lightLiveShown = int.MinValue + 1;
+                    if (IsVisible && LightLive.Text != "Sensor indisponível.") LightLive.Text = "Sensor indisponível.";
+                }
+                live = (0, 0, 40);
+            }
             else
             {
                 double hue;

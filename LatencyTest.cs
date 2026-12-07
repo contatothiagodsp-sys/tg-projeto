@@ -26,17 +26,41 @@ public static class LatencyTest
 {
     public static LatencyResult Run(int seconds, Action<string> progress, CancellationToken ct)
     {
-        var images = new List<(ulong Base, ulong End, string File)>();
+        var images = new Dictionary<ulong, (ulong End, string File)>();
+        (ulong Base, ulong End, string File)[] sortedImages = Array.Empty<(ulong, ulong, string)>();
+        bool imagesDirty = false;
         var stats = new Dictionary<string, (int N, double Max, int O500, int O2000)>(StringComparer.OrdinalIgnoreCase);
         var unresolved = new List<(ulong Routine, double Us)>();
         int events = 0;
         object gate = new();
 
+        void RebuildSortedLocked()
+        {
+            if (!imagesDirty) return;
+            sortedImages = images.Select(kv => (kv.Key, kv.Value.End, kv.Value.File)).OrderBy(x => x.Key).ToArray();
+            imagesDirty = false;
+        }
+
+        string? ResolveDriverLocked(ulong routine)
+        {
+            if (routine < 0xFFFF800000000000UL) return null; // ignora endereços fora do espaço de kernel x64
+            RebuildSortedLocked();
+            int lo = 0, hi = sortedImages.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                var im = sortedImages[mid];
+                if (routine < im.Base) hi = mid - 1;
+                else if (routine >= im.End) lo = mid + 1;
+                else return im.File;
+            }
+            return null;
+        }
+
         void Count(ulong routine, double us)
         {
             events++;
-            string? file = null;
-            foreach (var im in images) if (routine >= im.Base && routine < im.End) { file = im.File; break; }
+            string? file = ResolveDriverLocked(routine);
             if (file == null) { if (unresolved.Count < 200_000) unresolved.Add((routine, us)); return; }
             stats.TryGetValue(file, out var s);
             stats[file] = (s.N + 1, Math.Max(s.Max, us), s.O500 + (us >= 500 ? 1 : 0), s.O2000 + (us >= 2000 ? 1 : 0));
@@ -59,38 +83,53 @@ public static class LatencyTest
         using (session)
         {
             var source = session.Source;
-            _ = source.Kernel; // registra o leitor de eventos do kernel
-            source.AllEvents += e =>
+            var k = source.Kernel;
+            void OnImageLoad(Microsoft.Diagnostics.Tracing.Parsers.Kernel.ImageLoadTraceData d)
             {
-                string name = e.EventName ?? "";
-                try
-                {
-                    if (name.StartsWith("Image/", StringComparison.Ordinal))
-                    {
-                        ulong b = Convert.ToUInt64(e.PayloadByName("ImageBase") ?? 0UL);
-                        ulong size = Convert.ToUInt64(e.PayloadByName("ImageSize") ?? 0UL);
-                        string f = Path.GetFileName(e.PayloadByName("FileName") as string ?? "");
-                        if (b != 0 && size != 0 && f.Length > 0) lock (gate) images.Add((b, b + size, f));
-                        return;
-                    }
-                    bool dpc = name.StartsWith("PerfInfo/", StringComparison.Ordinal) && name.Contains("DPC", StringComparison.Ordinal);
-                    bool isr = name == "PerfInfo/ISR";
-                    if (!dpc && !isr) return;
-                    ulong routine = Convert.ToUInt64(e.PayloadByName("Routine") ?? 0UL);
-                    double us = e.PayloadByName("InitialTime") is DateTime start ? (e.TimeStamp - start).TotalMilliseconds * 1000 : -1;
-                    if (us < 0 || us > 1_000_000) return; // relógio fora de ordem: ignora
-                    lock (gate) Count(routine, us);
-                }
-                catch { }
-            };
+                ulong b = unchecked((ulong)d.ImageBase);
+                ulong size = unchecked((ulong)(uint)d.ImageSize);
+                if (b < 0xFFFF800000000000UL || size == 0) return;
+                string f = Path.GetFileName(d.FileName ?? "");
+                if (f.Length == 0) return;
+                lock (gate) { images[b] = (b + size, f); imagesDirty = true; }
+            }
+            void OnImageUnload(Microsoft.Diagnostics.Tracing.Parsers.Kernel.ImageLoadTraceData d)
+            {
+                ulong b = unchecked((ulong)d.ImageBase);
+                if (b == 0) return;
+                lock (gate) { if (images.Remove(b)) imagesDirty = true; }
+            }
+            void OnDpc(Microsoft.Diagnostics.Tracing.Parsers.Kernel.DPCTraceData d)
+            {
+                double us = d.ElapsedTimeMSec * 1000.0;
+                if (us < 0 || us > 1_000_000) return;
+                ulong routine = d.Routine;
+                if (routine < 0xFFFF800000000000UL) return;
+                lock (gate) Count(routine, us);
+            }
+            void OnIsr(Microsoft.Diagnostics.Tracing.Parsers.Kernel.ISRTraceData d)
+            {
+                double us = d.ElapsedTimeMSec * 1000.0;
+                if (us < 0 || us > 1_000_000) return;
+                ulong routine = d.Routine;
+                if (routine < 0xFFFF800000000000UL) return;
+                lock (gate) Count(routine, us);
+            }
+            k.ImageLoad += OnImageLoad;
+            k.ImageDCStart += OnImageLoad;
+            k.ImageUnload += OnImageUnload;
+            k.PerfInfoDPC += OnDpc;
+            k.PerfInfoThreadedDPC += OnDpc;
+            k.PerfInfoTimerDPC += OnDpc;
+            k.PerfInfoISR += OnIsr;
 
-            var pump = Task.Run(() => { try { source.Process(); } catch { } });
+            var pump = Task.Run(() => { try { source.Process(); } catch (Exception ex) { Infrastructure.AppLog.Debug("latency", ex); } });
             for (int i = 0; i < seconds && !ct.IsCancellationRequested; i++)
             {
                 progress($"Medindo… {seconds - i} s. Use o PC normalmente (ou deixe um jogo aberto) enquanto isso.");
                 Thread.Sleep(1000);
             }
-            try { session.Stop(); } catch { }
+            try { session.Stop(); } catch (Exception ex) { Infrastructure.AppLog.Debug("latency", ex); }
             pump.Wait(5000);
         }
 

@@ -8,7 +8,7 @@ namespace ThgOptimization.Core.Performance;
 /// </summary>
 public static class MsiSecurityAdvisor
 {
-    private static readonly Regex Am5Chipset = new(@"\b(X870E?|X670E?|B850|B840|B650E?|A620)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Am5Chipset = new(@"\b(X870E?|X670E?|B850|B840|B650E?|A620)[MI]?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static bool Applies(string boardMaker, string boardModel) =>
         (boardMaker.Contains("Micro-Star", StringComparison.OrdinalIgnoreCase) || boardMaker.Contains("MSI", StringComparison.OrdinalIgnoreCase))

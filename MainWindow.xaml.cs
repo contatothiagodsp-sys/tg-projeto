@@ -106,6 +106,7 @@ public partial class MainWindow : Window
 
         InitWhatsNew();
         InitBenchLab();
+        InitQuickValidator();
         InitNavExtras();
         InitAreas();
         ApplyHardwareVisibility(); // resultado salvo do último scan; o novo roda em segundo plano
@@ -483,7 +484,7 @@ public partial class MainWindow : Window
             // enquanto você joga com o tHg aberto no segundo monitor.
             bool hidden = !IsVisible || WindowState == WindowState.Minimized;
             _tick.Step("memória", () => TrimMemoryIfIdle(hidden, busyTest || TestRunning || AnyBenchRunning || _gm?.Active == true));
-            bool light = !busyTest && !PageSensors.IsVisible && !PageCpu.IsVisible && (hidden || !IsActive || _gm?.Active == true);
+            bool light = !busyTest && (_gm?.Active == true || (!PageSensors.IsVisible && !PageCpu.IsVisible && (hidden || !IsActive)));
             _lightTick++;
             _tick.Step("medição de quadros", ManageFrameMonitor);
             // Na bandeja sem ninguém usando os sensores (overlay, telas LCD, curvas de fan, RGB por temperatura): 1 leitura a cada 10 s.
@@ -495,7 +496,9 @@ public partial class MainWindow : Window
             await _tick.StepAsync("sensores", () => _monitor.RefreshAsync(light));
             if (_closed || !IsLoaded) return; // janela fechou durante a leitura
             var primary = _gpus.FirstOrDefault();
-            _gpuSnap = await Task.Run(() => Core.Hardware.GpuTelemetryBridge.Read(_monitor.Rows, primary, pollNvml: true));
+            bool pollNvml = _gm?.Active != true || (_overlay?.IsVisible == true) || (_lightTick % 4 == 0);
+            var rowsSnap = _monitor.RowsSnapshot();
+            _gpuSnap = await Task.Run(() => Core.Hardware.GpuTelemetryBridge.Read(rowsSnap, primary, pollNvml: pollNvml));
             if (_closed || !IsLoaded) return;
             // Nada da janela para desenhar: o overlay e o Modo Jogo têm os próprios timers.
             if (light && UiThrottle.SkipWindowDraw(hidden, _gm?.Active == true, IsActive, PageBottleneck.IsVisible || _bnSession != null)) return;
@@ -878,7 +881,7 @@ public partial class MainWindow : Window
         // Roda a cada leitura dos sensores: sem a página aberta e sem sessão, ninguém usa a amostra.
         if (!PageBottleneck.IsVisible && _bnSession == null) return;
         var frames = _frames.GetForegroundStats();
-        var s = BottleneckAnalyzer.Sample(_monitor, _gpus.FirstOrDefault(), frames);
+        var s = BottleneckAnalyzer.Sample(_monitor, _gpus.FirstOrDefault(), frames, CurrentGpuSnapshot());
         var lim = s.Classify();
 
         if (PageBottleneck.IsVisible || _bnSession != null)
@@ -1230,6 +1233,43 @@ public partial class MainWindow : Window
         BtnOptimize.Content = "OTIMIZA";
         RefreshApps();
         UpdateRamStatus();
+    }
+
+    private async void BtnApplyAllTweaks_Click(object sender, RoutedEventArgs e)
+    {
+        if (!RequireAdmin()) return;
+        await Infrastructure.UiGuard.RunButtonAsync(BtnApplyAllTweaks, "otimiza", async () =>
+        {
+            bool isLaptop = await Task.Run(() => GamerAudit.Power().HasBattery);
+            var list = Core.Performance.GamerBoostOrchestrator.SelectRecommendedWindowsTweaks(_tweaks, _cpuName, isLaptop);
+            int applied = 0, already = 0, failed = 0;
+            bool restart = false;
+            await Task.Run(() =>
+            {
+                foreach (var t in list)
+                {
+                    try
+                    {
+                        if (t.Read() == true) { already++; continue; }
+                        t.Write(true, _settings);
+                        if (t.Read() == true) { applied++; restart |= t.NeedsRestart; }
+                        else failed++;
+                    }
+                    catch { failed++; }
+                }
+            });
+            if (applied > 0) _settings.TurboAppliedAt ??= DateTime.Now;
+            _settings.Save();
+            await RefreshTweaksAsync("optimize", _tweaks, errorPrefix: null);
+            await RunTurboAuditAsync();
+            UpdateGamerBoostVisuals();
+            UpdateQuickValidatorView();
+            string msg = applied > 0
+                ? $"{applied} ajuste(s) aplicados" + (already > 0 ? $" · {already} já estavam ativos" : "") + (restart ? " (reinicie para valer)" : "") + "."
+                : $"Todos os {already} ajustes recomendados já estavam ativos.";
+            if (failed > 0) msg += $" {failed} não foram aceitos pelo Windows.";
+            Toast("Ajustes do Windows", msg, "");
+        }, ex => Toast("Ajustes do Windows", "Não foi possível aplicar: " + Err(ex), ""));
     }
 
     private async void Tweak_Click(object sender, RoutedEventArgs e)
@@ -1778,13 +1818,16 @@ public partial class MainWindow : Window
             // Prioridade de fundo: o overlay nunca passa na frente da entrada e da renderização da própria janela.
             _overlayTimer ??= new DispatcherTimer(MonitorProfiles.Interval(Profile), DispatcherPriority.Background,
                                                   (_, _) => UpdateOverlay(), Dispatcher);
+            _overlayTimer.Interval = MonitorProfiles.Interval(Profile);
             _overlayTimer.Start();
+            ManageFrameMonitor();
             UpdateOverlay();
         }
         else
         {
             _overlayTimer?.Stop();
             _overlay?.Hide();
+            ManageFrameMonitor();
         }
     }
 
@@ -1811,7 +1854,7 @@ public partial class MainWindow : Window
     {
         SyncOverlayGame();
         var f = _frames.GetForegroundStats();
-        if (_overlay != null && _overlay.IsVisible)
+        if (_overlay != null && _overlay.IsVisible && !OverlayWindow.IsFullscreenExclusive())
         {
             var show = OvEffective;
             _overlay.Update(f, BuildOverlayLines(f), show, show.Contains("clock") ? DateTime.Now.ToString("HH:mm") : null);

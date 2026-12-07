@@ -181,9 +181,12 @@ public sealed class SessionStore
         File.Move(tmp, path, overwrite: true);
         if (frames is { Count: > 0 })
         {
-            using var file = File.Create(path + FramesSuffix);
-            using var gz = new GZipStream(file, CompressionLevel.Fastest);
-            gz.Write(MemoryMarshal.AsBytes(frames.ToArray().AsSpan()));
+            string fpath = path + FramesSuffix, ftmp = fpath + ".tmp";
+            float[] arr = frames as float[] ?? frames.ToArray();
+            using (var file = File.Create(ftmp))
+            using (var gz = new GZipStream(file, CompressionLevel.Fastest))
+                gz.Write(MemoryMarshal.AsBytes(arr.AsSpan()));
+            File.Move(ftmp, fpath, overwrite: true);
         }
         Prune();
         return path;
@@ -269,7 +272,17 @@ public sealed class SessionStore
             using var file = File.OpenRead(framesPath);
             using var gz = new GZipStream(file, CompressionMode.Decompress);
             using var buffer = new MemoryStream();
-            gz.CopyTo(buffer);
+            byte[] chunk = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+            try
+            {
+                int read;
+                while ((read = gz.Read(chunk, 0, chunk.Length)) > 0)
+                {
+                    if (buffer.Length + read > MaxFileBytes) return null;
+                    buffer.Write(chunk, 0, read);
+                }
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(chunk); }
             return MemoryMarshal.Cast<byte, float>(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)).ToArray();
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
@@ -378,6 +391,13 @@ public sealed class SessionRecorder : IDisposable
                     }
                     break;
                 case LibreHardwareMonitor.Hardware.HardwareType.GpuAmd or LibreHardwareMonitor.Hardware.HardwareType.GpuNvidia or LibreHardwareMonitor.Hardware.HardwareType.GpuIntel:
+                    string gpuVendor = row.HardwareType switch
+                    {
+                        LibreHardwareMonitor.Hardware.HardwareType.GpuNvidia => "NVIDIA",
+                        LibreHardwareMonitor.Hardware.HardwareType.GpuAmd => "AMD",
+                        _ => "Intel",
+                    };
+                    if (!Hardware.GpuCapabilities.Detect(row.Hardware, gpuVendor, null, 0).IsDiscrete && gpuClock != null) break;
                     if (row.Type == LibreHardwareMonitor.Hardware.SensorType.Clock && row.Name.Contains("Core", StringComparison.OrdinalIgnoreCase)) gpuClock ??= value;
                     else if (row.Type == LibreHardwareMonitor.Hardware.SensorType.Power) gpuPower ??= value;
                     else if (row.Type == LibreHardwareMonitor.Hardware.SensorType.SmallData && (row.Name == "GPU Memory Used" || (vramUsed == null && row.Name == "D3D Dedicated Memory Used"))) vramUsed = value;
@@ -392,7 +412,7 @@ public sealed class SessionRecorder : IDisposable
         if (busiestCore == null && threadAgg is { Count: > 0 })
         {
             double best = 0;
-            foreach (var (_, (sum, count)) in threadAgg) best = Math.Max(best, sum / count);
+            foreach (var (_, (sum, _)) in threadAgg) best = Math.Max(best, sum);
             busiestCore = best;
         }
         double? vramPct = vramTotal is > 0 && vramUsed != null ? vramUsed.Value / vramTotal.Value * 100.0 : null;

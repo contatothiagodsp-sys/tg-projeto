@@ -174,6 +174,10 @@ public static class WhatsNew
 
     private static readonly Dictionary<string, string> Notes = new()
     {
+        ["2.3.0"] =
+            "• Novo Modo Gamer 1-Clique (Visão Geral, Modo Jogo e Bandeja): ativa em um clique ajustes recomendados do Windows, perfis competitivos IFEO, Shader Cache NVIDIA ilimitado, Wi-Fi Boost, ProBalance, EcoQoS e limpeza de RAM — sem precisar configurar etapa por etapa.\n" +
+            "• Novo Validador Rápido Antes × Depois (Desempenho › Benchmark): mede em ~6 s resposta da CPU, jitter do agendador (p99), banda/latência de RAM (SIMD), memória livre e timer do Windows para comprovar mudanças reais.\n" +
+            "• Motor Win32 nativo: powrprof.dll, advapi32.dll, wlanapi.dll, Win32PrioritySeparation 0x26, filtro por SwapChain no ETW FrameMonitor, proteção para Ryzen X3D/anti-cheats e failsafe de ventoinhas.",
         ["2.1.0"] =
             "• tHg Intelligence 2.1: mede I/O de disco (MB/s) e page faults/s durante a sessão, separa engasgos de compilação de shaders no início do jogo, calcula Índice de Saúde (0–100) e Eficiência (FPS/W) e exporta relatório HTML offline.\n" +
             "• Perfis de jogos com ícones reais, gráfico de tendência multi-sessão e detecção persistente de mudança de regime entre aberturas.\n" +

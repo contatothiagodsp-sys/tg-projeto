@@ -78,12 +78,13 @@ public sealed class CryptoVault : IDisposable
                         _masterKey = unsealed;
                         return _masterKey;
                     }
-                    CryptographicOperations.ZeroMemory(unsealed);
+                    AppLog.Warn("crypto-vault", $"Chave local inválida/corrompida em {Path.GetFileName(keyPath)}.");
+                    throw new CryptographicException("A chave existente do cofre (vault.key) não corresponde ao tamanho esperado e foi preservada.");
                 }
                 catch (CryptographicException ex)
                 {
-                    AppLog.Warn("crypto-vault", $"Chave local corrompida em {Path.GetFileName(keyPath)}: {ex.Message}");
-                    try { File.Move(keyPath, keyPath + ".bak-" + DateTime.UtcNow.Ticks, overwrite: true); } catch { }
+                    AppLog.Warn("crypto-vault", $"Chave local não pôde ser aberta em {Path.GetFileName(keyPath)}: {ex.Message}");
+                    throw;
                 }
             }
 
@@ -100,13 +101,26 @@ public sealed class CryptoVault : IDisposable
 
     private void DeriveSubkey(VaultPurpose purpose, Span<byte> destination)
     {
-        byte[] mk = GetOrCreateMasterKey();
         byte[] info = Encoding.UTF8.GetBytes($"thg.{purpose.ToString().ToLowerInvariant()}.v1");
-        HKDF.DeriveKey(HashAlgorithmName.SHA256, mk, destination, _sidBytes, info);
+        lock (_keyGate)
+        {
+            byte[] mk = GetOrCreateMasterKey();
+            HKDF.DeriveKey(HashAlgorithmName.SHA256, mk, destination, _sidBytes, info);
+        }
     }
 
-    private byte[] BuildAad(VaultPurpose purpose, string contextName) =>
-        Encoding.UTF8.GetBytes($"THGV1|{purpose}|{contextName}|{_userSid}");
+    private const byte FlagHeaderInAad = 1;
+
+    private byte[] BuildAad(VaultPurpose purpose, string contextName, ReadOnlySpan<byte> header = default)
+    {
+        byte[] prefix = Encoding.UTF8.GetBytes($"THGV1|{purpose}|{contextName}|{_userSid}");
+        if (header.IsEmpty) return prefix;
+        byte[] combined = new byte[prefix.Length + 1 + header.Length];
+        prefix.CopyTo(combined, 0);
+        combined[prefix.Length] = (byte)'|';
+        header.CopyTo(combined.AsSpan(prefix.Length + 1));
+        return combined;
+    }
 
     public static bool IsVaultBlob(ReadOnlySpan<byte> data) =>
         data.Length >= Magic.Length + 2 + NonceSize + TagSize &&
@@ -119,12 +133,12 @@ public sealed class CryptoVault : IDisposable
         DeriveSubkey(purpose, subkey);
         try
         {
-            byte[] aad = BuildAad(purpose, contextName);
             int headerLen = Magic.Length + 2; // Magic(4) + Version(1) + Flags(1)
             byte[] output = new byte[headerLen + NonceSize + TagSize + plaintext.Length];
             Magic.AsSpan().CopyTo(output);
             output[4] = FormatVersion;
-            output[5] = 0;
+            output[5] = FlagHeaderInAad;
+            byte[] aad = BuildAad(purpose, contextName, output.AsSpan(0, headerLen));
 
             Span<byte> nonce = output.AsSpan(headerLen, NonceSize);
             RandomNumberGenerator.Fill(nonce);
@@ -150,8 +164,11 @@ public sealed class CryptoVault : IDisposable
         DeriveSubkey(purpose, subkey);
         try
         {
-            byte[] aad = BuildAad(purpose, contextName);
             int headerLen = Magic.Length + 2;
+            byte flags = blob[5];
+            byte[] aad = (flags & FlagHeaderInAad) != 0
+                ? BuildAad(purpose, contextName, blob[..headerLen])
+                : BuildAad(purpose, contextName);
             ReadOnlySpan<byte> nonce = blob.Slice(headerLen, NonceSize);
             ReadOnlySpan<byte> tag = blob.Slice(headerLen + NonceSize, TagSize);
             ReadOnlySpan<byte> cipher = blob[(headerLen + NonceSize + TagSize)..];

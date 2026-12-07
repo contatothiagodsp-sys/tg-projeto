@@ -100,19 +100,24 @@ public static class AmdChipset
                 return "A instalação está demorando; ela continua em segundo plano. Reinicie o PC quando terminar.";
             }
             Thread.Sleep(3000);
+            int exitCode = p.HasExited ? p.ExitCode : 0;
             bool ok = Installed() is Version now && now >= latest.Version;
             if (!ok)
             {
                 status("A instalação silenciosa não terminou: abrindo o instalador da AMD…");
                 using var window = StartVerified(file, new ProcessStartInfo(file) { UseShellExecute = true });
-                if (window != null && !window.WaitForExit(30 * 60_000))
+                if (window != null)
                 {
-                    stillRunning = true;
-                    return "O instalador da AMD ainda está aberto. Termine por ele e reinicie o PC.";
+                    if (!window.WaitForExit(30 * 60_000))
+                    {
+                        stillRunning = true;
+                        return "O instalador da AMD ainda está aberto. Termine por ele e reinicie o PC.";
+                    }
+                    if (window.HasExited) exitCode = window.ExitCode;
                 }
                 ok = Installed() is Version again && again >= latest.Version;
             }
-            if (!ok) return $"O instalador da AMD terminou sem instalar (código {p.ExitCode}). Tente pelo site da AMD.";
+            if (!ok) return $"O instalador da AMD terminou sem instalar (código {exitCode}). Tente pelo site da AMD.";
             return "";
         }
         catch (Exception ex) { return "Falha ao instalar: " + ex.Message; }

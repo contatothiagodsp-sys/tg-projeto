@@ -40,11 +40,16 @@ public partial class MainWindow
         else
         {
             (uint, uint)? tuple = Nvml.PowerConstraintsMw(ocGpu);
-            if (tuple.HasValue)
+            if (tuple.HasValue && tuple.Value.Item1 > 0 && tuple.Value.Item2 > tuple.Value.Item1)
             {
                 (uint, uint) valueOrDefault = tuple.GetValueOrDefault();
+                OcPower.IsEnabled = true;
                 OcPower.Minimum = (double)valueOrDefault.Item1 / 1000.0;
                 OcPower.Maximum = (double)valueOrDefault.Item2 / 1000.0;
+            }
+            else
+            {
+                OcPower.IsEnabled = false;
             }
             uint? num = Nvml.PowerLimitMw(ocGpu);
             if (num.HasValue)
@@ -519,6 +524,17 @@ public partial class MainWindow
         {
             fail = $"o Windows registrou {hardwareErrors2.Whea} erros WHEA e {hardwareErrors2.GpuResets} reinícios do driver de vídeo";
         }
+        if (fail != null && OcGpu != IntPtr.Zero && (_ocClockCap != null || System.IO.File.Exists(System.IO.Path.Combine(AppSettings.Folder, "oc_applying.lock"))))
+        {
+            try
+            {
+                if (Nvml.PowerDefaultMw(OcGpu) is uint defPw) Nvml.SetPowerLimitMw(OcGpu, defPw);
+                if (Nvml.ResetGpuClocks(OcGpu) == 0) { _ocClockCap = null; RememberOcCap(null); }
+                OcWatchdog.Disarm();
+                fail += " (ajuste de GPU revertido automaticamente para segurança)";
+            }
+            catch (Exception ex) { Infrastructure.AppLog.Error("oc", ex); }
+        }
         bool flag4 = fail == null;
         OcStatus.Text = $"Concluído em {DateTime.Now - start:mm\\:ss}.";
         OcVerdict.Text = (flag4 ? "ESTÁVEL" : "INSTÁVEL");
@@ -683,24 +699,29 @@ public partial class MainWindow
     }
 
     /// <summary>Chamado quando a placa NVIDIA é detectada: reaplica o perfil, a não ser que o último ajuste tenha travado o PC.</summary>
-    private void AutoApplyOcProfile()
+    private async void AutoApplyOcProfile()
     {
-        if (_settings.OcAutoProfile < 0 || OcGpu == IntPtr.Zero) return;
-        string? why = OcWatchdog.BlockReason();
-        if (why != null)
+        try
         {
-            _settings.OcAutoProfile = -1; _settings.Save();
-            Toast("Overclock não reaplicado", why + " O perfil automático foi desligado: confira os ajustes na página OC.", "");
-            return;
+            if (_settings.OcAutoProfile < 0 || OcGpu == IntPtr.Zero) return;
+            string? why = await Task.Run(OcWatchdog.BlockReason);
+            if (_exiting || OcGpu == IntPtr.Zero) return;
+            if (why != null)
+            {
+                _settings.OcAutoProfile = -1; _settings.Save();
+                Toast("Overclock não reaplicado", why + " O perfil automático foi desligado: confira os ajustes na página OC.", "");
+                return;
+            }
+            MigrateOcRisk();
+            if (!Core.Oc.OcRisk.IsAccepted(_settings.OcRiskAccepted, _settings.OcRiskHardwareId, OcHardwareId))
+            {
+                _settings.OcAutoProfile = -1; _settings.Save();
+                Toast("Overclock não reaplicado", "A placa de vídeo mudou desde o último aceite do aviso. O perfil automático foi desligado: aplique pela página OC.", "");
+                return;
+            }
+            ApplyOcProfile(_settings.OcAutoProfile);
         }
-        MigrateOcRisk();
-        if (!Core.Oc.OcRisk.IsAccepted(_settings.OcRiskAccepted, _settings.OcRiskHardwareId, OcHardwareId))
-        {
-            _settings.OcAutoProfile = -1; _settings.Save();
-            Toast("Overclock não reaplicado", "A placa de vídeo mudou desde o último aceite do aviso. O perfil automático foi desligado: aplique pela página OC.", "");
-            return;
-        }
-        ApplyOcProfile(_settings.OcAutoProfile);
+        catch (Exception ex) { Infrastructure.AppLog.Error("oc", ex); }
     }
 }
 

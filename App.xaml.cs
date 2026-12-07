@@ -80,8 +80,25 @@ public partial class App : Application
     {
         Infrastructure.StartupLog.Mark("App.OnStartup");
         // Registro de falhas: se o app fechar sozinho, o motivo fica em %AppData%\tHgOptimization\falhas.txt.
-        AppDomain.CurrentDomain.UnhandledException += (_, ev) => CrashLog(ev.ExceptionObject as Exception, "processo");
-        DispatcherUnhandledException += (_, ev) => CrashLog(ev.Exception, "janela");
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
+        {
+            FrameMonitor.EmergencyStopSessions();
+            FanControlEngine.EmergencyReleaseAll();
+            Nvml.Shutdown();
+            CrashLog(ev.ExceptionObject as Exception, "processo");
+        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            FrameMonitor.EmergencyStopSessions();
+            FanControlEngine.EmergencyReleaseAll();
+            Nvml.Shutdown();
+        };
+        DispatcherUnhandledException += (_, ev) =>
+        {
+            FrameMonitor.EmergencyStopSessions();
+            FanControlEngine.EmergencyReleaseAll();
+            CrashLog(ev.Exception, "janela");
+        };
         TaskScheduler.UnobservedTaskException += (_, ev) => { CrashLog(ev.Exception, "tarefa"); ev.SetObserved(); };
 
         // Processo separado da DDU: sem janela e sem o "uma instância só" (a janela principal continua aberta).

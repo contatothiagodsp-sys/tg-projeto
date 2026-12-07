@@ -51,6 +51,7 @@ public partial class MainWindow
         OcWatchdog.Disarm(); // saída normal: o aviso de "travou depois do ajuste" não vale para a próxima abertura
         try { _fanEngine?.Stop(TimeSpan.FromSeconds(1)); } catch { } // um passo em andamento não pode retomar a fan depois de devolvê-la à BIOS
         try { FanCurves.ReleaseAll(_fanViews.Where(v => v.Config.Preset != "bios")); } catch { } // fans de volta ao padrão
+        _settings.FlushSave();
     }
 
     /// <summary>X ou Alt+F4: vai para a bandeja (se ligado). Sair de verdade só pelo menu da bandeja ou com a opção desligada.</summary>
@@ -69,6 +70,7 @@ public partial class MainWindow
             _settings.TrayHintShown = true; _settings.Save();
             Toast("O tHg continua rodando", "Ele está na bandeja, ao lado do relógio. Clique no ícone para abrir ou use o botão direito para sair.", "");
         }
+        _ = Task.Run(MemoryRelease.Trim);
     }
 
     /// <summary>Abre a janela (clique na bandeja, segunda abertura do app ou atalho).</summary>
@@ -136,7 +138,8 @@ public partial class MainWindow
         Item("Abrir tHg Optimization", ShowFromTray, bold: true);
         Sep();
         Item("Overlay de FPS", () => ChkOverlay.IsChecked = ChkOverlay.IsChecked != true, gesture: HotkeyText(), check: ChkOverlay.IsChecked == true);
-        Item("Modo Jogo automático", ToggleGameModeFromTray, check: _settings.AutoGameMode);
+        Item("Modo Gamer (Boost 1-Clique)", ToggleGamerBoostFromTray, check: _settings.AutoGameMode);
+        Item("Limpar memória RAM agora", PurgeRamFromTray);
         Item("Gravar 60 s de frametime", () => _ = CaptureAsync());
         Sep();
         Item("Fechar o X para a bandeja", () => { _settings.CloseToTray = !_settings.CloseToTray; _settings.Save(); }, check: _settings.CloseToTray);
@@ -151,12 +154,20 @@ public partial class MainWindow
         if (actions.TryGetValue(cmd, out var act)) Dispatcher.BeginInvoke(act);
     }
 
-    private void ToggleGameModeFromTray()
+    private void ToggleGamerBoostFromTray()
     {
-        _settings.AutoGameMode = !_settings.AutoGameMode;
-        _settings.Save();
-        StartGameModeEngineIfEnabled();
-        Toast("Modo Jogo", _settings.AutoGameMode ? "Ligado: o PC se prepara sozinho quando um jogo abrir." : "Desligado.", "");
+        if (_settings.AutoGameMode) _ = DeactivateGamerBoostAsync();
+        else _ = ActivateGamerBoostAsync();
+    }
+
+    private void PurgeRamFromTray()
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, freed, err) = Optimizer.PurgeMemoryLists();
+            Dispatcher.BeginInvoke(() => Toast("Memória RAM",
+                ok ? $"Memória em espera limpa: {freed / 1048576.0:N0} MB liberados." : $"Não foi possível limpar: {err}", ""));
+        });
     }
 
     // ---------------- iniciar com o Windows ----------------

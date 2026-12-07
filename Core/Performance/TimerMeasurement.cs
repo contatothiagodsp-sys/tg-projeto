@@ -20,6 +20,8 @@ public sealed record PendingMeasurement
     public bool StateAtStart { get; init; }
     /// <summary>Já avisou uma vez que o estado continua igual.</summary>
     public bool Reminded { get; init; }
+    /// <summary>Horário de boot em UTC quando a medição começou: evita concluir HAGS/HVCI sem o reinício acontecer.</summary>
+    public DateTime? StartedAtBootUtc { get; init; }
 }
 
 /// <summary>Resultado da comparação, sempre medido nesta máquina: nunca uma promessa para outro PC ou outro jogo.</summary>

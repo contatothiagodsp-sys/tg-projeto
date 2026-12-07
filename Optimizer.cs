@@ -133,6 +133,8 @@ public static class Optimizer
     /// </summary>
     public static CloseResult CloseApps(IEnumerable<BackgroundApp> apps)
     {
+        int session;
+        using (var me = Process.GetCurrentProcess()) session = me.SessionId;
         var list = apps.ToList();
         var closed = new List<string>(list.Count);
         var notClosed = new List<string>();
@@ -144,6 +146,7 @@ public static class Optimizer
             {
                 try
                 {
+                    if (p.SessionId != session) continue;
                     if (SafeWindow(p) != IntPtr.Zero) p.CloseMainWindow();
                     else if (app.Suggested) p.Kill();
                 }
@@ -219,15 +222,17 @@ public static class Optimizer
     }
 
     /// <summary>Memória livre de verdade e memória em espera (cache), em bytes. null se o Windows não informar.</summary>
-    public static (long Free, long Standby)? MemoryLists()
+    public static unsafe (long Free, long Standby)? MemoryLists()
     {
-        var buf = new long[22]; // SYSTEM_MEMORY_LIST_INFORMATION: 5 contadores + 8 standby por prioridade + 8 + 1 (ULONG_PTR)
-        int status = NtQuerySystemInformation(80, buf, buf.Length * 8, out _);
+        Infrastructure.NativePerfApi.EnsurePrivilege("SeProfileSingleProcessPrivilege");
+        long* buf = stackalloc long[22]; // SYSTEM_MEMORY_LIST_INFORMATION: 5 contadores + 8 standby por prioridade + 8 + 1
+        int status = NtQuerySystemInformation(80, buf, 22 * sizeof(long), out _);
         if (status != 0) return null;
         long page = Environment.SystemPageSize;
-        long free = (buf[0] + buf[1]) * page;                 // páginas zeradas + livres
-        long standby = buf.Skip(5).Take(8).Sum() * page;      // em espera, todas as prioridades
-        return (free, standby);
+        long free = (buf[0] + buf[1]) * page; // páginas zeradas + livres
+        long standbyPages = 0;
+        for (int i = 5; i < 13; i++) standbyPages += buf[i];
+        return (free, standbyPages * page);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -237,6 +242,6 @@ public static class Optimizer
         public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
     }
 
-    [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int infoClass, [Out] long[] info, int length, out int returned);
+    [DllImport("ntdll.dll")] private static extern unsafe int NtQuerySystemInformation(int infoClass, long* info, int length, out int returned);
     [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
 }

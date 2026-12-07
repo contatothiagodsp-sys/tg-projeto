@@ -165,19 +165,26 @@ public static class FrameTimeStatistics
     }
 
     /// <summary>
-    /// t de Student bilateral, com variância combinada: t = (média2 - média1) / (s · raiz(1/n1 + 1/n2)), gl = n1+n2-2.
-    /// p = I_x(gl/2, 1/2), com x = gl / (gl + t²) e I a função beta incompleta regularizada.
+    /// Teste t de Welch bilateral (variâncias desiguais), com graus de liberdade de Welch-Satterthwaite.
     /// </summary>
     internal static double StudentTP(IReadOnlyList<double> first, IReadOnlyList<double> second)
     {
-        int df = first.Count + second.Count - 2;
+        if (first.Count < 2 && second.Count < 2) return 1;
+        double v1 = first.Count > 1 ? SumSquares(first) / (first.Count - 1) : 0;
+        double v2 = second.Count > 1 ? SumSquares(second) / (second.Count - 1) : 0;
+        double se2 = v1 / first.Count + v2 / second.Count;
         double diff = second.Average() - first.Average();
-        double se = Math.Sqrt(PooledVariance(first, second) * (1.0 / first.Count + 1.0 / second.Count));
-        if (se == 0) return diff == 0 ? 1 : 0;
-        return StudentTwoSidedP(diff / se, df);
+        if (se2 <= 0) return diff == 0 ? 1 : 0;
+        double dfNum = se2 * se2;
+        double dfDen = (first.Count > 1 ? Math.Pow(v1 / first.Count, 2) / (first.Count - 1) : 0)
+                     + (second.Count > 1 ? Math.Pow(v2 / second.Count, 2) / (second.Count - 1) : 0);
+        double df = dfDen > 0 ? Math.Max(1.0, dfNum / dfDen) : first.Count + second.Count - 2;
+        return StudentTwoSidedP(diff / Math.Sqrt(se2), df);
     }
 
-    internal static double StudentTwoSidedP(double t, int df) =>
+    internal static double StudentTwoSidedP(double t, int df) => StudentTwoSidedP(t, (double)df);
+
+    internal static double StudentTwoSidedP(double t, double df) =>
         RegularizedBeta(df / (df + t * t), df / 2.0, 0.5);
 
     /// <summary>

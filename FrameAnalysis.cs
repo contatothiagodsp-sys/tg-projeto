@@ -35,15 +35,17 @@ public static class FrameAnalysis
     public static CaptureResult Analyze(string game, DateTime start, List<double> times, long droppedFrames = 0, IReadOnlyList<MemorySample>? memory = null)
     {
         if (times.Count < 3) return new CaptureResult(game, start, 0, times.Count, 0, 0, 0, 0, 0, 0);
-        // Uma sessão longa tem milhões de frames: ordena no lugar, sem segunda cópia. Nada abaixo depende da ordem original.
-        var sorted = new double[times.Count - 1];
-        for (int i = 1; i < times.Count; i++) sorted[i - 1] = times[i] - times[i - 1];
-        double seconds = (times[^1] - times[0]) / 1000.0;
+        // Uma sessão longa tem milhões de frames: ordena uma única vez e reaproveita em FrameStatistics e StutterClassifier.
+        var ft = new double[times.Count - 1];
+        for (int i = 1; i < times.Count; i++) ft[i - 1] = Math.Max(0, times[i] - times[i - 1]);
+        double seconds = Math.Max(0.001, (times[^1] - times[0]) / 1000.0);
+        var sorted = (double[])ft.Clone();
         Array.Sort(sorted);
-        var statistics = FrameStatistics.FromFrameTimes(sorted);
-        return new CaptureResult(game, start, Math.Round(seconds, 1), sorted.Length, sorted.Length / Math.Max(0.001, seconds),
+        var statistics = FrameStatistics.FromSortedFrameTimes(sorted);
+        var diagnosis = StutterClassifier.Classify(times, memory: memory, precomputedFrameTimes: ft, knownMedian: statistics.P50Ms);
+        return new CaptureResult(game, start, Math.Round(seconds, 1), sorted.Length, sorted.Length / seconds,
                                  statistics.Low1AvgFps, statistics.Low01AvgFps, statistics.P99Ms, statistics.MaxMs, statistics.Stutters,
-                                 Statistics: statistics, Diagnosis: StutterClassifier.Classify(times, memory: memory), DroppedFrames: droppedFrames);
+                                 Statistics: statistics, Diagnosis: diagnosis, DroppedFrames: droppedFrames);
     }
 
     public static string CaptureFolder =>

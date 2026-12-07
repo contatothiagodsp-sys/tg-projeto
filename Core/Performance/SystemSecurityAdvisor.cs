@@ -11,23 +11,28 @@ public static class CpuTier
     private static readonly Regex Ryzen = new(@"\bRyzen\s+(?:AI\s+\d\s+)?(?:Threadripper\s+)?(?:PRO\s+)?(?:\d\s+)?(?:PRO\s+)?(\d)\d{3}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Entry = new(@"\b(i3-|Ryzen\s+3\b|Core(?:\(TM\))?\s+3\b|Pentium|Celeron|Athlon|FX-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    /// <summary>Geração do Core i: 8700 é a 8ª, 12700 é a 12ª. Core Ultra conta como moderna (>= 14). Null = não é Core i.</summary>
+    private static readonly Regex RyzenAi = new(@"\bRyzen\s+AI\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>Geração do Core i: 8700 é a 8ª, 1035G1 é a 10ª, 12700 é a 12ª. Core Ultra conta como moderna (>= 14). Null = não é Core i.</summary>
     internal static int? IntelGeneration(string cpu)
     {
         if (IntelCoreUltra.IsMatch(cpu)) return 15;
         var m = IntelCore.Match(cpu);
         if (!m.Success) return null;
         string digits = m.Groups[1].Value;
-        return int.Parse(digits.Length == 4 ? digits[..1] : digits[..2]);
+        if (digits.Length == 5) return int.Parse(digits[..2]);
+        if (digits.Length == 4 && digits.StartsWith("10", StringComparison.Ordinal)) return 10;
+        return int.Parse(digits[..1]);
     }
 
     /// <summary>
     /// Sem MBEC no hardware (antes do Intel 7ª geração e do AMD Zen 2): o Windows emula parte da proteção, e é aí que a Integridade de Memória mais pesa.
-    /// Ryzen 1000 e 2000 ficam aqui. Ryzen 3000 de desktop já é Zen 2; as APUs 3200G e 3400G são Zen+, mas o nome não vale o risco de errar a regra.
+    /// Ryzen 1000 e 2000 ficam aqui. Ryzen 3000 de desktop e Ryzen AI já são modernos.
     /// </summary>
     public static bool LacksMbec(string cpu)
     {
         if (IntelGeneration(cpu) is int gen) return gen < 7;
+        if (RyzenAi.IsMatch(cpu)) return false;
         var ryzen = Ryzen.Match(cpu);
         if (ryzen.Success) return ryzen.Groups[1].Value is "1" or "2";
         return Regex.IsMatch(cpu, @"\b(FX-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -37,6 +42,7 @@ public static class CpuTier
     public static bool IsOld(string cpu)
     {
         if (IntelGeneration(cpu) is int gen) return gen < 11;
+        if (RyzenAi.IsMatch(cpu)) return false;
         var ryzen = Ryzen.Match(cpu);
         if (ryzen.Success) return ryzen.Groups[1].Value == "1";
         return Regex.IsMatch(cpu, @"\b(Pentium|Celeron|FX-)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -68,21 +74,33 @@ public static class SystemSecurityAdvisor
         return new SecurityImpact(4, false, "CPU com a proteção no hardware e placa forte: de 2 a 6% nos testes publicados, mais em 1080p e em jogos limitados pela CPU. " + Basis);
     }
 
-    /// <summary>Lê o estado no Windows. WMI: fora da thread da janela.</summary>
+    /// <summary>Lê o estado no Windows (WMI com fallback nativo no Registro). WMI: fora da thread da janela.</summary>
     public static (bool VbsOn, bool HvciOn) ReadStatus()
     {
-        int vbs = 0;
-        bool hvci = false;
-        var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard");
-        using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard"));
-        using var results = searcher.Get();
-        foreach (ManagementObject o in results)
-            using (o)
-            {
-                vbs = Convert.ToInt32(o["VirtualizationBasedSecurityStatus"] ?? 0);
-                hvci = o["SecurityServicesRunning"] is uint[] running && running.Contains(2u);
-            }
-        return (vbs == 2, hvci);
+        try
+        {
+            int vbs = 0;
+            bool hvci = false;
+            var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard");
+            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard"));
+            using var results = searcher.Get();
+            foreach (ManagementObject o in results)
+                using (o)
+                {
+                    vbs = Convert.ToInt32(o["VirtualizationBasedSecurityStatus"] ?? 0);
+                    hvci = o["SecurityServicesRunning"] is uint[] running && running.Contains(2u);
+                }
+            return (vbs == 2, hvci);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Warn("security", ex);
+            using var dg = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\DeviceGuard");
+            using var hv = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity");
+            bool vbsOn = dg?.GetValue("EnableVirtualizationBasedSecurity") is int v && v == 1;
+            bool hvciOn = hv?.GetValue("Enabled") is int h && h == 1;
+            return (vbsOn, hvciOn);
+        }
     }
 
     /// <summary>Item do TURBO. Peso 0: é uma escolha do usuário entre proteção e desempenho, e não entra na nota.</summary>
@@ -110,9 +128,12 @@ public static class MeasurementFlow
     /// <summary>Validade do benchmark usado como "antes": depois disso, driver e Windows já podem ter mudado.</summary>
     public static readonly TimeSpan BaselineMaxAge = TimeSpan.FromDays(30);
 
-    public static MeasurementStep Decide(PendingMeasurement? pending, bool stateNow)
+    public static MeasurementStep Decide(PendingMeasurement? pending, bool stateNow, DateTime? currentBootUtc = null)
     {
         if (pending == null) return MeasurementStep.None;
+        // Se começou neste mesmo boot, ainda não houve reinício para HAGS/HVCI passar a valer no kernel.
+        if (pending.StartedAtBootUtc is DateTime startBoot && currentBootUtc is DateTime nowBoot && nowBoot <= startBoot.AddSeconds(15))
+            return pending.Reminded ? MeasurementStep.None : MeasurementStep.RemindOnce;
         if (stateNow != pending.StateAtStart) return MeasurementStep.RunBenchmark;
         return pending.Reminded ? MeasurementStep.None : MeasurementStep.RemindOnce;
     }

@@ -146,11 +146,12 @@ public static class GpuInfoCollector
         {
             bool nv = ven == "10DE";
             int perUnit = caps.CoresPerUnit;
-            units.Add(nv ? "CUDA cores" : ven == "8086" ? "Xe Vector Engines" : "Stream processors", $"{shaders:N0}");
+            units.Add(nv ? "CUDA cores" : ven == "8086" ? "Shading Units (FP32)" : "Stream processors", $"{shaders:N0}");
             units.Add(caps.UnitLabel, $"{shaders / perUnit}");
             if (nv && caps.IsRtx && spec != null && spec.Arch is "Blackwell" or "Ada Lovelace" or "Ampere" or "Turing")
             {
-                units.Add("Tensor cores", $"{shaders / perUnit * 4}");
+                int tensorPerSm = spec.Arch == "Turing" ? 8 : 4;
+                units.Add("Tensor cores", $"{shaders / perUnit * tensorPerSm}");
                 units.Add("RT cores", $"{shaders / perUnit}");
             }
             else if (!nv && caps.SupportsDxr && spec != null && (spec.Arch.StartsWith("RDNA") && spec.Arch != "RDNA 1" || spec.Arch.StartsWith("Xe")))

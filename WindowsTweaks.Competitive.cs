@@ -437,6 +437,20 @@ public static partial class WindowsTweaks
 
     private const string GpuHigh = "GpuPreference=2;";
 
+    private static Dictionary<string, string> ParseDxAppFlags(string? raw)
+    {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in (raw ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var kv = part.Split('=', 2);
+            if (kv.Length == 2) d[kv[0].Trim()] = kv[1].Trim();
+        }
+        return d;
+    }
+
+    private static string FormatDxAppFlags(Dictionary<string, string> d) =>
+        string.Concat(d.Select(kv => $"{kv.Key}={kv.Value};"));
+
     /// <summary>GPU de alto desempenho para cada .exe do GTA/FiveM + Modo de Jogo e HAGS do Windows ligados.</summary>
     private static Tweak GtaTweak(Tweak? gameMode, Tweak? hags) => new()
     {
@@ -446,7 +460,7 @@ public static partial class WindowsTweaks
                       "e garante o Modo de Jogo do Windows e o Agendamento de GPU acelerado por hardware ligados.",
         Effect = "Em notebook com duas placas, evita o jogo abrir na integrada (FPS muito menor). No desktop, o Modo de Jogo dá prioridade ao jogo " +
                  "e o HAGS reduz a latência de CPU→GPU. Abra o FiveM uma vez antes, para o tHg achar o processo dele. HAGS vale depois de reiniciar.",
-        Read = () => GtaExes() is { Count: > 0 } ex && ex.All(e => ReadString(Registry.CurrentUser, DxPath, e) == GpuHigh)
+        Read = () => GtaExes() is { Count: > 0 } ex && ex.All(e => ParseDxAppFlags(ReadString(Registry.CurrentUser, DxPath, e)).GetValueOrDefault("GpuPreference") == "2")
                      && gameMode?.Read() != false && hags?.Read() != false,
         Write = (on, s) =>
         {
@@ -455,11 +469,23 @@ public static partial class WindowsTweaks
             foreach (var e in exes)
             {
                 string bk = $"comp.gta@{e}";
-                if (!s.TweakBackup.ContainsKey(bk)) s.TweakBackup[bk] = ReadString(Registry.CurrentUser, DxPath, e) ?? "<ausente>";
+                string? curRaw = ReadString(Registry.CurrentUser, DxPath, e);
+                if (!s.TweakBackup.ContainsKey(bk)) s.TweakBackup[bk] = curRaw ?? "<ausente>";
                 using var k = Registry.CurrentUser.CreateSubKey(DxPath);
-                if (on) k.SetValue(e, GpuHigh, RegistryValueKind.String);
-                else if (s.TweakBackup[bk] is string prev && prev != "<ausente>" && prev != GpuHigh) k.SetValue(e, prev, RegistryValueKind.String);
-                else k.DeleteValue(e, false);
+                var flags = ParseDxAppFlags(curRaw);
+                if (on)
+                {
+                    flags["GpuPreference"] = "2";
+                    k.SetValue(e, FormatDxAppFlags(flags), RegistryValueKind.String);
+                }
+                else
+                {
+                    var prevFlags = ParseDxAppFlags(s.TweakBackup[bk] == "<ausente>" ? null : s.TweakBackup[bk]);
+                    if (prevFlags.TryGetValue("GpuPreference", out var prevPref) && prevPref != "2") flags["GpuPreference"] = prevPref;
+                    else flags.Remove("GpuPreference");
+                    if (flags.Count == 0) k.DeleteValue(e, false);
+                    else k.SetValue(e, FormatDxAppFlags(flags), RegistryValueKind.String);
+                }
             }
             if (!on) return;
             if (gameMode?.Read() == false) gameMode.Write(true, s);
@@ -499,7 +525,7 @@ public static partial class WindowsTweaks
     /// <summary>Elementos da entrada de boot atual. Os nomes são sempre em inglês; os valores podem vir traduzidos (Sim/Não).</summary>
     private static Dictionary<string, string>? BcdCurrent()
     {
-        var (code, output) = SecurityAudit.Run("bcdedit.exe", "/enum {current}", 15_000);
+        var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), "/enum {current}", 15_000);
         if (code != 0) return null;
         var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match m in Regex.Matches(output, @"^(\w+)\s+(\S.*?)\s*$", RegexOptions.Multiline)) d[m.Groups[1].Value] = m.Groups[2].Value;
@@ -511,13 +537,13 @@ public static partial class WindowsTweaks
 
     private static void Bcd(string args)
     {
-        var (code, output) = SecurityAudit.Run("bcdedit.exe", args, 15_000);
+        var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), args, 15_000);
         if (code != 0) throw new InvalidOperationException($"O Windows recusou a mudança na inicialização (bcdedit {args}): {output.Trim()}");
     }
 
     private static void BcdApply(string name, string state)
     {
-        if (state == "<ausente>") SecurityAudit.Run("bcdedit.exe", $"/deletevalue {{current}} {name}", 15_000); // já ausente: sem erro
+        if (state == "<ausente>") SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), $"/deletevalue {{current}} {name}", 15_000); // já ausente: sem erro
         else Bcd($"/set {{current}} {name} {(state == "yes" ? "yes" : "no")}");
     }
 

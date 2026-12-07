@@ -133,15 +133,18 @@ public sealed class OpenRgbBackend : ILightBackend
     // O envio de cores roda na thread do LightPump; conectar, assumir e soltar, na janela. Um pacote nunca se mistura com outro.
     private readonly object _wire = new();
 
-    private void WriteUnlocked(uint dev, uint type, byte[] payload)
+    private byte[]? _txBuf;
+
+    private void WriteUnlocked(uint dev, uint type, ReadOnlySpan<byte> payload)
     {
-        var h = new byte[16];
-        "ORGB"u8.CopyTo(h);
-        BitConverter.TryWriteBytes(h.AsSpan(4), dev);
-        BitConverter.TryWriteBytes(h.AsSpan(8), type);
-        BitConverter.TryWriteBytes(h.AsSpan(12), (uint)payload.Length);
-        _ns!.Write(h, 0, 16);
-        if (payload.Length > 0) _ns.Write(payload, 0, payload.Length);
+        int total = 16 + payload.Length;
+        var pkt = _txBuf != null && _txBuf.Length >= total ? _txBuf : (_txBuf = new byte[Math.Max(256, total)]);
+        "ORGB"u8.CopyTo(pkt);
+        BitConverter.TryWriteBytes(pkt.AsSpan(4), dev);
+        BitConverter.TryWriteBytes(pkt.AsSpan(8), type);
+        BitConverter.TryWriteBytes(pkt.AsSpan(12), (uint)payload.Length);
+        if (payload.Length > 0) payload.CopyTo(pkt.AsSpan(16));
+        _ns!.Write(pkt, 0, total);
         _ns.Flush();
     }
 
@@ -297,7 +300,7 @@ public sealed class OpenRgbBackend : ILightBackend
     }
 
     /// <summary>Manda um pacote ao aparelho; se a conexão caiu, reconecta uma vez e tenta de novo. 0 = deu certo.</summary>
-    private int Do(LightDevice d, uint type, byte[] payload)
+    private int Do(LightDevice d, uint type, ReadOnlySpan<byte> payload)
     {
         lock (_wire)
         {
@@ -423,6 +426,8 @@ public sealed class OpenRgbBackend : ILightBackend
         return p;
     }
 
+    private byte[]? _ledBuf;
+
     public int Send(LightDevice d, ReadOnlySpan<(byte R, byte G, byte B)> colors)
     {
         // Modo com cor própria (Static sem cor por LED): a cor vai dentro do modo, não pelo UpdateLeds.
@@ -439,11 +444,12 @@ public sealed class OpenRgbBackend : ILightBackend
                 n = frame.Length;
             }
         }
-        var p = new byte[6 + 4 * n];
-        BitConverter.TryWriteBytes(p.AsSpan(0), (uint)p.Length);
+        int pktLen = 6 + 4 * n;
+        var p = _ledBuf != null && _ledBuf.Length >= pktLen ? _ledBuf : (_ledBuf = new byte[Math.Max(256, pktLen)]);
+        BitConverter.TryWriteBytes(p.AsSpan(0), (uint)pktLen);
         BitConverter.TryWriteBytes(p.AsSpan(4), (ushort)n);
-        for (int i = 0; i < n; i++) { p[6 + i * 4] = colors[i].R; p[7 + i * 4] = colors[i].G; p[8 + i * 4] = colors[i].B; }
-        return Do(d, UpdateLeds, p);
+        for (int i = 0; i < n; i++) { p[6 + i * 4] = colors[i].R; p[7 + i * 4] = colors[i].G; p[8 + i * 4] = colors[i].B; p[9 + i * 4] = 0; }
+        return Do(d, UpdateLeds, p.AsSpan(0, pktLen));
     }
 
     /// <summary>Volta o dispositivo ao modo que estava ativo quando conectamos.</summary>
@@ -477,7 +483,6 @@ public sealed class RazerChromaBackend : ILightBackend
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
     private string? _uri;
-    private long _lastBeat;
     private int _errors;
 
     private static readonly (string Key, string Name)[] Kinds =
@@ -513,7 +518,7 @@ public sealed class RazerChromaBackend : ILightBackend
         {
             _uri = await InitAsync();
             if (string.IsNullOrEmpty(_uri)) return (list, "o Razer Synapse respondeu, mas não abriu a sessão do Chroma. Ative o Chroma Connect no Synapse.");
-            _lastBeat = Environment.TickCount64;
+            Volatile.Write(ref _lastBeatTicks, Environment.TickCount64);
             foreach (var (key, name) in Kinds)
                 list.Add(new LightDevice { Backend = this, Id = key, Name = name, Detail = "Razer Chroma · cor única (se você tiver este tipo de dispositivo)", LedX = new[] { 0.0 } });
             return (list, "conectado ao Razer Synapse (Chroma). A lista mostra as categorias; as que você não tem simplesmente não reagem.");
@@ -530,7 +535,7 @@ public sealed class RazerChromaBackend : ILightBackend
         if (_uri != null) return 0;
         // Sem travar a janela: a sessão abre em segundo plano e o Send começa a valer quando ela ficar pronta.
         _init ??= Task.Run(InitAsync);
-        _lastBeat = Environment.TickCount64;
+        Volatile.Write(ref _lastBeatTicks, Environment.TickCount64);
         return 0;
     }
     private Task<string?>? _init;
@@ -544,27 +549,38 @@ public sealed class RazerChromaBackend : ILightBackend
         if (_uri == null) Interlocked.Increment(ref _errors);
     }
 
+    private int _inFlight;
+    private long _lastBeatTicks;
+
     public int Send(LightDevice d, ReadOnlySpan<(byte R, byte G, byte B)> colors)
     {
         TakeInit();
         if (_init != null) return 0; // sessão ainda abrindo
         if (_uri == null || colors.Length == 0) return 1;
+        if (Volatile.Read(ref _inFlight) >= 4) return 0; // evita fila ilimitada quando Synapse demora
         int color = colors[0].R | (colors[0].G << 8) | (colors[0].B << 16); // Chroma usa BGR
         string uri = _uri, kind = d.Id;
+        Interlocked.Increment(ref _inFlight);
         _ = Task.Run(async () =>
         {
             try
             {
                 var json = "{\"effect\":\"CHROMA_STATIC\",\"param\":{\"color\":" + color + "}}";
-                using var r = await Http.PutAsync($"{uri}/{kind}", new StringContent(json, Encoding.UTF8, "application/json"));
+                using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                using var r = await Http.PutAsync($"{uri}/{kind}", content);
             }
             catch { Interlocked.Increment(ref _errors); }
+            finally { Interlocked.Decrement(ref _inFlight); }
         });
         long now = Environment.TickCount64;
-        if (now - _lastBeat > 8000)
+        long prevBeat = Interlocked.Read(ref _lastBeatTicks);
+        if (now - prevBeat > 8000 && Interlocked.CompareExchange(ref _lastBeatTicks, now, prevBeat) == prevBeat)
         {
-            _lastBeat = now;
-            _ = Task.Run(async () => { try { using var r = await Http.PutAsync(uri + "/heartbeat", new StringContent("")); } catch { } });
+            _ = Task.Run(async () =>
+            {
+                try { using var content = new StringContent(""); using var r = await Http.PutAsync(uri + "/heartbeat", content); }
+                catch { }
+            });
         }
         return 0;
     }
@@ -661,20 +677,25 @@ public sealed class DynamicLightingBackend : ILightBackend
 
     public int Acquire(LightDevice d, bool exclusive) => d.Native is Windows.Devices.Lights.LampArray ? 0 : 1;
 
+    private readonly Dictionary<string, (Windows.UI.Color[] Cols, int[] Idx)> _bufs = new(StringComparer.Ordinal);
+
     public int Send(LightDevice d, ReadOnlySpan<(byte R, byte G, byte B)> colors)
     {
         try
         {
             var la = (Windows.Devices.Lights.LampArray)d.Native!;
             int n = Math.Min(colors.Length, la.LampCount);
-            var cols = new Windows.UI.Color[n];
-            var idx = new int[n];
-            for (int i = 0; i < n; i++)
+            if (!_bufs.TryGetValue(d.Id, out var buf) || buf.Cols.Length != n)
             {
-                cols[i] = Windows.UI.Color.FromArgb(255, colors[i].R, colors[i].G, colors[i].B);
-                idx[i] = i;
+                var idx = new int[n];
+                for (int i = 0; i < n; i++) idx[i] = i;
+                buf = (new Windows.UI.Color[n], idx);
+                _bufs[d.Id] = buf;
             }
-            la.SetColorsForIndices(cols, idx);
+            var cols = buf.Cols;
+            for (int i = 0; i < n; i++)
+                cols[i] = Windows.UI.Color.FromArgb(255, colors[i].R, colors[i].G, colors[i].B);
+            la.SetColorsForIndices(cols, buf.Idx);
             return 0;
         }
         catch { return 1; }

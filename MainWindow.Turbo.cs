@@ -75,6 +75,7 @@ public partial class MainWindow
         BtnTurbo.IsEnabled = score.AutoFixable > 0 && !_turboBusy;
         BtnTurbo.Content = score.AutoFixable > 0 ? $"TURBO: CORRIGIR {score.AutoFixable}" : "TUDO CORRIGIDO";
         UpdateTurboList();
+        UpdateGamerBoostVisuals();
     }
 
     private void UpdateTurboList()
@@ -113,6 +114,7 @@ public partial class MainWindow
         switch (c.Fix)
         {
             case FixKind.Auto:
+                if (!RequireAdmin()) return;
                 if (c.TurboSkip.Length > 0 && c.Id != "sec.downloads" &&
                     !ThgDialog.Confirm(c.Title, c.TurboSkip, "Aplicar mesmo assim", "Cancelar")) return;
                 btn.IsEnabled = false;
@@ -247,7 +249,7 @@ public partial class MainWindow
         bool restart = todo.Any(c => c.NeedsRestart && c.Status.StartsWith("Corrigido"));
         notes.Insert(0, $"{ok} de {todo.Count} correções aplicadas");
         var failed = todo.Where(c => !c.Status.StartsWith("Corrigido")).ToList();
-        if (failed.Count > 0) notes.Add("não aplicados: " + string.Join("; ", failed.Select(c => $"{c.Title} ({c.Status[14..]})")));
+        if (failed.Count > 0) notes.Add("não aplicados: " + string.Join("; ", failed.Select(c => $"{c.Title} ({(c.Status.Length > 14 ? c.Status[14..] : c.Status)})")));
         if (restart) notes.Add("reinicie o PC para todas valerem");
         _turboBusy = false;
         await RunTurboAuditAsync(); // mostra o estado real depois das mudanças

@@ -58,15 +58,16 @@ public static class NetExtra
         return sum / (times.Count - 1);
     }
 
-    /// <summary>Tempo do aperto de mão TCP (ida e volta), sem enviar dados.</summary>
+    /// <summary>Tempo do aperto de mão TCP (ida e volta), sem enviar dados (IPv4 com fallback IPv6).</summary>
     private static async Task<double?> TcpConnectMs(string host, int port, CancellationToken ct)
     {
         try
         {
             var addrs = await Dns.GetHostAddressesAsync(host, ct);
-            var ip = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+            var ip = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                     ?? addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetworkV6);
             if (ip == null) return null;
-            using var c = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            using var c = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(2000);
             var sw = Stopwatch.StartNew();
@@ -139,13 +140,15 @@ public static class NetExtra
 
     // ------------------------------------------------------------------ trocar o DNS do adaptador
 
-    private static NetworkInterface? ActiveNic() => NetworkInterface.GetAllNetworkInterfaces()
-        .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
-                    && n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
-        .OrderBy(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? 1 : 0).FirstOrDefault();
+    private static NetworkInterface? ActiveNic() => Infrastructure.NetworkUtil.BestActiveNic(preferWiredWhenTied: true);
 
     public static List<string> CurrentDns() =>
-        ActiveNic()?.GetIPProperties().DnsAddresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Select(a => a.ToString()).ToList()
+        ActiveNic()?.GetIPProperties().DnsAddresses
+            .Where(a => a.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+            .Where(a => !IPAddress.IsLoopback(a) && !a.ToString().StartsWith("fec0:", StringComparison.OrdinalIgnoreCase))
+            .Select(a => a.ToString())
+            .Distinct()
+            .ToList()
         ?? new List<string>();
 
     /// <summary>Usa o DNS escolhido no adaptador ativo. Guarda como estava (automático ou os endereços fixos) para voltar.</summary>
@@ -153,16 +156,20 @@ public static class NetExtra
     {
         var nic = ActiveNic();
         if (nic == null) return "Nenhuma conexão ativa encontrada.";
-        if (!IPAddress.TryParse(primary, out _) || !IPAddress.TryParse(secondary, out _) || nic.Name.Contains('"')) return "Endereço inválido.";
+        if (!IPAddress.TryParse(primary, out var pIp) || !IPAddress.TryParse(secondary, out _) || nic.Name.Contains('"')) return "Endereço inválido.";
         if (!st.TweakBackup.ContainsKey("net.dns"))
         {
             bool dhcpDns = IsDnsAutomatic(nic);
-            st.TweakBackup["net.dns"] = $"{nic.Name}|" + (dhcpDns ? "dhcp" : string.Join(",", CurrentDns()));
+            var v4Dns = nic.GetIPProperties().DnsAddresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Select(a => a.ToString()).ToList();
+            st.TweakBackup["net.dns"] = $"{nic.Name}|" + (dhcpDns ? "dhcp" : string.Join(",", v4Dns));
         }
-        var (c1, o1) = SecurityAudit.Run("netsh.exe", $"interface ipv4 set dnsservers name=\"{nic.Name}\" source=static address={primary} register=primary validate=no", 20_000);
+        string family = pIp.AddressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ipv4";
+        string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
+        var (c1, o1) = SecurityAudit.Run(netsh, $"interface {family} set dnsservers name=\"{nic.Name}\" source=static address={primary} register=primary validate=no", 20_000);
         if (c1 != 0) return o1.Trim();
-        SecurityAudit.Run("netsh.exe", $"interface ipv4 add dnsservers name=\"{nic.Name}\" address={secondary} index=2 validate=no", 20_000);
-        SecurityAudit.Run("ipconfig.exe", "/flushdns", 10_000);
+        SecurityAudit.Run(netsh, $"interface {family} add dnsservers name=\"{nic.Name}\" address={secondary} index=2 validate=no", 20_000);
+        if (!Infrastructure.NetworkUtil.FlushDns())
+            SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
         st.Save();
         return "";
     }
@@ -175,9 +182,10 @@ public static class NetExtra
         // Valores vindos do settings.json: nome de adaptador sem aspas e só endereços IP de verdade.
         if (name.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0) return "Cópia do DNS inválida.";
         if (how != "dhcp" && how.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(a => !IPAddress.TryParse(a, out _))) return "Cópia do DNS inválida.";
+        string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
         if (how == "dhcp")
         {
-            var (c, o) = SecurityAudit.Run("netsh.exe", $"interface ipv4 set dnsservers name=\"{name}\" source=dhcp", 20_000);
+            var (c, o) = SecurityAudit.Run(netsh, $"interface ipv4 set dnsservers name=\"{name}\" source=dhcp", 20_000);
             if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
         }
         else
@@ -185,13 +193,14 @@ public static class NetExtra
             var list = how.Split(',', StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < list.Length; i++)
             {
-                var (c, o) = SecurityAudit.Run("netsh.exe", i == 0
+                var (c, o) = SecurityAudit.Run(netsh, i == 0
                     ? $"interface ipv4 set dnsservers name=\"{name}\" source=static address={list[0]} register=primary validate=no"
                     : $"interface ipv4 add dnsservers name=\"{name}\" address={list[i]} index={i + 1} validate=no", 20_000);
                 if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
             }
         }
-        SecurityAudit.Run("ipconfig.exe", "/flushdns", 10_000);
+        if (!Infrastructure.NetworkUtil.FlushDns())
+            SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
         st.TweakBackup.Remove("net.dns");
         st.Save();
         return "";
@@ -278,7 +287,7 @@ public static class NetExtra
         }
         catch (Exception ex) { return ex.Message; }
         // As políticas valem depois da atualização da política de grupo (ou ao reiniciar).
-        SecurityAudit.Run("gpupdate.exe", "/target:computer /force", 90_000);
+        SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("gpupdate.exe"), "/target:computer /force", 90_000);
         return "";
     }
 }

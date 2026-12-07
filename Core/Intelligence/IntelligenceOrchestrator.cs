@@ -45,15 +45,28 @@ public sealed class IntelligenceOrchestrator
     {
         var report = _diagnosis.Diagnose(session);
         var ctx = session.Context;
-        var profile = _store.Game(ctx.GameKey, ctx.Game);
         var summary = SessionSummary.From(session, report);
         var notes = new List<string>();
         LearningOutcome learning = null!;
         IReadOnlyList<Recommendation> recs = Array.Empty<Recommendation>();
         string text = "";
 
+        string gameName = ctx.Game;
+        string gameExe = "";
+        string gamePreset = "Auto";
+        List<string> dismissed = new();
+        List<ActionRecord> toEvaluate = new();
+        List<SessionSummary> gameHistorySnapshot = new();
+
+        // Passo 1 (lock curto do store): atualiza histórico/aprendizado e coleta os experimentos prontos para avaliar FORA do lock.
         _store.Mutate(data =>
         {
+            if (!data.Games.TryGetValue(ctx.GameKey, out var profile))
+            {
+                profile = new GameIntelProfile { Key = ctx.GameKey, Name = ctx.Game };
+                data.Games[ctx.GameKey] = profile;
+            }
+            if (profile.Name.Length == 0) profile.Name = ctx.Game;
             report = WithDriverRegression(report, profile, summary);
             learning = _learning.Learn(profile.Baselines, summary);
             var stored = learning.Kind == LearningOutcomeKind.OutlierHeld ? summary with { Outlier = true } : summary;
@@ -66,18 +79,37 @@ public sealed class IntelligenceOrchestrator
                     if (profile.History[i].Outlier && accepted.Contains(profile.History[i].Start)) profile.History[i] = profile.History[i] with { Outlier = false };
             }
             profile.LastPlayed = ctx.Start;
+            gameName = profile.Name;
+            gameExe = profile.Exe ?? "";
+            gamePreset = profile.Preset;
+            dismissed = profile.Dismissed.ToList();
+            gameHistorySnapshot = profile.History.ToList();
+            toEvaluate = data.Journal.Where(r => r.IsActive && r.Evaluation == null && r.GameKey == profile.Key).ToList();
+        });
 
-            EvaluateActions(data, profile, notes);
+        // Passo 2 (fora do lock do store): avalia experimentos, executa Revert/Apply sem manter dois locks aninhados.
+        var evalUpdates = EvaluateActionsOutsideLock(toEvaluate, gameHistorySnapshot, notes);
+        var scope = new ActionScope(ctx.GameKey, gameName, gameExe);
+        var preset = UsagePreset.Parse(gamePreset);
+        recs = _recommend.Recommend(report, machine, preset, scope, dismissed.ToHashSet());
+        recs = AutoApply(recs, scope, summary.Signature, notes);
 
-            var scope = new ActionScope(profile.Key, profile.Name, profile.Exe);
-            var preset = UsagePreset.Parse(profile.Preset);
-            recs = _recommend.Recommend(report, machine, preset, scope, profile.Dismissed.ToHashSet());
-            recs = AutoApply(recs, scope, summary.Signature, notes);
+        text = SessionReport.Text(report, learning, recs, notes, summary);
 
-            text = SessionReport.Text(report, learning, recs, notes, summary);
+        // Passo 3: grava os resultados da avaliação e a entrada no histórico do diagnóstico.
+        _store.Mutate(data =>
+        {
+            foreach (var (entryId, evaluation, evalText) in evalUpdates)
+            {
+                if (data.Journal.FirstOrDefault(r => r.EntryId == entryId) is { } jrec)
+                {
+                    jrec.Evaluation = evaluation;
+                    jrec.EvaluationText = evalText;
+                }
+            }
             data.History.Insert(0, new DiagnosisEntry
             {
-                At = ctx.Start, GameKey = profile.Key, GameName = profile.Name, Minutes = summary.Minutes, Headline = report.Headline,
+                At = ctx.Start, GameKey = ctx.GameKey, GameName = gameName, Minutes = summary.Minutes, Headline = report.Headline,
                 Findings = report.Findings.Select(f => new FindingEntry { Kind = f.Kind.ToString(), Title = f.Title, Severity = f.Severity.ToString(), Confidence = f.Confidence.Score }).ToList(),
                 Learning = learning.Message, Recommendations = recs.Select(r => r.Title).ToList(), Report = text,
             });
@@ -112,13 +144,14 @@ public sealed class IntelligenceOrchestrator
     }
 
     /// <summary>Mede cada ação ativa deste jogo contra as sessões anteriores a ela. Melhora comprovada mantém; regressão ou nenhum benefício desfazem.</summary>
-    private void EvaluateActions(IntelligenceData data, GameIntelProfile profile, List<string> notes)
+    private List<(string EntryId, string Eval, string EvalText)> EvaluateActionsOutsideLock(List<ActionRecord> pending, List<SessionSummary> history, List<string> notes)
     {
-        foreach (var rec in data.Journal.Where(r => r.IsActive && r.Evaluation == null && r.GameKey == profile.Key).ToList())
+        var updates = new List<(string, string, string)>();
+        foreach (var rec in pending)
         {
             // Só sessões aceitas antes da mudança; depois da aplicação, sessões válidas do experimento são avaliadas mesmo se variarem bastante.
-            var comparableBefore = profile.History.Where(h => !h.Outlier && h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
-            var comparableAfter = profile.History.Where(h => h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
+            var comparableBefore = history.Where(h => !h.Outlier && h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
+            var comparableAfter = history.Where(h => h.Minutes >= LearningEngine.MinMinutes && (rec.Signature == null || h.Signature == rec.Signature)).ToList();
             var before = comparableBefore.Where(h => h.Start < rec.At).Take(5).ToList();
             var after = comparableAfter.Where(h => h.Start >= rec.At).Take(5).ToList();
             var result = ExperimentEvaluator.Evaluate(before, after);
@@ -127,22 +160,24 @@ public sealed class IntelligenceOrchestrator
             string effects = string.Join(" · ", result.Effects.Select(e => e.Line));
             if (result.KeepChange)
             {
-                rec.Evaluation = "kept";
-                rec.EvaluationText = $"Testada em {after.Count} sessões comparáveis. {result.Summary} A alteração foi mantida. {effects}";
-                notes.Add($"{rec.ActionName}: {rec.EvaluationText}");
+                string evalText = $"Testada em {after.Count} sessões comparáveis. {result.Summary} A alteração foi mantida. {effects}";
+                updates.Add((rec.EntryId, "kept", evalText));
+                notes.Add($"{rec.ActionName}: {evalText}");
                 continue;
             }
             bool regression = result.Verdict == ExperimentVerdict.Regression;
             var undo = _executor.Revert(rec, regression ? "Desfeita automaticamente por regressão medida." : "Desfeita por não trazer benefício mensurável.");
-            rec.Evaluation = undo.Status switch
+            string eval = undo.Status switch
             {
                 ActionStatus.Reverted => regression ? "reverted-regression" : "reverted-no-benefit",
                 ActionStatus.Conflict => "conflict",
                 _ => "revert-failed",
             };
-            rec.EvaluationText = $"{result.Summary} {undo.Message} {effects}";
-            notes.Add($"{rec.ActionName}: {rec.EvaluationText}");
+            string revertText = $"{result.Summary} {undo.Message} {effects}";
+            updates.Add((rec.EntryId, eval, revertText));
+            notes.Add($"{rec.ActionName}: {revertText}");
         }
+        return updates;
     }
 
     /// <summary>No nível "automático seguro", aplica as ações de classe B que o usuário pré-aprovou. As aplicadas saem da lista de pendentes.</summary>

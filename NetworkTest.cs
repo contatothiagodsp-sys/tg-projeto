@@ -121,17 +121,7 @@ public static class NetworkTest
     public static async Task<List<DiskHealthCard>> Run(Action<string, double> progress, CancellationToken ct)
     {
         progress("Procurando a conexão ativa…", 0.02);
-        NetworkInterface? nic = null;
-        try
-        {
-            nic = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up
-                            && n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
-                            && n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
-                                                                              && !g.Address.Equals(IPAddress.Any)))
-                .OrderByDescending(n => n.Speed).FirstOrDefault();
-        }
-        catch { }
+        NetworkInterface? nic = Infrastructure.NetworkUtil.BestActiveNic(preferWiredWhenTied: false);
         if (nic == null)
             return new() { new DiskHealthCard
             {
@@ -170,24 +160,37 @@ public static class NetworkTest
         catch (OperationCanceledException) { throw; }
         catch { }
 
-        // 3) Download com ping em paralelo (latência sob carga)
+        // 3) Download com ping em paralelo (bufferbloat de download)
         progress("Medindo a velocidade de download (≈ 8 s)…", 0.36);
-        using var loadStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var loadedPing = PingLoop(IPAddress.Parse("1.1.1.1"), 0, 200, loadStop.Token);
+        using var downLoadStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var downLoadedPing = PingLoop(IPAddress.Parse("1.1.1.1"), 0, 200, downLoadStop.Token);
         double? down = null; string? netErr = null;
         try { down = await Download(8, ct); }
-        catch (OperationCanceledException) { loadStop.Cancel(); throw; }
+        catch (OperationCanceledException) { downLoadStop.Cancel(); throw; }
         catch (Exception ex) { netErr = ex.Message; }
-        loadStop.Cancel();
-        var (lrtts, lsent) = await loadedPing;
-        double? loadedMs = lrtts.Count >= 5 ? lrtts.Average() : null;
+        downLoadStop.Cancel();
+        var (dlRtts, _) = await downLoadedPing;
+        double? downLoadedMs = dlRtts.Count >= 5 ? dlRtts.Average() : null;
 
-        // 4) Upload
+        // 4) Upload com ping em paralelo (bufferbloat de upload — causa mais comum de lag em jogos)
         progress("Medindo a velocidade de upload (≈ 6 s)…", 0.66);
+        using var upLoadStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var upLoadedPing = PingLoop(IPAddress.Parse("1.1.1.1"), 0, 200, upLoadStop.Token);
         double? up = null;
         try { up = await Upload(6, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) { upLoadStop.Cancel(); throw; }
         catch (Exception ex) { netErr ??= ex.Message; }
+        upLoadStop.Cancel();
+        var (ulRtts, _) = await upLoadedPing;
+        double? upLoadedMs = ulRtts.Count >= 5 ? ulRtts.Average() : null;
+
+        double? worstLoadedMs = (downLoadedMs, upLoadedMs) switch
+        {
+            (double d, double u) => Math.Max(d, u),
+            (double d, null) => d,
+            (null, double u) => u,
+            _ => null,
+        };
 
         progress("Analisando…", 0.95);
 
@@ -211,8 +214,8 @@ public static class NetworkTest
             if (netAvg > 80) warn.Add($"Latência alta até a internet ({netAvg:0} ms).{(lanBad ? "" : " O roteador responde bem, então o atraso vem do provedor.")}");
             if (netJit > 20) warn.Add($"O jitter está alto ({netJit:0} ms): a latência oscila, o que causa engasgos em jogos online.");
         }
-        if (loadedMs != null && net.Count > 0 && loadedMs - net.Min(p => p.Avg) > 100)
-            warn.Add($"A latência sobe para {loadedMs:0} ms quando a conexão está cheia (bufferbloat). Ative SQM/QoS no roteador ou limite a velocidade a ~90%.");
+        if (worstLoadedMs != null && net.Count > 0 && worstLoadedMs - net.Min(p => p.Avg) > 50)
+            warn.Add($"A latência sobe para {worstLoadedMs:0} ms quando a conexão está cheia (bufferbloat). Ative SQM/QoS no roteador ou limite a velocidade a ~90%.");
         if (dnsMs > 150) warn.Add($"O DNS demorou {dnsMs:0} ms. Trocar para 1.1.1.1 ou 8.8.8.8 pode acelerar o carregamento de sites.");
         if (down is < 10) warn.Add($"Download baixo ({down:0.#} Mbps) para jogos, streaming e atualizações.");
         if (netErr != null && down == null) warn.Add("Não foi possível medir a velocidade (speed.cloudflare.com inacessível ou bloqueado).");
@@ -227,7 +230,8 @@ public static class NetworkTest
         if (dnsMs != null) m.Add(new("Resolução de DNS", $"{dnsMs:0} ms"));
         m.Add(new("Download", down != null ? $"{down:0.#} Mbps" : "—"));
         m.Add(new("Upload", up != null ? $"{up:0.#} Mbps" : "—"));
-        if (loadedMs != null) m.Add(new("Latência sob carga", $"{loadedMs:0} ms (durante o download)"));
+        if (downLoadedMs != null || upLoadedMs != null)
+            m.Add(new("Latência sob carga (down / up)", $"{(downLoadedMs != null ? $"{downLoadedMs:0} ms" : "—")} / {(upLoadedMs != null ? $"{upLoadedMs:0} ms" : "—")}"));
         m.Add(new("Adaptador", $"{nic.Name} · {AdapterType(nic.NetworkInterfaceType)} · link {link}"));
         m.Add(new("IP / Gateway / DNS", $"{ip} / {gw} / {dns}"));
 

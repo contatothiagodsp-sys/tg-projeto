@@ -145,9 +145,8 @@ public partial class MainWindow
         _settings.AppOnboardingDone = true;
         if (DashWelcomeAutoGm.IsChecked == true && !_settings.AutoGameMode)
         {
-            _settings.AutoGameMode = true;
             _settings.IntelligenceOnboardingDone = true;
-            StartGameModeEngineIfEnabled();
+            _ = ActivateGamerBoostAsync();
         }
         try { _settings.Save(); } catch { }
         DashWelcomeCard.Visibility = Visibility.Collapsed;
@@ -186,6 +185,7 @@ public partial class MainWindow
         {
             UpdateDashScores();
             ShowEvents();
+            UpdateGamerBoostVisuals();
         }
         if (full || (DateTime.Now - _healthAt).TotalSeconds > 60) UpdateDashHealth();
     }
