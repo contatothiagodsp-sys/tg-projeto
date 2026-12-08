@@ -1,3 +1,15 @@
+## tHg Optimization 2.4
+
+**GAME BOOST, gargalo medido de verdade e interface mais simples (2.4.0)**
+- **GAME BOOST: um clique liga tudo.** O novo botão liga de uma vez todos os ajustes do Windows que valem sem reiniciar (energia, Game DVR, Modo de Jogo, USB/PCIe/NVMe acordados, VRR em janela, mouse sem aceleração e outros) e, quando o jogo abre, prioridade e núcleos do jogo, programas de fundo, notificações, Wi-Fi e monitor em Hz máximo. **Desligar o Boost ou fechar o tHg devolve o Windows ao que era**; se o app cair, a próxima abertura desfaz. Quer deixar ligado? Marque "Manter ligado ao fechar e reabrir o tHg".
+- **tHg em modo leve durante o jogo:** com o jogo aberto, a janela vai para a bandeja e o painel e a vigia de drivers param até o jogo fechar. Overlay, telas LCD, fans e RGB continuam.
+- **Notebook com duas GPUs:** com o Boost ligado, os jogos da biblioteca abrem na placa dedicada.
+- **Gargalo medido, não estimado (Jogos › Gargalo › MEDIR 30 s):** com o Intel PresentMon, o tHg mostra quanto de cada frame a GPU passou trabalhando, o FPS que chegou à tela, 1% low, latência e engasgos de animação. Funciona em DirectX, Vulkan e OpenGL. Na primeira medição o PresentMon oficial é baixado e conferido.
+- **Aviso de piora depois de atualizar:** trocou o driver de vídeo ou o Windows e o jogo ficou mais pesado? Depois de duas partidas o tHg compara com as anteriores e avisa, com os números (e também avisa quando melhorou).
+- **Menu mais simples:** 7 áreas em vez de 11 (Início, Jogos, Otimizar, Meu PC, Testes, Periféricos e Configurações). Tudo continua na busca `Ctrl+K`.
+- **.NET 10:** o app passou para a versão atual e com suporte do .NET, e o arquivo ficou cerca de 12 MB menor.
+- Atenção: quem deixava o Modo Jogo automático sempre ligado vai encontrá-lo desligado na primeira abertura. Para manter, ligue o GAME BOOST e marque "Manter ligado".
+
 ## tHg Optimization 2.3
 
 **Modo Gamer 1-Clique, Validador Antes × Depois e Motor Win32 Nativo (2.3.0)**

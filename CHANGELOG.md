@@ -2,9 +2,7 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
-## [Não publicado]
-
-Ainda sem número: para sair como release, suba o `<Version>` do `.csproj` e troque este título pelo número.
+## [2.4.0] - 2026-12-08
 
 ### GAME BOOST: um clique liga tudo, desligar (ou fechar o tHg) desfaz tudo
 - **Camada do Windows por sessão (`Core/Performance/GameBoostSession.cs`):** o botão GAME BOOST liga de uma vez todos os ajustes do Windows que valem sem reiniciar (plano de energia, Game DVR, Modo de Jogo, USB/PCIe/NVMe acordados, VRR em janela, otimizações de janela, mouse sem aceleração e afins), além do que o Modo Jogo já fazia ao abrir o jogo. Cada ajuste ligado é anotado no disco **antes** de mudar e volta ao valor anterior ao desligar o Boost, ao fechar o tHg ou, se o app caiu, na próxima abertura. O que já estava ligado antes não é tocado.
