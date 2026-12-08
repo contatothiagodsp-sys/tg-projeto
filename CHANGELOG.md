@@ -2,6 +2,31 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [Não publicado]
+
+Ainda sem número: para sair como release, suba o `<Version>` do `.csproj` e troque este título pelo número.
+
+### GAME BOOST: um clique liga tudo, desligar (ou fechar o tHg) desfaz tudo
+- **Camada do Windows por sessão (`Core/Performance/GameBoostSession.cs`):** o botão GAME BOOST liga de uma vez todos os ajustes do Windows que valem sem reiniciar (plano de energia, Game DVR, Modo de Jogo, USB/PCIe/NVMe acordados, VRR em janela, otimizações de janela, mouse sem aceleração e afins), além do que o Modo Jogo já fazia ao abrir o jogo. Cada ajuste ligado é anotado no disco **antes** de mudar e volta ao valor anterior ao desligar o Boost, ao fechar o tHg ou, se o app caiu, na próxima abertura. O que já estava ligado antes não é tocado.
+- **Ajustes que exigem reiniciar ficam fora da sessão** (ligá-los e desligá-los a cada partida nunca deixaria que valessem): o Boost só informa quantos faltam no TURBO. Peso 0, segurança "Avançado", limpeza do Windows e itens que pedem revisão de anti-cheat também ficam de fora.
+- **Opção "Manter ligado ao fechar e reabrir o tHg"** (desligada por padrão). Desligada, fechar o app devolve o Windows ao que era e o Boost volta desligado.
+- **Modo leve durante o jogo (`MainWindow.Boost.cs`):** com o jogo aberto e o Boost ligado, a janela do tHg vai para a bandeja, as amostras do painel e a vigia de drivers param e a memória do próprio tHg é compactada uma vez. Overlay, telas LCD, fans e RGB continuam. Soma-se ao que o tique principal já fazia em jogo (sensores só de CPU/GPU/memória).
+- **PC com duas GPUs:** ao ligar o Boost, os jogos da biblioteca sem preferência definida passam a abrir na GPU dedicada; desligar o Boost tira só essas marcações.
+
+### Medição profunda com Intel PresentMon
+- **Jogos › Gargalo › MEDIR 30 s (`Infrastructure/PresentMonTool.cs`, `Core/Benchmark/PresentMonMetrics.cs`, `MainWindow.PresentMon.cs`):** mede o jogo aberto com o Intel PresentMon 2.6.1 (MIT) e mostra o gargalo **medido** pelo GPU Busy (quanto de cada frame a GPU passou trabalhando), FPS exibido na tela, 1% low, latência até a tela, latência do PC quando o jogo informa e erro de animação. Funciona em DirectX, Vulkan e OpenGL. O PresentMon é baixado do release oficial na primeira medição e só roda se o SHA-256 bater com o fixado no código, conferido e executado sob a mesma trava do arquivo.
+
+### Alerta de piora depois de atualizar driver ou Windows
+- **`Core/Intelligence/UpdateRegression.cs`:** cada sessão guarda a versão do driver de vídeo e a build do Windows. Depois de duas sessões do mesmo jogo no ambiente novo, o tHg compara com as do ambiente anterior e avisa se o 1% low ou a média caíram 8% ou mais (ou se melhoraram), com os números e o que fazer.
+
+### Interface mais simples
+- **Sete áreas em vez de onze (`MainWindow.Areas.cs`):** Início, Jogos, Otimizar, Meu PC, Testes, Periféricos e Configurações. tHg Intelligence entrou em Jogos (Diagnóstico e Perfis), Drivers, DDU, Segurança e Instalar apps entraram em Otimizar, Fans/LCD/RGB e as ferramentas USB/COM viraram Periféricos. No modo simples (padrão) também ficam escondidos FPS estimado e Privacidade e dados, que continuam na busca (Ctrl+K).
+- **GAME BOOST no lugar de "Modo Gamer"** no painel, na página Jogos, na bandeja e no Validador.
+
+### Plataforma
+- **.NET 10 (LTS):** o suporte do .NET 8 terminou em 10/11/2026. App, testes, CI e scripts de compilação passam para `net10.0-windows10.0.22621.0`; o pacote `System.Security.Cryptography.ProtectedData` saiu porque já vem no framework.
+- Teste da janela real (`MainWindowLiveTests`) atualizado para o nome do campo interno do WPF no .NET 10.
+
 ## [2.3.0] - 2026-12-07
 
 Reengenharia completa v2.3 focada em Modo Gamer 1-Clique, validação Antes × Depois e ganhos reais de desempenho, 1% low e latência no Windows 10/11:

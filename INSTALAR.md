@@ -48,7 +48,7 @@ Daqui para a frente, toda alteração enviada com `git push` gera um instalador 
 ## Caminho B · Gerar no seu próprio PC (um clique)
 
 1. Extraia o `.zip` do código-fonte e abra a pasta `tHgOptimization`.
-2. Dê **dois cliques em `GERAR-INSTALADOR.bat`**. Na primeira vez ele instala sozinho o .NET 8 SDK e o Inno Setup pelo winget
+2. Dê **dois cliques em `GERAR-INSTALADOR.bat`**. Na primeira vez ele instala sozinho o .NET 10 SDK e o Inno Setup pelo winget
    (aceite as janelas de permissão), compila e abre a pasta `dist` com:
    - `tHgOptimization-Setup-<versão>.exe`: o instalador (a versão sai do `<Version>` do `tHgOptimization.csproj`);
    - `tHgOptimization.exe`: a versão portátil (roda sem instalar, de um pendrive por exemplo).

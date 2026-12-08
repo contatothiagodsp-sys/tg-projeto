@@ -118,6 +118,8 @@ public static class SettingsMigration
         s.AbComparisons ??= new();
         s.RemovedApps ??= new();
         s.IntelligenceAutoActions ??= new();
+        s.BoostSessionTweaks ??= new();
+        s.BoostGpuPrefExes ??= new();
         s.GameSessions ??= new();
         s.OpenNavGroups ??= new();
         s.PinnedSensors ??= new();

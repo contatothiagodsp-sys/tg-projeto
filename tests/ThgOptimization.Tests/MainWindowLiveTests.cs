@@ -71,7 +71,8 @@ public class MainWindowLiveTests
             typeof(Visual).Assembly.GetType("System.Windows.Navigation.BaseUriHelper")!
                 .GetField("_resourceAssembly", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, appAssembly);
             var container = typeof(Application).Assembly.GetType("MS.Internal.AppModel.ResourceContainer") ?? typeof(Visual).Assembly.GetType("MS.Internal.AppModel.ResourceContainer");
-            var wrapperField = container?.GetField("_applicationResourceManagerWrapper", BindingFlags.NonPublic | BindingFlags.Static);
+            var wrapperField = container?.GetField("s_applicationResourceManagerWrapper", BindingFlags.NonPublic | BindingFlags.Static) // .NET 10
+                ?? container?.GetField("_applicationResourceManagerWrapper", BindingFlags.NonPublic | BindingFlags.Static); // .NET 8
             if (wrapperField != null)
                 wrapperField.SetValue(null, Activator.CreateInstance(wrapperField.FieldType, BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] { appAssembly }, null));
             XamlSmokeTests.EnsureTheme();

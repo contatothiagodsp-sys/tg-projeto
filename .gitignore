@@ -24,3 +24,6 @@ settings.json
 .env
 *.key
 TestResults/
+
+# cache do graphify (gerado sozinho)
+graphify-out/

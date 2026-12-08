@@ -6,8 +6,8 @@ using System.Windows.Media;
 namespace ThgOptimization;
 
 /// <summary>
-/// Navegação por áreas de tarefa. A barra lateral mostra só as áreas (Início, PC, Refrigeração e telas, Jogos,
-/// Desempenho, Otimizar, Drivers e apps, Segurança, Avançado); as páginas de cada área viram abas no topo do conteúdo.
+/// Navegação por áreas de tarefa. A barra lateral mostra só as áreas (Início, Jogos, Otimizar, Meu PC, Testes,
+/// Periféricos e Configurações); as páginas de cada área viram abas no topo do conteúdo.
 /// Cada aba aciona o destino de navegação original (escondido em LegacyNav), então toda a lógica de cada página,
 /// carregamento sob demanda e atalhos existentes continua a mesma. A busca (Ctrl+K) acha qualquer função pelo nome
 /// ou por palavras-chave.
@@ -17,16 +17,38 @@ public partial class MainWindow
     private sealed record AreaTab(string Page, string Label, string Keywords = "");
     private sealed record Area(string Key, string Label, string Icon, AreaTab[] Tabs);
 
+    /// <summary>
+    /// 2.4: sete áreas em vez de onze. Quem só quer jogar fica em Início (botão GAME BOOST) e Jogos; o resto é por assunto:
+    /// Otimizar (corrigir, limpar, drivers, segurança), Meu PC (o que tenho), Testes (medir), Periféricos (fans, telas, RGB,
+    /// USB) e Configurações. Testes e as páginas de bancada ficam escondidos fora do modo avançado (AdvancedOnlyPages).
+    /// </summary>
     private static readonly Area[] Areas =
     {
-        new("home", "Início", "", new[] { new AreaTab("PageDash", "Visão geral", "inicio painel resumo status estado") }),
-new("intel", "tHg Intelligence", "\uE945", new[]
+        new("home", "Início", "", new[] { new AreaTab("PageDash", "Visão geral", "inicio painel resumo status estado game boost modo gamer um clique") }),
+        new("games", "Jogos", "", new[]
         {
+            new AreaTab("PageGameMode", "Game Boost", "game boost modo jogo gamer automático prioridade perfis driver nvidia amd adrenalin hdr oled camadas desfazer"),
+            new AreaTab("PageLauncher", "Biblioteca", "jogos steam epic riot iniciar perfil"),
+            new AreaTab("PageHistory", "Sessões", "sessões histórico linha do tempo frametime engasgos travou gráfico csv presentmon capframex regressão driver"),
             new AreaTab("PageIntel", "Diagnóstico", "inteligência ia diagnosticar gargalo recomendação otimização automática confiança evidência rollback desfazer aprendizado"),
             new AreaTab("PageIntelGames", "Perfis de jogos", "perfil jogo baseline referência competitivo equilibrado silencioso sessões habitual"),
-            new AreaTab("PageIntelPc", "Este PC", "inventário hardware capacidades sensores privacidade exportar importar apagar dados"),
+            new AreaTab("PageOverlay", "Overlay", "overlay fps na tela atalho"),
+            new AreaTab("PageComp", "Competitivo", "valorant cs2 lol league fivem gta latência input lag nagle irq afinidade polling mouse hpet timer mpo mmcss msi 1% low"),
+            new AreaTab("PageGames", "FPS estimado", "estimativa quantos fps"),
+            new AreaTab("PageBottleneck", "Gargalo", "gargalo cpu gpu limitado"),
         }),
-                new("pc", "Meu PC", "", new[]
+        new("optimize", "Otimizar", "", new[]
+        {
+            new AreaTab("PageTurbo", "TURBO", "diagnóstico nota corrigir tudo xmp bios"),
+            new AreaTab("PageOptimize", "Ajustes do Windows", "otimiza ajustes windows ram fechar programas msi mpo"),
+            new AreaTab("PageClean", "Limpeza", "copilot recall widgets telemetria temporários bloatware apps"),
+            new AreaTab("PageStartup", "Inicialização", "programas iniciar com o windows startup"),
+            new AreaTab("PageDriver", "Drivers", "atualizar driver vídeo chipset baixar"),
+            new AreaTab("PageDdu", "DDU", "remover driver limpo modo de segurança"),
+            new AreaTab("PageShield", "Segurança", "shield segurança antivírus firewall blindar secure boot tpm"),
+            new AreaTab("PageApps", "Instalar apps", "winget steam discord chrome formatar"),
+        }),
+        new("pc", "Meu PC", "", new[]
         {
             new AreaTab("PageSystem", "Sistema", "especificações cpu placa-mãe memória windows bios"),
             new AreaTab("PageSensors", "Sensores", "temperatura clock tensão consumo rpm"),
@@ -34,52 +56,26 @@ new("intel", "tHg Intelligence", "\uE945", new[]
             new AreaTab("PageGpu", "Placa de vídeo", "gpu vram nvidia amd radeon"),
             new AreaTab("PageDisks", "Discos", "ssd hd smart saúde armazenamento espaço"),
             new AreaTab("PageEnergy", "Energia", "bateria fonte notebook plano"),
-            new AreaTab("PageNet", "Rede", "ping internet dns wi-fi servidores latência"),
+            new AreaTab("PageNet", "Rede", "ping internet dns wi-fi servidores latência bufferbloat"),
+            new AreaTab("PageIntelPc", "Privacidade e dados", "inventário hardware capacidades sensores privacidade exportar importar apagar dados"),
         }),
-        new("devices", "Fans, telas e RGB", "", new[]
-        {
-            new AreaTab("PageFans", "Fans", "ventoinha curva rotação histerese lian li"),
-            new AreaTab("PageLcd", "Telas LCD", "turzx lian li imagem gif lcd cooler"),
-            new AreaTab("PageInteg", "Iluminação RGB", "rgb openrgb corsair icue razer chroma signalrgb integração iluminação dinâmica lamparray logitech asrock polychrome"),
-        }),
-        new("games", "Jogos", "", new[]
-        {
-            new AreaTab("PageGameMode", "Modo Jogo", "jogo automático prioridade perfis driver nvidia amd adrenalin hdr oled"),
-            new AreaTab("PageHistory", "Histórico", "sessões linha do tempo frametime engasgos travou gráfico csv presentmon capframex"),
-            new AreaTab("PageComp", "Competitivo", "valorant cs2 lol league fivem gta latência input lag nagle irq afinidade polling mouse hpet timer mpo mmcss msi 1% low"),
-            new AreaTab("PageLauncher", "Biblioteca", "jogos steam epic riot iniciar perfil"),
-            new AreaTab("PageGames", "FPS estimado", "estimativa quantos fps"),
-            new AreaTab("PageBottleneck", "Gargalo", "gargalo cpu gpu limitado"),
-            new AreaTab("PageOverlay", "Overlay", "overlay fps na tela atalho"),
-        }),
-        new("perf", "Desempenho", "", new[]
+        new("perf", "Testes", "", new[]
         {
             new AreaTab("PageBench", "Benchmark", "teste pontuação ray tracing memória disco performance lab a/b comparar frametime"),
             new AreaTab("PageStress", "Stress test", "estabilidade temperatura carga máxima"),
             new AreaTab("PageLatency", "Engasgos", "latência dpc latencymon stutter microengasgo"),
             new AreaTab("PageOc", "Overclock", "oc limite energia clock perfil undervolt pbo curve optimizer garantia analise setup"),
         }),
-        new("optimize", "Otimizar", "", new[]
+        new("devices", "Periféricos", "", new[]
         {
-            new AreaTab("PageTurbo", "TURBO", "diagnóstico nota corrigir tudo xmp bios"),
-            new AreaTab("PageOptimize", "Ajustes e memória", "otimiza ajustes windows ram fechar programas msi mpo"),
-            new AreaTab("PageClean", "Limpeza", "copilot recall widgets telemetria temporários bloatware apps"),
-            new AreaTab("PageStartup", "Inicialização", "programas iniciar com o windows startup"),
-        }),
-        new("drivers", "Drivers e apps", "", new[]
-        {
-            new AreaTab("PageDriver", "Drivers", "atualizar driver vídeo chipset baixar"),
-            new AreaTab("PageDdu", "DDU", "remover driver limpo modo de segurança"),
-            new AreaTab("PageApps", "Instalar apps", "winget steam discord chrome formatar"),
-        }),
-        new("security", "Segurança", "", new[] { new AreaTab("PageShield", "SHIELD", "segurança antivírus firewall blindar secure boot tpm") }),
-        new("advanced", "Avançado", "", new[]
-        {
+            new AreaTab("PageFans", "Fans", "ventoinha curva rotação histerese lian li"),
+            new AreaTab("PageLcd", "Telas LCD", "turzx lian li imagem gif lcd cooler"),
+            new AreaTab("PageInteg", "Iluminação RGB", "rgb openrgb corsair icue razer chroma signalrgb integração iluminação dinâmica lamparray logitech asrock polychrome"),
             new AreaTab("PageUsb", "Diagnóstico USB", "vid pid usb hid dispositivos relatório"),
             new AreaTab("PageMakerPorts", "Portas COM", "arduino esp32 com serial fantasma"),
             new AreaTab("PageMakerDrv", "Drivers seriais", "ch340 cp210x ftdi prolific arduino ide"),
         }),
-        new("settings", "Configurações", "\uE713", new[] { new AreaTab("PageSettings", "Configurações", "tema escuro claro aparência bandeja iniciar com o windows atualização versão falhas pasta") }),
+        new("settings", "Configurações", "", new[] { new AreaTab("PageSettings", "Configurações", "tema escuro claro aparência bandeja iniciar com o windows atualização versão falhas pasta") }),
     };
 
     private readonly Dictionary<string, RadioButton> _areaButtons = new();
@@ -99,7 +95,7 @@ new("intel", "tHg Intelligence", "\uE945", new[]
             var label = new TextBlock { Text = a.Label, VerticalAlignment = VerticalAlignment.Center };
             var row = new Grid();
             row.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, label } });
-            if (a.Key is "optimize" or "security")
+            if (a.Key == "optimize")
             {
                 var score = new TextBlock { FontFamily = (FontFamily)FindResource("Mono"), FontSize = 11, FontWeight = FontWeights.Bold,
                                             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
@@ -126,7 +122,7 @@ new("intel", "tHg Intelligence", "\uE945", new[]
     /// </summary>
     private static readonly HashSet<string> AdvancedOnlyPages = new(StringComparer.Ordinal)
     {
-        "PageOc", "PageStress", "PageLatency", "PageDdu", "PageComp",
+        "PageOc", "PageStress", "PageLatency", "PageDdu", "PageComp", "PageGames", "PageIntelPc",
     };
 
     private void ApplyHardwareVisibility()

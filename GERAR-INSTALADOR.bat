@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 title tHg Optimization - gerar instalador
-rem Um clique: instala o que falta para compilar (.NET 8 SDK e Inno Setup 6, pelo winget) e gera
+rem Um clique: instala o que falta para compilar (.NET 10 SDK e Inno Setup 6, pelo winget) e gera
 rem dist\tHgOptimization-Setup-<versao>.exe. Pode rodar de novo quando quiser: o que ja esta instalado e pulado.
 cd /d "%~dp0"
 
@@ -36,12 +36,12 @@ if errorlevel 1 (
 
 set "DOTNET=%ProgramFiles%\dotnet\dotnet.exe"
 
-"%DOTNET%" --list-sdks 2>nul | findstr /b "8." >nul
+"%DOTNET%" --list-sdks 2>nul | findstr /b "10." >nul
 if errorlevel 1 (
-    echo [1/3] Instalando o .NET 8 SDK - so na primeira vez, alguns minutos...
-    winget install --id Microsoft.DotNet.SDK.8 -e --accept-package-agreements --accept-source-agreements
+    echo [1/3] Instalando o .NET 10 SDK - so na primeira vez, alguns minutos...
+    winget install --id Microsoft.DotNet.SDK.10 -e --accept-package-agreements --accept-source-agreements
 ) else (
-    echo [1/3] .NET 8 SDK ja instalado.
+    echo [1/3] .NET 10 SDK ja instalado.
 )
 
 rem O Inno Setup pode estar instalado para todos (Arquivos de Programas) ou so para o usuario (AppData\Local\Programs).

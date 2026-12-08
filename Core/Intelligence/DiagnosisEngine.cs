@@ -82,7 +82,7 @@ public sealed class DiagnosisEngine
         if (q.Missing() is { Count: > 0 } missing) limits.Add("Sem leitura suficiente de: " + string.Join(", ", missing) + ".");
         if (!q.HasFrameCapture) limits.Add("Sem gravação de frames: percentis de frametime, 1% low e engasgos por frame não foram calculados.");
         else if (!q.SupportsLow01) limits.Add("Amostra pequena para 0,1% low (menos de 10 mil frames): o valor não é mostrado.");
-        limits.Add("GPU Busy e tempo de CPU por frame não são medidos (exigiriam o serviço do PresentMon): o gargalo é inferido da utilização por segundo.");
+        limits.Add("Nesta sessão o gargalo é inferido da utilização por segundo. Para medir GPU Busy e tempo de CPU por frame, use Jogos › Gargalo › MEDIR (Intel PresentMon).");
 
         Limiter(f, findings, ruledOut);
         Thermal(f, findings, ruledOut, cpu: true);

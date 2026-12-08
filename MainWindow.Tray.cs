@@ -138,7 +138,7 @@ public partial class MainWindow
         Item("Abrir tHg Optimization", ShowFromTray, bold: true);
         Sep();
         Item("Overlay de FPS", () => ChkOverlay.IsChecked = ChkOverlay.IsChecked != true, gesture: HotkeyText(), check: ChkOverlay.IsChecked == true);
-        Item("Modo Gamer (Boost 1-Clique)", ToggleGamerBoostFromTray, check: _settings.AutoGameMode);
+        Item("GAME BOOST (um clique)", ToggleGamerBoostFromTray, check: _settings.AutoGameMode);
         Item("Limpar memória RAM agora", PurgeRamFromTray);
         Item("Gravar 60 s de frametime", () => _ = CaptureAsync());
         Sep();

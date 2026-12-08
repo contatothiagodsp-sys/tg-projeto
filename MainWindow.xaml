@@ -652,7 +652,7 @@
                                                  ToolTip="Inclui todas as ferramentas avançadas além de portas seriais, LCDs e iluminação RGB"/>
                                 </WrapPanel>
                                 <CheckBox x:Name="DashWelcomeAutoGm" IsChecked="True" Margin="0,0,0,14">
-                                    <TextBlock Text="Ligar Modo Jogo automático ao concluir (detecta seus jogos e otimiza o Windows em segurança)" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Ligar o GAME BOOST ao concluir (tudo volta ao normal quando você desligar ou fechar o tHg)" TextWrapping="Wrap"/>
                                 </CheckBox>
                                 <WrapPanel>
                                     <Button Style="{StaticResource PrimaryButton}" Content="COMEÇAR AGORA" Padding="20,8" Margin="0,0,8,0" Click="BtnWelcomeFinish_Click"/>
@@ -661,7 +661,7 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Modo Gamer 1-Clique (ativa tudo em 1 clique) -->
+                        <!-- GAME BOOST (liga todas as camadas em 1 clique e desfaz ao desligar ou fechar) -->
                         <Border x:Name="DashGamerBoostCard" Style="{StaticResource CardBorder}" Padding="24,18" Margin="0,0,0,16">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -670,21 +670,25 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,20,0">
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                        <TextBlock Text="MODO GAMER · 1-CLIQUE" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0"/>
+                                        <TextBlock Text="GAME BOOST · UM CLIQUE" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0"/>
                                         <Border x:Name="DashBoostPill" CornerRadius="9" Padding="8,2" Margin="10,0,0,0" Background="{DynamicResource Hover}">
                                             <TextBlock x:Name="DashBoostPillText" Text="DESLIGADO" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Muted}"/>
                                         </Border>
                                     </StackPanel>
-                                    <TextBlock x:Name="DashBoostHeadline" Text="Ative o Modo Gamer com um clique" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="DashBoostHeadline" Text="Vai jogar? Um clique liga tudo" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                     <TextBlock x:Name="DashBoostStatus"
-                                               Text="Aplica os ajustes recomendados do Windows, Wi-Fi Boost, ProBalance, planos de energia, perfis competitivos e limpa a RAM em espera sem precisar configurar etapa por etapa."
+                                               Text="Liga todas as camadas de uma vez: ajustes do Windows, energia, Wi-Fi, notificações, prioridade e núcleos do jogo, programas de fundo e o tHg em modo leve. Ao desligar ou fechar o tHg, tudo volta ao que era."
                                                Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,8"/>
                                     <WrapPanel x:Name="DashBoostPills"/>
+                                    <CheckBox x:Name="DashBoostKeep" Click="BoostKeep_Click" Margin="0,6,0,0"
+                                              ToolTip="Desmarcado: fechar o tHg desliga o Boost e devolve o Windows ao que era. Marcado: o Boost continua ligado na próxima abertura.">
+                                        <TextBlock Text="Manter ligado ao fechar e reabrir o tHg" FontSize="12" TextWrapping="Wrap"/>
+                                    </CheckBox>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="210">
-                                    <Button x:Name="BtnDashGamerBoost" Style="{StaticResource PrimaryButton}" Content="ATIVAR MODO GAMER"
-                                            FontSize="14" Padding="24,12" Click="BtnGamerBoost_Click"
-                                            ToolTip="Ativa em 1 clique o Modo Jogo automático e aplica os ajustes seguros do Windows, RAM, Wi-Fi e perfis"/>
+                                    <Button x:Name="BtnDashGamerBoost" Style="{StaticResource PrimaryButton}" Content="GAME BOOST"
+                                            FontSize="16" Padding="28,16" Click="BtnGamerBoost_Click"
+                                            ToolTip="Liga ou desliga todas as camadas do GAME BOOST. Desligar devolve o Windows ao que era."/>
                                     <Button x:Name="BtnDashValidate" Style="{StaticResource OutlineButton}" Content="VALIDAR ANTES × DEPOIS"
                                             Padding="14,8" FontSize="11" Margin="0,8,0,0" Click="BtnGoValidator_Click"
                                             ToolTip="Abre o Validador Rápido para medir e provar o ganho no seu PC"/>
@@ -2494,6 +2498,27 @@
                             <TextBlock Text="Descobre o que está limitando o seu FPS: GPU, CPU, memória ou temperatura" Style="{StaticResource Sub}"/>
                         </StackPanel>
 
+                        <!-- 2.4: gargalo medido (GPU Busy do PresentMon), não estimado. Funciona com DirectX, Vulkan e OpenGL. -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16" Padding="24,18">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,20,0">
+                                    <TextBlock Text="MEDIÇÃO PROFUNDA · PRESENTMON" Style="{StaticResource Label}"/>
+                                    <TextBlock x:Name="PmHeadline" Text="Meça o gargalo de verdade, com o jogo aberto" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="PmStatus" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
+                                               Text="Abra o jogo, jogue normalmente e clique em MEDIR: em 30 s o tHg mostra quanto de cada frame a GPU passou trabalhando (GPU Busy), FPS exibido na tela, latência até a tela e engasgos de animação. Funciona em DirectX, Vulkan e OpenGL. Na primeira vez baixa o Intel PresentMon oficial (1 MB, conferido por SHA-256)."/>
+                                    <TextBlock x:Name="PmResult" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="170">
+                                    <Button x:Name="BtnPmMeasure" Style="{StaticResource PrimaryButton}" Content="MEDIR 30 s" Padding="18,10" Click="BtnPmMeasure_Click"
+                                            ToolTip="Mede o jogo aberto agora (o que está desenhando na tela) por 30 segundos com o Intel PresentMon"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
                         <Grid Margin="0,0,0,16">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -2718,7 +2743,7 @@
                                                 HorizontalAlignment="Right" Click="BtnValClear_Click" Visibility="Collapsed"/>
                                     </Grid>
                                     <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12">
-                                        Meça o sistema em ~6 segundos antes e depois de ativar o Modo Gamer para comprovar mudanças reais na resposta da CPU,
+                                        Meça o sistema em ~6 segundos antes e depois de ligar o GAME BOOST para comprovar mudanças reais na resposta da CPU,
                                         jitter do agendador (p99), largura de banda/latência de RAM, memória livre, timer do Windows e ajustes aplicados.
                                     </TextBlock>
                                     <WrapPanel Margin="0,0,0,12">
@@ -3944,8 +3969,8 @@
                 <ScrollViewer x:Name="PageGameMode" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="{StaticResource PagePadding}">
                         <StackPanel Margin="0,0,0,20">
-                            <TextBlock Text="MODO JOGO" Style="{StaticResource H1}"/>
-                            <TextBlock Text="Detecta o jogo, prepara o PC sozinho e configura o driver de vídeo como os profissionais" Style="{StaticResource Sub}"/>
+                            <TextBlock Text="GAME BOOST" Style="{StaticResource H1}"/>
+                            <TextBlock Text="Um clique liga todas as camadas; desligar ou fechar o tHg devolve o Windows ao que era" Style="{StaticResource Sub}"/>
                         </StackPanel>
 
                         <!-- Automático 1-Clique -->
@@ -3956,14 +3981,23 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,24,0">
-                                    <TextBlock Text="MODO GAMER · 1-CLIQUE" Style="{StaticResource Label}"/>
+                                    <TextBlock Text="GAME BOOST · TODAS AS CAMADAS" Style="{StaticResource Label}"/>
                                     <TextBlock x:Name="GmStatus" Text="Desligado" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,6"/>
                                     <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10">
-                                        Ao ativar o Modo Gamer, o tHg configura automaticamente o Windows (ajustes seguros), prepara os perfis competitivos,
-                                        limpa a RAM em espera, ativa Wi-Fi Boost, ProBalance, EcoQoS, plano de energia e monitor em Hz máximo assim que o jogo abre — e desfaz quando ele fecha.
+                                        Camada 1, na hora: todos os ajustes do Windows que valem sem reiniciar (energia, Game DVR, Modo de Jogo, USB/PCIe/NVMe acordados, VRR em janela, mouse sem aceleração),
+                                        perfis competitivos, cache de shaders e RAM em espera limpa. Camada 2, quando o jogo abre: prioridade e núcleos do jogo, EcoQoS e ProBalance nos programas de fundo,
+                                        notificações silenciadas, Wi-Fi sem varredura, monitor em Hz máximo e o tHg em modo leve. Desligar ou fechar o tHg desfaz as duas camadas.
                                     </TextBlock>
                                     <WrapPanel x:Name="GmAutoPills" Margin="0,0,0,8"/>
                                     <TextBlock x:Name="GmBoostSummary" Foreground="{DynamicResource Good}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+                                    <CheckBox x:Name="GmBoostKeep" Click="BoostKeep_Click" Margin="0,0,0,6"
+                                              ToolTip="Desmarcado: fechar o tHg desliga o Boost e devolve o Windows ao que era.">
+                                        <TextBlock Text="Manter o GAME BOOST ligado ao fechar e reabrir o tHg" TextWrapping="Wrap"/>
+                                    </CheckBox>
+                                    <CheckBox x:Name="GmBoostLight" Click="BoostLight_Click" Margin="0,0,0,8"
+                                              ToolTip="Quando o jogo está em foco, a janela do tHg vai para a bandeja e o painel e a vigia de drivers param até o jogo fechar. Overlay, telas LCD, fans e RGB continuam.">
+                                        <TextBlock Text="tHg em modo leve durante o jogo (janela na bandeja, só o essencial rodando)" TextWrapping="Wrap"/>
+                                    </CheckBox>
                                     <Expander Header="Opções extras (opcional)" Style="{StaticResource ThgExpander}" IsExpanded="False" Margin="0,2,0,4">
                                         <StackPanel Margin="0,6,0,0">
                                             <CheckBox x:Name="GmCloseApps" Click="GmOption_Click" Margin="0,0,0,8">
@@ -4014,7 +4048,7 @@
                                     </Expander>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="200">
-                                    <Button ToolTip="Liga ou desliga o Modo Gamer completo (prepara o Windows, ajusta perfis e otimiza o PC quando um jogo abre)" x:Name="BtnGameMode" Style="{StaticResource PrimaryButton}" Content="ATIVAR MODO GAMER"
+                                    <Button ToolTip="Liga ou desliga todas as camadas do GAME BOOST. Desligar devolve o Windows ao que era." x:Name="BtnGameMode" Style="{StaticResource PrimaryButton}" Content="GAME BOOST"
                                             FontSize="15" Padding="24,14" Click="BtnGameMode_Click"/>
                                     <Button ToolTip="Abre o Validador Rápido Antes × Depois para comprovar as mudanças neste PC" Style="{StaticResource OutlineButton}" Content="VALIDAR GANHO"
                                             Padding="14,8" FontSize="11" Margin="0,8,0,0" Click="BtnGoValidator_Click"/>

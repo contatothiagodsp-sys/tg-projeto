@@ -64,7 +64,7 @@ public static class MachineProfileBuilder
             frameCapture ? new Capability("Frametime por frame (ETW)", ReadingState.Supported, "disponível")
                          : new Capability("Frametime por frame (ETW)", ReadingState.Unavailable, "", "a sessão ETW de frames não está ativa"),
             new Capability("I/O de disco e paginação (sessão)", ReadingState.Supported, "disponível"),
-            Capability.Unsupported("GPU Busy e tempo de CPU por frame", "exigem o serviço do Intel PresentMon, que o tHg não instala"),
+            Capability.Unsupported("GPU Busy e tempo de CPU por frame", "na sessão contínua não; sob demanda em Jogos › Gargalo › MEDIR (Intel PresentMon, baixado e conferido na primeira vez)"),
             Capability.Unsupported("Latência de entrada (input lag)", "exige hardware de medição; o tHg não estima"),
             Capability.Unsupported("Limites de potência do firmware (PL1/PL2/PPT)", "não são lidos"),
         };

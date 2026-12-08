@@ -18,20 +18,25 @@ versão nova e atualiza com um clique (Configurações → "Procurar atualizaç�
 > Baseado no [RESET EXPLODE](https://github.com/GustavoReset/ResetExplode) de Gustavo (GustavoReset), licença MIT.
 > O aviso de copyright original está mantido em [LICENSE](LICENSE).
 
-## Organização (v1.3)
-A barra lateral tem 9 áreas por tarefa e as páginas de cada uma ficam em abas no topo (`MainWindow.Areas.cs`):
+## Organização (v2.4)
+A barra lateral tem 7 áreas e as páginas de cada uma ficam em abas no topo (`MainWindow.Areas.cs`):
 
 | Área | Abas |
 |---|---|
-| Início | Visão geral com "O que resolver" (pendências do TURBO, SHIELD, sensores, erros de hardware, portas COM) |
-| Meu PC | Sistema · Sensores · Placa de vídeo · Discos · Energia · Rede |
-| Fans, telas e RGB | Fans · Telas LCD (uma configuração por tela) · Iluminação RGB |
-| Jogos | Modo Jogo · Biblioteca · FPS estimado · Gargalo · Overlay |
-| Desempenho | Benchmark · Stress test · Engasgos · Overclock |
-| Otimizar | TURBO · Ajustes e memória · Limpeza · Inicialização |
-| Drivers e apps | Drivers · DDU · Instalar apps |
-| Segurança | SHIELD |
-| Avançado | Diagnóstico USB · Portas COM · Drivers seriais |
+| Início | Visão geral com o botão **GAME BOOST** e "O que resolver" |
+| Jogos | Game Boost · Biblioteca · Sessões · Diagnóstico · Perfis de jogos · Overlay · Competitivo · FPS estimado · Gargalo (com medição pelo PresentMon) |
+| Otimizar | TURBO · Ajustes do Windows · Limpeza · Inicialização · Drivers · DDU · Segurança (SHIELD) · Instalar apps |
+| Meu PC | Sistema · Sensores · Processador · Placa de vídeo · Discos · Energia · Rede · Privacidade e dados |
+| Testes | Benchmark · Stress test · Engasgos · Overclock |
+| Periféricos | Fans · Telas LCD · Iluminação RGB · Diagnóstico USB · Portas COM · Drivers seriais |
+| Configurações | Tema, bandeja, atualização, tarefas em segundo plano |
+
+No modo simples (padrão) ficam escondidos Stress test, Engasgos, Overclock, DDU, Competitivo, FPS estimado e Privacidade e dados;
+Periféricos só aparece com hardware compatível. Tudo continua na busca.
+
+**GAME BOOST** · um clique liga todas as camadas (ajustes do Windows que valem sem reiniciar, energia, Wi-Fi, notificações,
+prioridade e núcleos do jogo, programas de fundo, GPU dedicada nos notebooks e o tHg em modo leve). Desligar o Boost ou fechar
+o tHg devolve tudo ao que era (`Core/Performance/GameBoostSession.cs`, `MainWindow.Boost.cs`).
 
 **Ctrl+K** busca qualquer função por nome ou palavra-chave.
 
@@ -84,7 +89,7 @@ A barra lateral tem 9 áreas por tarefa e as páginas de cada uma ficam em abas 
 
 Detalhes em [NOVIDADES.md](NOVIDADES.md) (o mesmo texto vai nas notas da release).
 
-App WPF (.NET 8) com:
+App WPF (.NET 10) com:
 - **Informações do sistema** (categorias + detalhes): SO, placa-mãe/BIOS, CPU, RAM (por módulo), GPU, discos — via WMI.
   Em Armazenamento, cartões por unidade (C:, pendrive, HD externo, rede) com anel de cheio/vazio, tipo e disco físico (`DriveMap.cs`).
 - **Avisos de dispositivo** (`ToastWindow.xaml`): ao conectar/remover pendrive, HD externo ou qualquer dispositivo USB (ex.: Arduino),
@@ -208,7 +213,7 @@ App WPF (.NET 8) com:
 
 ## Requisitos
 - Windows 10/11
-- .NET 8 SDK (https://dotnet.microsoft.com/download)
+- .NET 10 SDK (https://dotnet.microsoft.com/download)
 - Driver **PawnIO** (temperatura/consumo da CPU): `winget install namazso.PawnIO`
   A LibreHardwareMonitorLib 0.9.6+ usa o PawnIO no lugar do antigo WinRing0, que o Windows Defender bloqueia.
 

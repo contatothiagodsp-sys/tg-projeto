@@ -7,7 +7,7 @@ namespace ThgOptimization;
 
 /// <summary>Uma sessão de jogo medida pelo Modo Jogo (para o "antes e depois" do TURBO).</summary>
 public sealed record GameSessionRecord(DateTime Start, string Game, double Minutes, double AvgFps, double Low1Fps, bool AfterTurbo,
-                                       double Low01Fps = 0, int Stutters = 0)
+                                       double Low01Fps = 0, int Stutters = 0, string? Driver = null, string? Os = null)
 {
     /// <summary>Nome da sessão para a tela. Game continua só o nome do jogo: é por ele que o "antes e depois" e a medição do timer agrupam.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -696,16 +696,18 @@ public sealed class GameModeEngine : IDisposable
         {
             // Com a gravação completa: médias exatas (todos os frames), 0,1% low e engasgos. Sem ela, a média das amostras.
             var a = times.Count > 600 ? FrameAnalysis.Analyze(_gameName, _start, times, dropped, MemorySamplesFor(times)) : null;
+            var env = Core.Intelligence.UpdateRegression.Fingerprint(); // alerta de piora depois de atualizar driver/Windows
             var rec = new GameSessionRecord(_start, _gameName, Math.Round(minutes, 1),
                                             Math.Round(a?.AvgFps ?? _fpsSum / _samples, 1), Math.Round(a?.Low1Fps ?? _lowSum / _samples, 1),
                                             _s.TurboAppliedAt is DateTime t && _start >= t,
-                                            Math.Round(a?.Low01Fps ?? 0, 1), a?.Stutters ?? 0);
+                                            Math.Round(a?.Low01Fps ?? 0, 1), a?.Stutters ?? 0, env.Driver, env.Os);
             _s.Mutate(() =>
             {
                 _s.GameSessions.Insert(0, rec);
                 if (_s.GameSessions.Count > 300) _s.GameSessions.RemoveRange(300, _s.GameSessions.Count - 300);
             });
             AfterSessionForTimer(rec);
+            CheckUpdateRegression(rec);
             _s.Save();
             text += $" · {rec.AvgFps:0} FPS médio · 1% low {rec.Low1Fps:0}" + (rec.Low01Fps > 0 ? $" · 0,1% {rec.Low01Fps:0} · {rec.Stutters} engasgo(s)" : "");
             if (a?.Diagnosis is { Verdict: not StutterVerdict.None } diagnosis) text += " · " + diagnosis.Summary;
@@ -731,6 +733,17 @@ public sealed class GameModeEngine : IDisposable
     public event Action<string, string>? TimerMeasurementOffered;
 
     private string ProfileKey(string game) => _library.FirstOrDefault(g => g.Name == game)?.Key ?? game;
+
+    /// <summary>Depois de atualizar driver de vídeo ou Windows: compara o jogo antes e depois e avisa piora (ou melhora).</summary>
+    private void CheckUpdateRegression(GameSessionRecord rec)
+    {
+        try
+        {
+            var all = _s.CopyList(x => x.GameSessions);
+            if (Core.Intelligence.UpdateRegression.Check(all, rec) is { } f) Notify?.Invoke(f.Title, f.Text);
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("regressão", ex); }
+    }
 
     private void AfterSessionForTimer(GameSessionRecord rec)
     {

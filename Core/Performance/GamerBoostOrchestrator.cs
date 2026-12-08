@@ -12,7 +12,8 @@ public sealed record GamerBoostReport(
     bool VrrAutoDetected,
     bool NeedsRestart,
     List<string> Notes,
-    string Summary);
+    string Summary,
+    int RestartPending = 0);
 
 /// <summary>
 /// Orquestra o Modo Gamer em 1 clique: habilita todos os pilares seguros do Modo Jogo, aplica ajustes seguros
@@ -69,38 +70,18 @@ public static class GamerBoostOrchestrator
 
         int applied = 0, alreadyOn = 0, failed = 0, profilesPrepared = 0;
         bool shaderCacheApplied = false, needsRestart = false;
+        int restartPending = 0;
 
         if (isElevated)
         {
-            var recommended = SelectRecommendedWindowsTweaks(allTweaks, cpuName, isLaptop);
-            foreach (var t in recommended)
-            {
-                try
-                {
-                    if (t.Read() == true)
-                    {
-                        alreadyOn++;
-                        continue;
-                    }
-                    progress?.Invoke($"Aplicando: {t.Title}…");
-                    t.Write(true, settings);
-                    if (t.Read() == true)
-                    {
-                        applied++;
-                        needsRestart |= t.NeedsRestart;
-                    }
-                    else
-                    {
-                        failed++;
-                        notes.Add($"{t.Title}: o Windows manteve o valor anterior");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    failed++;
-                    notes.Add($"{t.Title}: {ex.Message}");
-                }
-            }
+            // 2.4: camada do Windows por sessão (GameBoostSession), desfeita ao desligar o Boost ou fechar o app.
+            // Os que exigem reiniciar não entram: ficam no TURBO como preparação única.
+            var layer = GameBoostSession.Apply(settings, allTweaks, cpuName, isLaptop, progress);
+            applied = layer.Applied;
+            alreadyOn = layer.AlreadyOn;
+            failed = layer.Failed;
+            notes.AddRange(layer.Notes);
+            restartPending = layer.RestartPending;
 
             try
             {
@@ -140,7 +121,7 @@ public static class GamerBoostOrchestrator
         if (applied > 0) settings.TurboAppliedAt ??= DateTime.Now;
         settings.Save();
 
-        var summaryParts = new List<string> { "Modo Gamer ativo" };
+        var summaryParts = new List<string> { "GAME BOOST ligado" };
         if (applied > 0) summaryParts.Add($"{applied} ajuste(s) do Windows aplicados");
         else if (alreadyOn > 0) summaryParts.Add($"{alreadyOn} ajuste(s) do Windows já ativos");
         if (ramFreedMb >= 1) summaryParts.Add($"{ramFreedMb:N0} MB de RAM liberados");
@@ -148,7 +129,8 @@ public static class GamerBoostOrchestrator
         if (shaderCacheApplied) summaryParts.Add("Shader Cache NVIDIA ilimitado ativo");
         if (vrrDetected) summaryParts.Add("G-SYNC/VRR detectado");
         summaryParts.Add("Wi-Fi Boost e ProBalance prontos");
-        if (needsRestart) summaryParts.Add("reinicie o PC quando puder para concluir ajustes de kernel/GPU");
+        if (restartPending > 0) summaryParts.Add($"{restartPending} ajuste(s) permanente(s) que exigem reiniciar estão no TURBO");
+        summaryParts.Add(settings.BoostKeepAfterExit ? "fica ligado até você desligar" : "tudo volta ao normal ao desligar ou fechar o tHg");
 
         return new GamerBoostReport(
             TweaksApplied: applied,
@@ -160,6 +142,7 @@ public static class GamerBoostOrchestrator
             VrrAutoDetected: vrrDetected,
             NeedsRestart: needsRestart,
             Notes: notes,
-            Summary: string.Join(" · ", summaryParts) + ".");
+            Summary: string.Join(" · ", summaryParts) + ".",
+            RestartPending: restartPending);
     }
 }

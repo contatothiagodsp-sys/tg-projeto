@@ -2,7 +2,7 @@
 rem Gera o tHg Optimization pronto para usar (nao precisa instalar o .NET no PC de destino).
 rem Saida: dist\tHgOptimization.exe (portatil) e, se o Inno Setup 6 estiver instalado,
 rem        dist\tHgOptimization-Setup-<versao>.exe (instalador com atalhos e desinstalador).
-rem Requisito para compilar: .NET 8 SDK  ->  winget install Microsoft.DotNet.SDK.8
+rem Requisito para compilar: .NET 10 SDK  ->  winget install Microsoft.DotNet.SDK.10
 cd /d "%~dp0"
 echo Fechando o tHg Optimization se estiver aberto ...
 taskkill /f /im tHgOptimization.exe >nul 2>&1

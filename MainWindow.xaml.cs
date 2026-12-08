@@ -162,6 +162,7 @@ public partial class MainWindow : Window
             UnregisterTimers();
             _intel?.Dispose(); // antes do Modo Jogo: restaura o que o Intelligence deixou temporário e espera a análise em andamento
             _gm?.Dispose();
+            EndBoostOnExit(); // GAME BOOST: devolve o Windows ao que era (a menos que o usuário peça para manter)
             _fanEngine?.Stop(TimeSpan.FromSeconds(1)); // antes do _monitor.Dispose, que devolve as fans à BIOS
             // Só cancela: quem criou cada um o descarta ao terminar, no finally da própria operação.
             _stress.Stop(); _burn.Stop(); _gpuBench?.Cancel(); _benchCts?.Cancel(); _gameBenchCts?.Cancel(); _ocCts?.Cancel(); _netCts?.Cancel(); _labStop?.Cancel(); _gameFetch?.Cancel();
@@ -475,6 +476,7 @@ public partial class MainWindow : Window
             _tick.Step("fans", FanUiTick); // as curvas rodam sozinhas no FanEngine; aqui só o que é da tela
             if (GpuBenchActive) return;
             _tick.Step("sessão de jogo", () => _gm?.SampleSession(_monitor, _frames)); // antes dos retornos do modo leve: a linha do tempo é por segundo
+            _tick.Step("modo leve", LightAgentTick);
             _tick.Step("intelligence", IntelTick); // máquina de estados da sessão e consumo do próprio tHg; nada pesado roda aqui
             if (PageDash.IsVisible) _tick.Step("painel: sessão", UpdateDashSession);
             // Modo leve (janela escondida/minimizada ou jogo rodando): só CPU, GPU e memória, a cada 2 s.

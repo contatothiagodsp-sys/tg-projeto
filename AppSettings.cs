@@ -113,6 +113,17 @@ public sealed class AppSettings
 
     // Modo Jogo automático (GAME · Modo Jogo)
     public bool AutoGameMode { get; set; }
+    /// <summary>
+    /// GAME BOOST (2.4): ids dos ajustes do Windows que o Boost ligou nesta sessão. Gravado antes de mexer em cada um, para
+    /// desfazer ao desligar, ao fechar o app e, se o app caiu, na próxima abertura.
+    /// </summary>
+    public List<string> BoostSessionTweaks { get; set; } = new();
+    /// <summary>Jogos que o GAME BOOST marcou para a GPU dedicada (PC com duas GPUs). Desmarcados quando o Boost desliga.</summary>
+    public List<string> BoostGpuPrefExes { get; set; } = new();
+    /// <summary>Manter o GAME BOOST ligado ao fechar e reabrir o app. Desligado: fechar o tHg devolve o Windows ao que era.</summary>
+    public bool BoostKeepAfterExit { get; set; }
+    /// <summary>Modo leve durante o jogo: pausa painel, efeitos e sensores que não aparecem no overlay e libera a janela.</summary>
+    public bool BoostLightAgent { get; set; } = true;
     public bool GameModeCleanRam { get; set; } = true;
     public bool GameModePowerPlan { get; set; } = true;
     public bool GameModeAffinity { get; set; }
@@ -393,6 +404,8 @@ public sealed class AppSettings
         c.RemovedApps = Copy(RemovedApps)!;
         c.IntelligenceAutoActions = Copy(IntelligenceAutoActions)!;
         c.GameSessions = Copy(GameSessions)!;
+        c.BoostSessionTweaks = Copy(BoostSessionTweaks)!;
+        c.BoostGpuPrefExes = Copy(BoostGpuPrefExes)!;
         c.OpenNavGroups = Copy(OpenNavGroups)!;
         c.PinnedSensors = Copy(PinnedSensors)!;
         c.OcProfiles = Copy(OcProfiles)!;
