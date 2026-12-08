@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace ThgOptimization;
 
-public sealed record UpdateInfo(Version Version, string Url, string? Sha256, long Size, string Notes);
+/// <param name="ApiUrl">Endereço do arquivo pela API do GitHub: único por arquivo, não sofre com o cache do endereço público.</param>
+public sealed record UpdateInfo(Version Version, string Url, string? Sha256, long Size, string Notes, string? ApiUrl = null);
 
 /// <summary>
 /// Atualização pelo GitHub Releases: a release "latest" (gerada pelo GitHub Actions a cada envio) traz o instalador e a
@@ -63,7 +64,8 @@ public static class AppUpdater
             // Só HTTPS do próprio GitHub, e só com o SHA-256 publicado pelo GitHub para conferir o arquivo.
             if (sha == null || !IsGitHub(url)) return null;
             string notes = root.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
-            return new UpdateInfo(latest, url, sha, a.GetProperty("size").GetInt64(), notes);
+            string? api = a.TryGetProperty("url", out var au) ? au.GetString() : null;
+            return new UpdateInfo(latest, url, sha, a.GetProperty("size").GetInt64(), notes, api);
         }
         return null;
     }
@@ -108,11 +110,38 @@ public static class AppUpdater
         foreach (var old in Directory.GetFiles(dir)) try { File.Delete(old); } catch { }
         string file = Path.Combine(dir, $"tHgOptimization-Setup-{u.Version}.exe");
 
+        // A release "latest" é recriada a cada versão com o mesmo endereço de download: logo depois de publicar, o cache do
+        // GitHub ainda pode entregar o instalador anterior, e o SHA-256 não bate. Primeiro o endereço da API, que é único por
+        // arquivo; se ainda assim não bater, mais uma tentativa pelo endereço público com um parâmetro que fura o cache.
+        var tries = new List<(string Url, bool Api)>();
+        if (u.ApiUrl is string api && IsGitHub(api)) tries.Add((api, true));
+        tries.Add((u.Url, false));
+        tries.Add((u.Url + (u.Url.Contains('?') ? "&" : "?") + "t=" + DateTime.UtcNow.Ticks, false));
+        for (int i = 0; ; i++)
+        {
+            try
+            {
+                await DownloadOnceAsync(u, tries[i].Url, tries[i].Api, file, progress, ct);
+                return file;
+            }
+            catch (InvalidDataException ex) when (i < tries.Count - 1 && !ex.Message.Contains("redirecionado", StringComparison.Ordinal))
+            {
+                Infrastructure.AppLog.Warn("atualização", $"SHA-256 não bateu na tentativa {i + 1} ({(tries[i].Api ? "API" : "público")}); tentando de novo");
+                await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            }
+        }
+    }
+
+    private static async Task DownloadOnceAsync(UpdateInfo u, string url, bool api, string file, IProgress<double> progress, CancellationToken ct)
+    {
         try
         {
             using var http = Client();
             http.Timeout = TimeSpan.FromMinutes(10);
-            using var resp = await http.GetAsync(u.Url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            if (api) { req.Headers.Accept.Clear(); req.Headers.Accept.ParseAdd("application/octet-stream"); }
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             resp.EnsureSuccessStatusCode();
             // O GitHub redireciona o download para o servidor de arquivos dele: o destino final também tem de ser dele, por HTTPS.
             if (resp.RequestMessage?.RequestUri is { } final && !IsGitHub(final.AbsoluteUri))
@@ -126,7 +155,6 @@ public static class AppUpdater
             await Task.Run(() => Infrastructure.BinaryTrust.VerifyUpdate(file, u.Sha256!), ct);
         }
         catch { try { File.Delete(file); } catch { } throw; } // download pela metade, cancelado ou reprovado não fica no disco
-        return file;
     }
 
     /// <summary>Copia até o limite: um servidor que mandasse mais do que o publicado encheria o disco antes da conferência do SHA-256.</summary>
