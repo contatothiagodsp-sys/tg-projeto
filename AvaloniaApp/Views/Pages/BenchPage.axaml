@@ -1,15 +1,15 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="ThgOptimization.Views.Pages.BenchPage">
-    <ScrollViewer Padding="24,20">
-        <StackPanel Spacing="16" MaxWidth="1120">
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="18" MaxWidth="1360">
             <StackPanel Spacing="4">
                 <TextBlock Text="Testes e Benchmarks" Classes="PageTitle" />
                 <TextBlock Text="Validador Antes × Depois (~6 s), Benchmark RAM SIMD, Disco, Stress CPU/RAM e Latência DPC/ISR" Classes="Muted" />
             </StackPanel>
 
             <Border Classes="HeroCard">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <TextBlock Text="VALIDADOR RÁPIDO ANTES × DEPOIS (~6 s)" Classes="SectionTitle" />
                     <TextBlock Text="Mede resposta single-thread da CPU, jitter do agendador (p99), largura de banda/latência de RAM (AVX2 SIMD), RAM livre e resolução do timer." Classes="Muted" TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" Spacing="10">
@@ -17,7 +17,9 @@
                         <Button x:Name="BtnValAfter" Classes="Primary" Content="Medir DEPOIS e comparar" Click="BtnValAfter_Click" />
                         <TextBlock x:Name="TxtValStatus" Text="" VerticalAlignment="Center" Classes="Muted" />
                     </StackPanel>
-                    <TextBlock x:Name="TxtValResult" Text="" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" />
+                    <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10">
+                        <TextBlock x:Name="TxtValResult" Text="Execute 'Medir ANTES' antes de aplicar otimizações e 'Medir DEPOIS' em seguida." FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
+                    </Border>
                 </StackPanel>
             </Border>
 

@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using ThgOptimization.Services;
 
@@ -25,7 +26,7 @@ public partial class PeripheralsPage : UserControl, ILazyPage
         MakerList.Children.Clear();
         foreach (var chip in MakerDrivers.Chips)
         {
-            var btn = chip.Bundle != null ? new Button { Classes = { "Subtle" }, Content = "Instalar driver embutido" } : null;
+            var btn = chip.Bundle != null ? new Button { Classes = { "Subtle" }, Content = "Instalar driver" } : null;
             if (btn != null && _ctx != null)
             {
                 var c = chip;
@@ -39,16 +40,26 @@ public partial class PeripheralsPage : UserControl, ILazyPage
             }
             MakerList.Children.Add(new Border
             {
-                Background = Application.Current?.FindResource("Hover") as IBrush,
-                CornerRadius = new Avalonia.CornerRadius(8),
-                Padding = new Avalonia.Thickness(12, 8),
+                Classes = { "TweakCard" },
+                Margin = new Thickness(6),
+                Padding = new Thickness(14, 10),
                 Child = new Grid
                 {
                     ColumnDefinitions = new ColumnDefinitions("*,Auto"),
                     Children =
                     {
-                        new TextBlock { Text = $"{chip.Name} ({chip.Bundle ?? "via Windows Update"})", VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center },
-                        btn != null ? AssignCol(btn, 1) : new TextBlock { [Grid.ColumnProperty] = 1 }
+                        new StackPanel
+                        {
+                            Margin = new Thickness(0, 0, 10, 0),
+                            Spacing = 2,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Children =
+                            {
+                                new TextBlock { Text = chip.Name, FontWeight = FontWeight.SemiBold },
+                                new TextBlock { Text = chip.Bundle ?? "Via Windows Update", Classes = { "Muted" }, FontSize = 11.5 }
+                            }
+                        },
+                        btn != null ? AssignCol(btn, 1) : new Border { [Grid.ColumnProperty] = 1 }
                     }
                 }
             });
@@ -66,16 +77,41 @@ public partial class PeripheralsPage : UserControl, ILazyPage
         TxtComStatus.Text = $"{devices.Count} dispositivos ({ghosts} fantasma(s)) · {com.InUse.Count} portas COM ativas · {com.Reserved.Count} reservas COM";
         foreach (var d in devices.Take(50))
         {
-            UsbList.Children.Add(new Border
+            var pill = new Border
             {
-                Background = Application.Current?.FindResource("Hover") as IBrush,
-                CornerRadius = new Avalonia.CornerRadius(6),
-                Padding = new Avalonia.Thickness(10, 6),
+                Classes = { "Pill" },
+                Background = Application.Current?.FindResource(d.Present ? "GoodSoft" : "WarnSoft") as IBrush,
                 Child = new TextBlock
                 {
-                    Text = $"{(d.Present ? "[ATIVO]" : "[FANTASMA]")} {d.Name} · {d.Detail}",
-                    Classes = { d.Present ? "Fg" : "Muted" },
-                    TextWrapping = TextWrapping.Wrap,
+                    Text = d.Present ? "Ativo" : "Fantasma",
+                    FontSize = 10.5,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = Application.Current?.FindResource(d.Present ? "Good" : "Warn") as IBrush,
+                }
+            };
+
+            UsbList.Children.Add(new Border
+            {
+                Classes = { "TweakCard" },
+                Margin = new Thickness(6),
+                Padding = new Thickness(14, 10),
+                Child = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                    Children =
+                    {
+                        new StackPanel
+                        {
+                            Margin = new Thickness(0, 0, 10, 0),
+                            Spacing = 2,
+                            Children =
+                            {
+                                new TextBlock { Text = d.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                                new TextBlock { Text = d.Detail, Classes = { "Muted" }, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.Wrap }
+                            }
+                        },
+                        AssignCol(pill, 1)
+                    }
                 }
             });
         }

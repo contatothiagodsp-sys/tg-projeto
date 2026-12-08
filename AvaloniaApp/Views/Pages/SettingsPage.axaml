@@ -1,31 +1,43 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="ThgOptimization.Views.Pages.SettingsPage">
-    <ScrollViewer Padding="24,20">
-        <StackPanel Spacing="16" MaxWidth="980">
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="18" MaxWidth="1080">
             <StackPanel Spacing="4">
                 <TextBlock Text="Configurações" Classes="PageTitle" />
-                <TextBlock Text="Tema Avalonia (Skia), comportamento, atualizações, cofre AES-256-GCM e agente leve" Classes="Muted" />
+                <TextBlock Text="Aparência, comportamento, atualizações automáticas, criptografia e agente" Classes="Muted" />
             </StackPanel>
 
             <Border Classes="Card">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <TextBlock Text="APARÊNCIA" Classes="SectionTitle" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="BtnThemeSys" Classes="Subtle" Content="Igual ao Windows" Click="Theme_Click" />
-                        <Button x:Name="BtnThemeDark" Classes="Subtle" Content="Escuro" Click="Theme_Click" />
-                        <Button x:Name="BtnThemeObsidian" Classes="Subtle" Content="Obsidian (OLED)" Click="Theme_Click" />
-                        <Button x:Name="BtnThemeLight" Classes="Subtle" Content="Claro" Click="Theme_Click" />
-                    </StackPanel>
+                    <WrapPanel Orientation="Horizontal">
+                        <Button x:Name="BtnThemeSys" Classes="FilterChip" Content="Igual ao Windows" Margin="0,0,8,4" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeDark" Classes="FilterChip" Content="Escuro" Margin="0,0,8,4" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeObsidian" Classes="FilterChip" Content="Obsidian (OLED)" Margin="0,0,8,4" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeLight" Classes="FilterChip" Content="Claro" Margin="0,0,8,4" Click="Theme_Click" />
+                    </WrapPanel>
                 </StackPanel>
             </Border>
 
             <Border Classes="Card">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="14">
                     <TextBlock Text="COMPORTAMENTO &amp; ATUALIZAÇÕES" Classes="SectionTitle" />
-                    <CheckBox x:Name="ChkCloseToTray" Content="Fechar no X envia para a bandeja" Checked="Behavior_Changed" Unchecked="Behavior_Changed" />
-                    <CheckBox x:Name="ChkAutoUpdate" Content="Verificar e baixar atualizações automaticamente" Checked="Behavior_Changed" Unchecked="Behavior_Changed" />
-                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                            <TextBlock Text="Fechar no X envia para a bandeja" FontWeight="SemiBold" />
+                            <TextBlock Text="Mantém monitoramento e atalhos ativos em segundo plano" Classes="Muted" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkCloseToTray" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                            <TextBlock Text="Verificar e baixar atualizações automaticamente" FontWeight="SemiBold" />
+                            <TextBlock Text="Confere assinatura e integridade SHA-256 antes de atualizar" Classes="Muted" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkAutoUpdate" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,0">
                         <Button Classes="Primary" Content="Procurar atualização agora" Click="BtnCheckUpdate_Click" />
                         <TextBlock x:Name="TxtVersion" Text="" VerticalAlignment="Center" Classes="Muted" />
                     </StackPanel>
@@ -33,26 +45,27 @@
             </Border>
 
             <Border Classes="Card">
-                <StackPanel Spacing="8">
+                <StackPanel Spacing="10">
                     <TextBlock Text="COFRE CRIPTOGRÁFICO, AGENTE E MEMÓRIA" Classes="SectionTitle" />
                     <TextBlock x:Name="TxtVault" Text="" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtMem" Text="" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtAgent" Text="" Classes="Muted" TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
-                        <Button Classes="Subtle" Content="Compactar Heap .NET" Click="BtnTrimHeap_Click" />
-                        <Button Classes="Subtle" Content="Pingar Agente (IPC)" Click="BtnPingAgent_Click" />
+                        <Button Classes="Subtle" Content="Compactar memória" Click="BtnTrimHeap_Click" />
+                        <Button Classes="Subtle" Content="Verificar agente" Click="BtnPingAgent_Click" />
                     </StackPanel>
                 </StackPanel>
             </Border>
 
             <Border Classes="Card">
-                <StackPanel Spacing="8">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="ÚLTIMAS LINHAS DO REGISTRO LOCAL (thg.log)" Classes="SectionTitle" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar log" Click="BtnRefreshLog_Click" />
-                    </Grid>
-                    <TextBlock x:Name="TxtLog" FontFamily="Cascadia Mono, Consolas" FontSize="11" Classes="Muted" TextWrapping="Wrap" />
-                </StackPanel>
+                <Expander Header="Registro técnico local (thg.log)" IsExpanded="False" HorizontalAlignment="Stretch">
+                    <StackPanel Spacing="10" Margin="0,10,0,0">
+                        <Button Classes="Subtle" Content="Atualizar log" HorizontalAlignment="Left" Click="BtnRefreshLog_Click" />
+                        <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="12">
+                            <TextBlock x:Name="TxtLog" FontFamily="Cascadia Mono, Consolas" FontSize="11" Classes="Muted" TextWrapping="Wrap" />
+                        </Border>
+                    </StackPanel>
+                </Expander>
             </Border>
         </StackPanel>
     </ScrollViewer>

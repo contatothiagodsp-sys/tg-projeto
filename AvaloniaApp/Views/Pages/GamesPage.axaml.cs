@@ -38,11 +38,38 @@ public partial class GamesPage : UserControl, ILazyPage
         ChkBarOverlay.IsChecked = string.Equals(s.OverlayLayout, "bar", StringComparison.OrdinalIgnoreCase);
         _loadingChecks = false;
 
+        RefreshBoostVisual();
         LoadLibrary();
         LoadIntel();
     }
 
-    public void OnTick() { }
+    public void OnTick() => RefreshBoostVisual();
+
+    internal void RefreshBoostVisual()
+    {
+        if (_ctx == null) return;
+        bool on = _ctx.BoostActive;
+
+        GamesBoostCard.Classes.Remove("Active");
+        if (on) GamesBoostCard.Classes.Add("Active");
+
+        GamesBoostBadge.Background = Application.Current?.FindResource(on ? "GoodSoft" : "Hover") as IBrush;
+        DotGamesBoost.Fill = Application.Current?.FindResource(on ? "Good" : "Muted") as IBrush;
+        TxtGamesBoostState.Foreground = Application.Current?.FindResource(on ? "Good" : "Muted") as IBrush;
+        TxtGamesBoostState.Text = on ? "ATIVO" : "DESLIGADO";
+
+        BtnToggleBoost.Classes.Remove("Primary");
+        BtnToggleBoost.Classes.Remove("Danger");
+        BtnToggleBoost.Classes.Add(on ? "Danger" : "Primary");
+        BtnToggleBoost.Content = on ? "DESLIGAR GAME BOOST" : "ATIVAR GAME BOOST";
+
+        TxtGamesActiveGame.Text = _ctx.GameMode is { Active: true, ActiveGameName: { } gn }
+            ? $"Jogo ativo agora: {gn} · regras aplicadas"
+            : on ? "GAME BOOST ativo · monitorando abertura de jogos em segundo plano"
+                 : "Desligado · clique para ativar otimizações de sessão e monitoramento de jogos";
+
+        BtnGamesOverlay.Content = _ctx.OverlayActive ? "Desligar Overlay" : "Overlay ao vivo";
+    }
 
     private void Tab_Click(object? sender, RoutedEventArgs e)
     {
@@ -80,10 +107,17 @@ public partial class GamesPage : UserControl, ILazyPage
 
     private async void BtnToggleBoost_Click(object? sender, RoutedEventArgs e)
     {
-        if (_ctx != null) await _ctx.ToggleBoostAsync();
+        if (_ctx == null) return;
+        BtnToggleBoost.IsEnabled = false;
+        try { await _ctx.ToggleBoostAsync(); }
+        finally { BtnToggleBoost.IsEnabled = true; RefreshBoostVisual(); }
     }
 
-    private void BtnOverlay_Click(object? sender, RoutedEventArgs e) => _ctx?.ToggleOverlay();
+    private void BtnOverlay_Click(object? sender, RoutedEventArgs e)
+    {
+        _ctx?.ToggleOverlay();
+        RefreshBoostVisual();
+    }
 
     private void BtnScanGames_Click(object? sender, RoutedEventArgs e) => LoadLibrary();
 
@@ -101,16 +135,37 @@ public partial class GamesPage : UserControl, ILazyPage
                 {
                     LibList.Children.Add(new Border
                     {
-                        Background = Application.Current?.FindResource("Hover") as IBrush,
-                        CornerRadius = new Avalonia.CornerRadius(8),
-                        Padding = new Avalonia.Thickness(12, 8),
+                        Classes = { "TweakCard" },
+                        Margin = new Thickness(6),
+                        Padding = new Thickness(14, 10),
                         Child = new Grid
                         {
                             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
                             Children =
                             {
-                                new TextBlock { Text = $"{g.Name} ({g.Store})", FontWeight = FontWeight.SemiBold },
-                                new TextBlock { Text = System.IO.Path.GetFileName(g.ExePath ?? ""), Classes = { "Muted" }, [Grid.ColumnProperty] = 1 }
+                                new StackPanel
+                                {
+                                    Margin = new Thickness(0, 0, 10, 0),
+                                    Spacing = 2,
+                                    Children =
+                                    {
+                                        new TextBlock { Text = g.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                                        new TextBlock { Text = System.IO.Path.GetFileName(g.ExePath ?? ""), Classes = { "Muted" }, FontSize = 11.5 }
+                                    }
+                                },
+                                new Border
+                                {
+                                    [Grid.ColumnProperty] = 1,
+                                    Classes = { "Pill" },
+                                    Background = Application.Current?.FindResource("AccentSoft") as IBrush,
+                                    Child = new TextBlock
+                                    {
+                                        Text = g.Store,
+                                        FontSize = 10.5,
+                                        FontWeight = FontWeight.SemiBold,
+                                        Foreground = Application.Current?.FindResource("Accent") as IBrush,
+                                    }
+                                }
                             }
                         }
                     });
@@ -166,12 +221,11 @@ public partial class GamesPage : UserControl, ILazyPage
         {
             IntelList.Children.Add(new Border
             {
-                Background = Application.Current?.FindResource("Hover") as IBrush,
-                CornerRadius = new Avalonia.CornerRadius(8),
-                Padding = new Avalonia.Thickness(12, 8),
+                Classes = { "TweakCard" },
+                Padding = new Thickness(14, 10),
                 Child = new StackPanel
                 {
-                    Spacing = 2,
+                    Spacing = 4,
                     Children =
                     {
                         new TextBlock { Text = $"{h.GameName} · {h.At.ToLocalTime():dd/MM HH:mm} ({h.Minutes:0.#} min)", FontWeight = FontWeight.SemiBold },

@@ -1,3 +1,11 @@
+## tHg Optimization 2.5.1
+
+**Interface visual renovada, barra superior Fluent, estado visual do GAME BOOST e DDU fácil de encontrar (2.5.1)**
+- **Barra superior integrada e visual limpo:** botões de minimizar, maximizar e fechar redesenhados no estilo Fluent moderno, ícones na navegação lateral e remoção de textos internos técnicos da interface.
+- **GAME BOOST visual no topo, Início e Jogos:** cartão em verde quando ligado, indicador fixo no cabeçalho (`GAME BOOST ATIVO / OFF`) e alternância clara entre `ATIVAR` e `DESLIGAR GAME BOOST`, com opções em switches modernos.
+- **Ajustes do Windows organizados e sem excesso de texto:** grade em 2 colunas com switches, filtro padrão em `Recomendados` (com abas `Todos`, `Aplicados` e `Avançados`) e detalhes completos ao passar o mouse.
+- **DDU (Limpeza de Drivers) em destaque:** aba própria em `Otimizar › DDU (Drivers)`, atalho em `Início`, botão em `Meu PC › Placa de vídeo` e busca no `Ctrl+K`.
+
 ## tHg Optimization 2.5
 
 **Nova interface Avalonia 11 + Skia GPU, agente em 2 processos, criptografia ponta a ponta, motor nativo .NET 10 e atualização corrigida (2.5.0)**

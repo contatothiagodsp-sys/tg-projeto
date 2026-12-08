@@ -13,8 +13,8 @@
     <RootNamespace>ThgOptimization</RootNamespace>
     <Product>tHg Optimization</Product>
     <Company>tHg</Company>
-    <Description>tHg Optimization: desempenho, segurança e diagnóstico para PC gamer (Avalonia 11 + Skia)</Description>
-    <Version>2.5.0</Version>
+    <Description>tHg Optimization: desempenho, segurança e diagnóstico para PC gamer</Description>
+    <Version>2.5.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Optimize>true</Optimize>
     <TieredCompilation>true</TieredCompilation>

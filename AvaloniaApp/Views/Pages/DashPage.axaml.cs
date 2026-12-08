@@ -1,5 +1,7 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using LibreHardwareMonitor.Hardware;
 using ThgOptimization.Infrastructure;
 using ThgOptimization.Services;
@@ -31,12 +33,16 @@ public partial class DashPage : UserControl, ILazyPage
         {
             var health = CryptoVault.InspectHealth(AppSettings.Folder);
             TxtVaultPill.Text = health.PlaintextFiles == 0
-                ? $"Cofre AES-256-GCM ({health.EncryptedFiles} cifrado(s))"
-                : $"Cofre: {health.PlaintextFiles} arquivo(s) pendente(s)";
+                ? $"Cofre seguro ({health.EncryptedFiles})"
+                : $"Cofre: {health.PlaintextFiles} pendente(s)";
+            DotVault.Fill = Application.Current?.FindResource(health.PlaintextFiles == 0 ? "Good" : "Warn") as IBrush;
+            ToolTip.SetTip(PillVault, $"{health.CipherSuite} · Cifrados: {health.EncryptedFiles} · Texto claro: {health.PlaintextFiles}");
         }
         catch (UnauthorizedAccessException)
         {
-            TxtVaultPill.Text = "Cofre AES-256-GCM (protegido)";
+            TxtVaultPill.Text = "Cofre protegido";
+            DotVault.Fill = Application.Current?.FindResource("Good") as IBrush;
+            ToolTip.SetTip(PillVault, "Criptografia AES-256-GCM + HKDF-SHA256 + DPAPI");
         }
         OnTick();
     }
@@ -100,8 +106,20 @@ public partial class DashPage : UserControl, ILazyPage
     {
         if (_ctx == null) return;
         bool on = _ctx.BoostActive;
+
+        HeroBoostCard.Classes.Remove("Active");
+        if (on) HeroBoostCard.Classes.Add("Active");
+
+        BoostBadge.Background = Application.Current?.FindResource(on ? "GoodSoft" : "Hover") as IBrush;
+        DotBoostState.Fill = Application.Current?.FindResource(on ? "Good" : "Muted") as IBrush;
+        TxtBoostState.Foreground = Application.Current?.FindResource(on ? "Good" : "Muted") as IBrush;
         TxtBoostState.Text = on ? "ATIVO" : "DESLIGADO";
+
+        BtnBoost.Classes.Remove("Primary");
+        BtnBoost.Classes.Remove("Danger");
+        BtnBoost.Classes.Add(on ? "Danger" : "Primary");
         BtnBoost.Content = on ? "DESLIGAR GAME BOOST" : "ATIVAR GAME BOOST";
+
         TxtActiveGame.Text = _ctx.GameMode is { Active: true, ActiveGameName: { } gn }
             ? $"Jogo ativo: {gn} (modo leve e otimizações aplicadas)"
             : on ? "GAME BOOST ativo · aguardando abertura de jogo" : "Nenhum jogo em foco no momento";
@@ -111,9 +129,19 @@ public partial class DashPage : UserControl, ILazyPage
     {
         var resp = await AgentClient.GetStatusAsync();
         if (resp is { Ok: true, Status: { } st })
-            TxtAgentPill.Text = $"ThgAgent PID {st.Pid} ({st.PrivateMb} MB)";
+        {
+            TxtAgentPill.Text = $"Agente ativo ({st.PrivateMb} MB)";
+            TxtAgentPill.Foreground = Application.Current?.FindResource("Fg") as IBrush;
+            DotAgent.Fill = Application.Current?.FindResource("Good") as IBrush;
+            ToolTip.SetTip(PillAgent, $"ThgAgent PID {st.Pid} · v{st.Version} · {st.PrivateMb} MB privados");
+        }
         else
-            TxtAgentPill.Text = "Modo direto (sem agente externo)";
+        {
+            TxtAgentPill.Text = "Modo integrado";
+            TxtAgentPill.Foreground = Application.Current?.FindResource("Muted") as IBrush;
+            DotAgent.Fill = Application.Current?.FindResource("Muted") as IBrush;
+            ToolTip.SetTip(PillAgent, "Executando em modo portátil sem agente auxiliar separado");
+        }
     }
 
     private static void Push(List<double> buf, double val, Controls.SparklineControl spark)
@@ -149,5 +177,7 @@ public partial class DashPage : UserControl, ILazyPage
 
     private void BtnOverlay_Click(object? sender, RoutedEventArgs e) => _ctx?.ToggleOverlay();
 
-    private void BtnGoOptimize_Click(object? sender, RoutedEventArgs e) => _ctx?.NavigateTo("Optimize");
+    private void BtnGoTurbo_Click(object? sender, RoutedEventArgs e) => _ctx?.NavigateTo("Optimize:Turbo");
+    private void BtnGoShield_Click(object? sender, RoutedEventArgs e) => _ctx?.NavigateTo("Optimize:Shield");
+    private void BtnGoDdu_Click(object? sender, RoutedEventArgs e) => _ctx?.NavigateTo("Optimize:Ddu");
 }

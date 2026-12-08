@@ -28,12 +28,29 @@ public partial class SettingsPage : UserControl, ILazyPage
         ChkAutoUpdate.IsChecked = _ctx.Settings.AutoCheckUpdates;
         _loading = false;
 
-        TxtVersion.Text = $"Versão instalada: {AppUpdater.Current} (Avalonia 11 + Skia)";
+        TxtVersion.Text = $"Versão instalada: {AppUpdater.Current}";
+        HighlightThemeButton(ThemeManager.Mode);
         RefreshDiagnostics();
         RefreshLog();
     }
 
     public void OnTick() => RefreshDiagnostics();
+
+    private void HighlightThemeButton(string mode)
+    {
+        foreach (var (btn, key) in new[]
+        {
+            (BtnThemeSys, ThemeManager.System),
+            (BtnThemeDark, ThemeManager.Dark),
+            (BtnThemeObsidian, ThemeManager.Obsidian),
+            (BtnThemeLight, ThemeManager.Light),
+        })
+        {
+            btn.Classes.Remove("Active");
+            if (string.Equals(mode, key, StringComparison.OrdinalIgnoreCase))
+                btn.Classes.Add("Active");
+        }
+    }
 
     private void Theme_Click(object? sender, RoutedEventArgs e)
     {
@@ -43,6 +60,7 @@ public partial class SettingsPage : UserControl, ILazyPage
                     : sender == BtnThemeLight ? ThemeManager.Light
                     : ThemeManager.System;
         ThemeManager.SetMode(mode);
+        HighlightThemeButton(mode);
         _ctx.Settings.ThemeMode = mode;
         _ctx.Settings.Save();
     }
@@ -80,15 +98,15 @@ public partial class SettingsPage : UserControl, ILazyPage
         MemoryRelease.Trim();
         long after = MemorySnapshot.Read().GcHeapMb;
         RefreshDiagnostics();
-        _ctx?.Toast("Memória", $"Heap compactado: {before} MB → {after} MB.");
+        _ctx?.Toast("Memória", $"Memória compactada: {before} MB → {after} MB.");
     }
 
     private async void BtnPingAgent_Click(object? sender, RoutedEventArgs e)
     {
         var st = await AgentClient.GetStatusAsync();
         TxtAgent.Text = st is { Ok: true, Status: { } p }
-            ? $"ThgAgent PID {p.Pid} · v{p.Version} · {p.PrivateMb} MB privados · Uptime {p.UptimeSeconds} s"
-            : "Agente offline ou em modo portátil sem ThgAgent.exe.";
+            ? $"Agente ativo · PID {p.Pid} · v{p.Version} · {p.PrivateMb} MB privados · Uptime {p.UptimeSeconds} s"
+            : "Executando em modo integrado (sem processo auxiliar separado).";
     }
 
     private void BtnRefreshLog_Click(object? sender, RoutedEventArgs e) => RefreshLog();

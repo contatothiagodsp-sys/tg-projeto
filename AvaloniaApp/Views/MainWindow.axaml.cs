@@ -23,12 +23,17 @@ public partial class MainWindow : Window
     {
         ("Dash", "Início · Visão geral e GAME BOOST", "inicio painel resumo game boost ram overlay agente"),
         ("Games", "Jogos · GAME BOOST, Biblioteca, PresentMon e Intelligence", "jogos steam epic presentmon gargalo ia sessoes historico"),
-        ("Optimize", "Otimizar · TURBO, Ajustes, SHIELD, Limpeza, Inicialização e Apps", "turbo tweaks ajustes shield nist seguranca limpeza startup drivers apps winget"),
+        ("Optimize", "Otimizar · TURBO, Ajustes do Windows, Limpeza e Apps", "turbo tweaks ajustes seguranca limpeza startup drivers apps winget"),
+        ("Optimize:Ddu", "DDU · Limpeza profunda de driver de vídeo (NVIDIA, AMD, Intel)", "ddu driver video nvidia amd intel modo seguranca shader cache remover"),
+        ("Optimize:Shield", "SHIELD & NIST · Segurança, Firewall e Cofre AES-256-GCM", "shield nist seguranca antivirus cofre criptografia tpm"),
         ("Hardware", "Meu PC · Sensores, Sistema, GPU, Discos S.M.A.R.T. e Rede", "sensores temperatura clock sistema placa video gpu disco smart rede ping"),
         ("Bench", "Testes · Validador Antes×Depois, RAM SIMD, Stress, Disco e Latência", "benchmark validador antes depois ram simd stress dpc latencia"),
         ("Peripherals", "Periféricos · USB, Fantasmas, Portas COM e Drivers Maker", "usb fantasmas com arduino ch340 cp210x ftdi fans rgb"),
-        ("Settings", "Configurações · Tema Avalonia, Atualizações, Cofre e Agente", "tema claro escuro obsidian atualizacao cofre memoria log"),
+        ("Settings", "Configurações · Tema, Atualizações, Cofre e Agente", "tema claro escuro obsidian atualizacao cofre memoria log"),
     };
+
+    private static readonly Geometry MaxIconGeometry = Geometry.Parse("M 0,0 H 10 V 10 H 0 V 0 Z M 1,1 V 9 H 9 V 1 H 1 Z");
+    private static readonly Geometry RestoreIconGeometry = Geometry.Parse("M 2,0 H 10 V 8 H 8 V 10 H 0 V 2 H 2 V 0 Z M 3,1 V 2 H 8 V 7 H 9 V 1 H 3 Z M 1,3 V 9 H 7 V 3 H 1 Z");
 
     private readonly AppSettings _settings;
     private readonly SensorMonitor _monitor;
@@ -78,6 +83,7 @@ public partial class MainWindow : Window
 
         TxtSideVersion.Text = $"v{AppUpdater.Current}";
         NavigateTo("Dash");
+        RefreshTopBoostPill();
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _tickTimer.Tick += async (_, _) => await MainTickAsync();
@@ -85,7 +91,7 @@ public partial class MainWindow : Window
 
         Opened += async (_, _) =>
         {
-            StartupLog.Mark("MainWindow.Opened (Avalonia)");
+            StartupLog.Mark("MainWindow.Opened");
             StartupLog.Flush();
             await LoadHardwareAsync();
         };
@@ -93,12 +99,67 @@ public partial class MainWindow : Window
         Closing += OnWindowClosing;
     }
 
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == WindowStateProperty && RootFrame != null)
+        {
+            bool max = WindowState == WindowState.Maximized;
+            RootFrame.Padding = max ? new Thickness(7) : new Thickness(0);
+            IconWinMax.Data = max ? RestoreIconGeometry : MaxIconGeometry;
+            ToolTip.SetTip(BtnWinMax, max ? "Restaurar tamanho" : "Maximizar");
+        }
+    }
+
     internal void AttachTray(TrayIcon tray) => _tray = tray;
+
+    // ---------------- Barra de título Fluent & Estado GAME BOOST ----------------
+
+    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.ClickCount == 2)
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        else
+            BeginMoveDrag(e);
+    }
+
+    private void BtnWinMin_Click(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void BtnWinMax_Click(object? sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void BtnWinClose_Click(object? sender, RoutedEventArgs e) => Close();
+
+    private async void BtnTopBoost_Click(object? sender, RoutedEventArgs e)
+    {
+        BtnTopBoost.IsEnabled = false;
+        try { await ToggleBoostAsync(); }
+        finally { BtnTopBoost.IsEnabled = true; RefreshTopBoostPill(); }
+    }
+
+    internal void RefreshTopBoostPill()
+    {
+        bool on = _ctx.BoostActive;
+        BtnTopBoost.Classes.Remove("Active");
+        if (on) BtnTopBoost.Classes.Add("Active");
+        DotTopBoost.Fill = Application.Current?.FindResource(on ? "Good" : "Muted") as IBrush;
+        TxtTopBoost.Text = on ? "GAME BOOST ATIVO" : "GAME BOOST OFF";
+        TxtTopBoost.Foreground = Application.Current?.FindResource(on ? "Good" : "Muted") as IBrush;
+    }
 
     // ---------------- Navegação Lazy ----------------
 
-    internal void NavigateTo(string area)
+    internal void NavigateTo(string target)
     {
+        string area = target;
+        string? sub = null;
+        int colon = target.IndexOf(':');
+        if (colon > 0)
+        {
+            area = target[..colon];
+            sub = target[(colon + 1)..];
+        }
         if (string.IsNullOrWhiteSpace(area)) area = "Dash";
         CurrentArea = area;
 
@@ -112,7 +173,27 @@ public partial class MainWindow : Window
             lp.OnActivated();
         }
 
+        if (page is OptimizePage opt && !string.IsNullOrEmpty(sub))
+            opt.SelectTab(sub);
+
         PageHost.Content = page;
+
+        TxtTopArea.Text = area switch
+        {
+            "Games" => "Jogos · GAME BOOST, Biblioteca & PresentMon",
+            "Optimize" => sub switch
+            {
+                "Ddu" => "Otimizar e Proteger · DDU (Limpeza de Driver de Vídeo)",
+                "Shield" => "Otimizar e Proteger · SHIELD & Cofre",
+                "Turbo" => "Otimizar e Proteger · Auditoria TURBO",
+                _ => "Otimizar e Proteger",
+            },
+            "Hardware" => "Meu PC · Sensores & Hardware",
+            "Bench" => "Testes & Benchmarks",
+            "Peripherals" => "Periféricos & USB",
+            "Settings" => "Configurações",
+            _ => "Início · Visão geral",
+        };
 
         foreach (var btn in new[] { NavDash, NavGames, NavOptimize, NavHardware, NavBench, NavPeripherals, NavSettings })
         {
@@ -245,6 +326,8 @@ public partial class MainWindow : Window
         EnsureAgentRunningAsync();
         _ = StartUpdateCheckAsync();
         _ctx.RefreshDashboard();
+        RefreshTopBoostPill();
+        if (PageHost.Content is ILazyPage lp) lp.OnActivated();
     }
 
     private void StartGameModeEngine()
@@ -279,6 +362,8 @@ public partial class MainWindow : Window
             ShowToast("GAME BOOST ligado", report.Summary);
         }
         _ctx.RefreshDashboard();
+        RefreshTopBoostPill();
+        if (PageHost.Content is ILazyPage lp) lp.OnActivated();
     }
 
     public Task ToggleBoostFromTrayAsync() => ToggleBoostAsync();
@@ -299,6 +384,8 @@ public partial class MainWindow : Window
             if (!_settings.AutoGameMode) _frames.Stop();
         }
         _ctx.RefreshDashboard();
+        RefreshTopBoostPill();
+        if (PageHost.Content is ILazyPage lp) lp.OnActivated();
     }
 
     public void PurgeRamFromTray()
@@ -373,6 +460,7 @@ public partial class MainWindow : Window
             $"CPU {_monitor.CpuTemperature?.ToString("0") ?? "—"}°C · {_monitor.CpuLoad?.ToString("0") ?? "—"}%\n" +
             $"GPU {_monitor.GpuTemperature?.ToString("0") ?? "—"}°C · {_monitor.GpuCoreLoad?.ToString("0") ?? "—"}%";
 
+        RefreshTopBoostPill();
         if (!hidden && PageHost.Content is ILazyPage page)
             page.OnTick();
 
@@ -507,7 +595,7 @@ public partial class MainWindow : Window
         }
         else Show();
 
-        ShowToast("tHg Optimization atualizado", $"Agora na versão {AppUpdater.Current} (Avalonia 11).");
+        ShowToast("tHg Optimization atualizado", $"Agora na versão {AppUpdater.Current}.");
         string cur = AppUpdater.Current.ToString();
         if (WhatsNew.ShouldShow(_settings.LastSeenVersion, cur))
         {

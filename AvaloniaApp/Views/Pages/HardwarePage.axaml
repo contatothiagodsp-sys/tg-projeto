@@ -1,11 +1,11 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="ThgOptimization.Views.Pages.HardwarePage">
-    <ScrollViewer Padding="24,20">
-        <StackPanel Spacing="16" MaxWidth="1120">
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="18" MaxWidth="1360">
             <StackPanel Spacing="4">
                 <TextBlock Text="Meu PC" Classes="PageTitle" />
-                <TextBlock Text="Sensores em tempo real, sistema operacional, GPU, discos S.M.A.R.T., energia e rede" Classes="Muted" />
+                <TextBlock Text="Sensores em tempo real, sistema operacional, placa de vídeo, discos S.M.A.R.T. e rede" Classes="Muted" />
             </StackPanel>
 
             <WrapPanel Orientation="Horizontal">
@@ -17,28 +17,44 @@
             </WrapPanel>
 
             <Border x:Name="PanelSensors" Classes="Card">
-                <StackPanel Spacing="10">
-                    <TextBox x:Name="TxtSensorSearch" Watermark="Filtrar sensores (temperatura, clock, fan, consumo…)" TextChanged="TxtSensorSearch_TextChanged" />
-                    <StackPanel x:Name="SensorsList" Spacing="4" />
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="Auto,*">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button x:Name="ChipSenAll" Classes="FilterChip Active" Content="Tudo" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenTemp" Classes="FilterChip" Content="Temperatura" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenClock" Classes="FilterChip" Content="Clock" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenLoad" Classes="FilterChip" Content="Uso" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenPower" Classes="FilterChip" Content="Energia" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenFan" Classes="FilterChip" Content="Ventoinha" Click="SensorCat_Click" />
+                        </StackPanel>
+                        <TextBox Grid.Column="1" x:Name="TxtSensorSearch" Margin="12,0,0,0" Watermark="Filtrar sensor ou componente…" TextChanged="TxtSensorSearch_TextChanged" />
+                    </Grid>
+                    <StackPanel x:Name="SensorsList" Spacing="5" />
                 </StackPanel>
             </Border>
 
             <Border x:Name="PanelSystem" Classes="Card" IsVisible="False">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Inventário nativo do sistema (Win32 / SMBIOS / Registro)" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <TextBlock Text="Inventário do sistema (SMBIOS / Registro / Win32)" Classes="SectionTitle" VerticalAlignment="Center" />
                         <Button Grid.Column="1" Classes="Subtle" Content="Atualizar" Click="BtnRefreshSystem_Click" />
                     </Grid>
-                    <StackPanel x:Name="SystemList" Spacing="8" />
+                    <UniformGrid x:Name="SystemList" Columns="2" Margin="-6,0,-6,0" />
                 </StackPanel>
             </Border>
 
             <Border x:Name="PanelGpu" Classes="Card" IsVisible="False">
-                <StackPanel x:Name="GpuList" Spacing="10" />
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Adaptadores gráficos e drivers" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Primary" Content="Limpeza de driver (DDU)" Click="BtnOpenDdu_Click" />
+                    </Grid>
+                    <StackPanel x:Name="GpuList" Spacing="10" />
+                </StackPanel>
             </Border>
 
             <Border x:Name="PanelDisks" Classes="Card" IsVisible="False">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="Saúde S.M.A.R.T. dos discos e energia/bateria" Classes="SectionTitle" VerticalAlignment="Center" />
                         <Button Grid.Column="1" Classes="Subtle" Content="Ler agora" Click="BtnRefreshDisks_Click" />
@@ -48,12 +64,12 @@
             </Border>
 
             <Border x:Name="PanelNet" Classes="Card" IsVisible="False">
-                <StackPanel Spacing="10">
+                <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock x:Name="TxtNetStatus" Text="Teste de ping, jitter e perda de pacotes" Classes="SectionTitle" VerticalAlignment="Center" />
                         <Button Grid.Column="1" x:Name="BtnRunNet" Classes="Primary" Content="Testar conexão" Click="BtnRunNet_Click" />
                     </Grid>
-                    <StackPanel x:Name="NetList" Spacing="6" />
+                    <StackPanel x:Name="NetList" Spacing="8" />
                 </StackPanel>
             </Border>
         </StackPanel>

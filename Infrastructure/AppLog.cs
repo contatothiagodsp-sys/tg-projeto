@@ -176,6 +176,11 @@ public static class WhatsNew
 
     private static readonly Dictionary<string, string> Notes = new()
     {
+        ["2.5.1"] =
+            "• Barra superior integrada e visual mais limpo: novos botões de janela (minimizar, maximizar e fechar), ícones na barra lateral e telas mais legíveis.\n" +
+            "• GAME BOOST visual: indicador verde no topo, em Início e em Jogos mostrando claramente quando está ATIVO ou DESLIGADO.\n" +
+            "• Otimizar renovado: ajustes em cartões de 2 colunas com switches, filtro Recomendados por padrão e detalhes completos no tooltip.\n" +
+            "• DDU em destaque: aba dedicada em Otimizar › DDU (Drivers), atalho em Início, botão em Placa de vídeo e busca no Ctrl+K.",
         ["2.5.0"] =
             "• Nova interface em Avalonia 11 + Skia GPU: páginas sob demanda (lazy loading), gráficos sparkline vetoriais, busca Ctrl+K e 4 temas em tempo real.\n" +
             "• Atualização automática corrigida: o instalador agora espera o tHg e o agente fecharem corretamente antes de trocar os arquivos e reabrir na versão nova.\n" +

@@ -2,6 +2,15 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [2.5.1] - 2026-12-08
+
+### Experiência visual limpa, barra Fluent integrada e DDU em destaque
+- **Barra de título integrada e ícones (`MainWindow.axaml`, `App.axaml`):** botões de janela personalizados (`Minimizar`, `Maximizar/Restaurar`, `Fechar`) com alinhamento Fluent, ícones vetoriais na barra lateral, subtítulo `PC GAMER SUITE` (removendo referências internas à tecnologia de UI) e indicador clicável `GAME BOOST ATIVO / OFF` sempre visível no topo.
+- **GAME BOOST mais visual (`DashPage`, `GamesPage`):** o estado ligado agora muda visualmente o cartão de destaque para verde, altera a pílula de status e troca o botão para `DESLIGAR GAME BOOST` em destaque; opções de Jogo e Sessão reorganizadas em dois cartões com switches modernos e biblioteca em grade dupla.
+- **Otimizar e Proteger sem poluição visual (`OptimizePage`):** ajustes do Windows organizados em grade de 2 colunas com switches (`ToggleSwitch`), chips de filtro (`Recomendados` por padrão, `Todos`, `Aplicados`, `Avançados`), descrição enxuta com detalhes completos no tooltip e ações em lote (`Aplicar recomendados` e `Restaurar originais`).
+- **DDU fácil de encontrar:** nova aba dedicada **DDU (Drivers)** em `Otimizar`, atalho na página `Início`, botão direto em `Meu PC › Placa de vídeo` e busca rápida por `ddu` no `Ctrl+K`.
+- **Demais abas refinadas (`HardwarePage`, `BenchPage`, `PeripheralsPage`, `SettingsPage`):** filtros por categoria nos sensores ao vivo, inventário do sistema em cartões lado a lado, chips de veredito sem colchetes técnicos, destaque do tema ativo e log técnico recolhível em `Expander`.
+
 ## [2.5.0] - 2026-12-08
 
 ### Nova interface em Avalonia 11 + renderização GPU Skia

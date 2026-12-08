@@ -12,7 +12,7 @@
     <RootNamespace>ThgOptimization.Agent</RootNamespace>
     <Product>tHg Optimization Agent</Product>
     <Company>tHg</Company>
-    <Version>2.5.0</Version>
+    <Version>2.5.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Optimize>true</Optimize>
     <TieredCompilation>true</TieredCompilation>

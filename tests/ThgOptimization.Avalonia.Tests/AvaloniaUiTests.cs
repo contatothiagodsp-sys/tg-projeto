@@ -1,9 +1,13 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
+using Avalonia.LogicalTree;
+using ThgOptimization.Services;
 using ThgOptimization.Views;
 using ThgOptimization.Views.Controls;
+using ThgOptimization.Views.Pages;
 using Xunit;
 
 [assembly: AvaloniaTestApplication(typeof(ThgOptimization.Avalonia.Tests.TestAppBuilder))]
@@ -44,6 +48,25 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public void MainWindow_uses_fluent_custom_titlebar_and_caption_buttons()
+    {
+        using var monitor = new SensorMonitor();
+        var win = new MainWindow(new AppSettings(), monitor, null);
+        try
+        {
+            Assert.True(win.ExtendClientAreaToDecorationsHint);
+            Assert.NotNull(win.FindControl<Button>("BtnWinMin"));
+            Assert.NotNull(win.FindControl<Button>("BtnWinMax"));
+            Assert.NotNull(win.FindControl<Button>("BtnWinClose"));
+            Assert.NotNull(win.FindControl<Button>("BtnTopBoost"));
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
     public void MainWindow_lazy_loads_all_seven_pages_on_demand_and_caches_them()
     {
         using var monitor = new SensorMonitor();
@@ -65,7 +88,9 @@ public sealed class AvaloniaUiTests
             foreach (string area in areas)
                 Assert.Contains(area, win.InstantiatedPages);
 
-            // Revisit cached page — count stays 7
+            win.NavigateTo("Optimize:Ddu");
+            Assert.Equal("Optimize", win.CurrentArea);
+
             win.NavigateTo("Dash");
             Assert.Equal("Dash", win.CurrentArea);
             Assert.Equal(7, win.InstantiatedPages.Count);
@@ -77,7 +102,7 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void MainWindow_FilterSearch_finds_matching_areas()
+    public void MainWindow_FilterSearch_finds_matching_areas_and_ddu()
     {
         using var monitor = new SensorMonitor();
         var win = new MainWindow(new AppSettings(), monitor, null);
@@ -87,18 +112,77 @@ public sealed class AvaloniaUiTests
             Assert.Contains("Games", presentMon);
 
             var shield = win.FilterSearch("shield");
-            Assert.Contains("Optimize", shield);
+            Assert.Contains("Optimize:Shield", shield);
+
+            var ddu = win.FilterSearch("ddu");
+            Assert.Contains("Optimize:Ddu", ddu);
 
             var obsidian = win.FilterSearch("obsidian");
             Assert.Contains("Settings", obsidian);
 
             var all = win.FilterSearch("");
-            Assert.True(all.Count >= 7);
+            Assert.True(all.Count >= 9);
         }
         finally
         {
             win.ExitApp();
         }
+    }
+
+    private static AppSessionContext CreateContext(AppSettings settings, SensorMonitor monitor, FrameMonitor frames) => new()
+    {
+        Settings = settings,
+        Monitor = monitor,
+        Frames = frames,
+        ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
+        InfoAsync = (_, _) => Task.CompletedTask,
+        Toast = (_, _) => { },
+        NavigateTo = _ => { },
+        RefreshDashboard = () => { },
+        CheckUpdateManualAsync = () => Task.CompletedTask,
+        ToggleOverlay = () => { },
+        ToggleBoostAsync = () => Task.CompletedTask,
+    };
+
+    [AvaloniaFact]
+    public void OptimizePage_renders_recommended_cards_toggles_and_ddu_tab()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+
+        var page = new OptimizePage(ctx);
+        Assert.Equal("rec", page.ActiveTweakFilter);
+        int recCount = page.VisibleTweakCardsCount;
+        Assert.True(recCount > 0);
+
+        page.SetTweakFilter("all");
+        int allCount = page.VisibleTweakCardsCount;
+        Assert.True(allCount > recCount);
+        Assert.NotEmpty(page.GetLogicalDescendants().OfType<ToggleSwitch>());
+
+        page.SelectTab("Ddu");
+        Assert.True(page.FindControl<Border>("PanelDdu")!.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public void GamesPage_reflects_visual_game_boost_state()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var settings = new AppSettings { AutoGameMode = false };
+        var ctx = CreateContext(settings, monitor, frames);
+        var page = new GamesPage(ctx);
+
+        var btn = page.FindControl<Button>("BtnToggleBoost")!;
+        var stateTxt = page.FindControl<TextBlock>("TxtGamesBoostState")!;
+        Assert.Equal("ATIVAR GAME BOOST", btn.Content);
+        Assert.Equal("DESLIGADO", stateTxt.Text);
+
+        settings.AutoGameMode = true;
+        page.RefreshBoostVisual();
+        Assert.Equal("DESLIGAR GAME BOOST", btn.Content);
+        Assert.Equal("ATIVO", stateTxt.Text);
     }
 
     [AvaloniaFact]
@@ -125,7 +209,7 @@ public sealed class AvaloniaUiTests
             Assert.Equal(global::Avalonia.Controls.SizeToContent.WidthAndHeight, overlay.SizeToContent);
             Assert.True(dialog.Width > 0);
             Assert.True(toast.Width > 0);
-            Assert.Equal(new Version(2, 5, 0), AppUpdater.Current);
+            Assert.Equal(new Version(2, 5, 1), AppUpdater.Current);
         }
         finally
         {
