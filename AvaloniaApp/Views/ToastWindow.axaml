@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ThgOptimization.Views.ToastWindow"
+        Title="tHg Aviso"
+        Width="360"
+        SizeToContent="Height"
+        SystemDecorations="None"
+        CanResize="False"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Background="Transparent"
+        TransparencyLevelHint="Transparent">
+    <Border Background="#EB11171F"
+            BorderBrush="#8800E5FF"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="16,12"
+            PointerPressed="OnToastClicked">
+        <StackPanel Spacing="4">
+            <TextBlock x:Name="TxtTitle" FontSize="13" FontWeight="Bold" Foreground="#00E5FF" TextWrapping="Wrap" />
+            <TextBlock x:Name="TxtBody" FontSize="12" Foreground="#E5E7EB" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</Window>

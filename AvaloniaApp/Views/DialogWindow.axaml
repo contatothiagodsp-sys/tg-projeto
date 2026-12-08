@@ -1,0 +1,27 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ThgOptimization.Views.DialogWindow"
+        Title="tHg Optimization"
+        Width="480"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Background="Transparent"
+        TransparencyLevelHint="Transparent">
+    <Border Background="{DynamicResource Card}"
+            BorderBrush="{DynamicResource LineStrong}"
+            BorderThickness="1.5"
+            CornerRadius="14"
+            Padding="24">
+        <StackPanel Spacing="14">
+            <TextBlock x:Name="TxtTitle" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" />
+            <TextBlock x:Name="TxtBody" FontSize="13" Foreground="{DynamicResource Fg}" TextWrapping="Wrap" LineHeight="20" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,8,0,0">
+                <Button x:Name="BtnNo" Classes="Subtle" IsVisible="False" Click="BtnNo_Click" />
+                <Button x:Name="BtnYes" Classes="Primary" Content="Entendi" Click="BtnYes_Click" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

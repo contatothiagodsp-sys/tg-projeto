@@ -1,0 +1,107 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
+             x:Class="ThgOptimization.Views.Pages.DashPage">
+    <ScrollViewer Padding="24,20">
+        <StackPanel Spacing="18" MaxWidth="1120">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Visão geral" Classes="PageTitle" />
+                    <TextBlock x:Name="TxtSub" Text="Monitoramento nativo e otimização em um clique" Classes="Muted" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="14" Padding="10,5">
+                        <TextBlock x:Name="TxtVaultPill" Text="Cofre AES-256-GCM" FontSize="11" Foreground="{DynamicResource Good}" />
+                    </Border>
+                    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="14" Padding="10,5">
+                        <TextBlock x:Name="TxtAgentPill" Text="Agente: verificando…" FontSize="11" Foreground="{DynamicResource Muted}" />
+                    </Border>
+                </StackPanel>
+            </Grid>
+
+            <!-- Hero GAME BOOST -->
+            <Border Classes="HeroCard">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="6" Margin="0,0,20,0">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <TextBlock Text="GAME BOOST" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource Accent}" />
+                            <Border x:Name="BoostBadge" Background="{DynamicResource Hover}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtBoostState" Text="DESLIGADO" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtBoostDesc"
+                                   Text="Liga em um clique energia, Game DVR, Modo de Jogo, USB/PCIe acordados, VRR em janela e preparação automática de jogos. Desligar ou fechar o tHg devolve tudo ao original."
+                                   Classes="Muted" TextWrapping="Wrap" />
+                        <TextBlock x:Name="TxtActiveGame" Text="Nenhum jogo em foco no momento" FontSize="12" Foreground="{DynamicResource Fg}" Margin="0,4,0,0" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
+                        <Button x:Name="BtnBoost" Classes="Primary" Content="ATIVAR GAME BOOST" MinWidth="190" HorizontalContentAlignment="Center" Click="BtnBoost_Click" />
+                        <Button x:Name="BtnPurgeRam" Classes="Subtle" Content="Limpar RAM em espera" MinWidth="190" HorizontalContentAlignment="Center" Click="BtnPurgeRam_Click" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 4 Cartões de Telemetria ao Vivo com Sparkline Skia -->
+            <Grid ColumnDefinitions="*,*,*,*">
+                <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="PROCESSADOR" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtCpuLoad" Text="— %" Classes="MetricValue" />
+                        <TextBlock x:Name="TxtCpuDetail" Text="— °C · — MHz" Classes="Muted" />
+                        <ctrl:SparklineControl x:Name="SparkCpu" Height="38" Stroke="{DynamicResource Accent}" MinFloor="0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Classes="Card" Margin="7,0,7,0">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="PLACA DE VÍDEO" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtGpuLoad" Text="— %" Classes="MetricValue" />
+                        <TextBlock x:Name="TxtGpuDetail" Text="— °C · — W" Classes="Muted" />
+                        <ctrl:SparklineControl x:Name="SparkGpu" Height="38" Stroke="{DynamicResource Good}" MinFloor="0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Classes="Card" Margin="7,0,7,0">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="MEMÓRIA RAM" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtRamUsed" Text="— GB" Classes="MetricValue" />
+                        <TextBlock x:Name="TxtRamDetail" Text="— livre" Classes="Muted" />
+                        <ctrl:SparklineControl x:Name="SparkRam" Height="38" Stroke="{DynamicResource Warn}" MinFloor="0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="3" Classes="Card" Margin="7,0,0,0">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="FPS / OVERLAY" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtFps" Text="—" Classes="MetricValue" />
+                        <TextBlock x:Name="TxtFpsDetail" Text="1% low —" Classes="Muted" />
+                        <Button x:Name="BtnOverlay" Classes="Subtle" Content="Ligar Overlay" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="BtnOverlay_Click" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Atalhos de Diagnóstico -->
+            <Grid ColumnDefinitions="*,*">
+                <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="4" Margin="0,0,12,0">
+                            <TextBlock Text="TURBO · DESEMPENHO" Classes="SectionTitle" />
+                            <TextBlock x:Name="TxtTurboSummary" Text="Audite hardware, BIOS, Windows e rede." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="Subtle" Content="Abrir Otimizar" VerticalAlignment="Center" Click="BtnGoOptimize_Click" />
+                    </Grid>
+                </Border>
+
+                <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="4" Margin="0,0,12,0">
+                            <TextBlock Text="SHIELD · SEGURANÇA &amp; CRIPTOGRAFIA" Classes="SectionTitle" />
+                            <TextBlock x:Name="TxtShieldSummary" Text="Verifique antivírus, TPM, drivers e integridade do cofre." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="Subtle" Content="Abrir Segurança" VerticalAlignment="Center" Click="BtnGoOptimize_Click" />
+                    </Grid>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

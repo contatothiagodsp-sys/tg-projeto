@@ -2,6 +2,34 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [2.5.0] - 2026-12-08
+
+### Nova interface em Avalonia 11 + renderização GPU Skia
+- **Migração completa de UI (`AvaloniaApp/ThgOptimization.Avalonia.csproj`, `AvaloniaApp/Views/`):** nova interface desktop construída em **Avalonia 11.2.5** sobre o renderizador **Skia** com bindings compilados (`AvaloniaUseCompiledBindingsByDefault`), fontes `Inter`, suporte a 4 temas ao vivo (`Sistema`, `Escuro`, `Claro` e `Obsidian OLED`) e `SparklineControl` vetorial com zero alocações por frame.
+- **Carregamento sob demanda em 7 páginas (`DashPage`, `GamesPage`, `OptimizePage`, `HardwarePage`, `BenchPage`, `PeripheralsPage`, `SettingsPage`):** cada aba é instanciada somente na primeira visita e mantida em cache (`ILazyPage`), reduzindo uso inicial de memória e acelerando a abertura; paleta rápida `Ctrl+K`, janelas dedicadas (`OverlayWindow` click-through Win32, `ToastWindow`, `DialogWindow`) e ícone nativo na bandeja.
+- **Suíte headless separada (`tests/ThgOptimization.Avalonia.Tests/`):** testes automáticos validando criação das 7 páginas sob demanda, busca rápida `Ctrl+K`, troca de temas em tempo real e construção das janelas auxiliares.
+
+### Agente leve em 2 processos e instalação sem auto-extração
+- **Agente em segundo plano (`Agent/ThgOptimization.Agent.csproj`, `Infrastructure/AgentIpc.cs`, `MainWindow.Agent.cs`):** novo executável headless (`ThgAgent.exe`, sem WPF, trimmado e compatível com NativeAOT) se comunicando com a interface por Named Pipe com ACL restrita (`Administradores`, `SYSTEM` e usuário atual) e JSON via Source Generator (`AgentJsonContext`). Cuida de limpeza de memória em espera pela bandeja sem depender da interface principal e encerra junto com o app.
+- **Instalação sem auto-extração (`installer/tHgOptimization.iss`, `.github/workflows/publicar.yml`, `.github/workflows/instalador.yml`, `publicar.bat`):** a versão instalada passa a ir sem `PublishSingleFile` (eliminando extração temporária na abertura), mantendo o `.exe` portátil de arquivo único no pacote portátil.
+
+### Atualização automática corrigida (fim do ciclo vicioso v2.2/v2.3 → v2.5)
+- **Instalador (`installer/tHgOptimization.iss`):** removido `AppMutex` que fazia o Inno Setup cancelar calado em modo `/VERYSILENT /SUPPRESSMSGBOXES` quando o app ainda estava fechando; substituído por `WaitAppClosed(45)` no `InitializeSetup` aguardando o app e o `ThgAgent` saírem, com pausa de 500 ms para o Windows soltar o mapeamento do `.exe`.
+- **Fluxo de atualização (`AppUpdater.cs`, `MainWindow.Update.cs`):** download priorizando o endereço único da API do GitHub com retentativa anticache caso o SHA-256 não bata, log do instalador gravado ao lado (`instalacao.log`), fechamento mais rápido (`150 ms`) e aviso claro se a versão não trocar.
+- **Publicação e teste de instalação (`publicar.yml`, `instalador.yml`):** a release `latest` inclui `tHgOptimization-Setup-<versão>.exe` antes do nome fixo `tHgOptimization-Setup.exe` (evitando cache antigo na CDN do GitHub); `instalador.yml` passa a rodar quando `installer/tHgOptimization.iss` muda e valida também a presença do `ThgAgent.exe`.
+
+### Criptografia ponta a ponta (`AES-256-GCM` + `HKDF-SHA256` + DPAPI)
+- **`Infrastructure/CryptoVault.cs`:** HKDF com subchaves em cache por propósito, montagem do AAD em `stackalloc` (`Utf8.TryWrite`) sem alocações em heap e novo diagnóstico `InspectHealth`.
+- **Migração imediata e cobertura total (`AppSettings.cs`, `Core/Intelligence/IntelligenceStore.cs`, `DduCleaner.cs`, `SecurityAudit.cs`):** arquivos legados em texto claro (`settings.json` e `intelligence.json`) passam a ser cifrados imediatamente ao carregar; `ddu-job.json` passa a ser cifrado e autenticado com rejeição de adulteração; e o SHIELD ganha a checagem `sec.thgvault`.
+
+### Motor nativo .NET 10, paralelismo e menos WMI
+- **Leituras nativas Win32/Registro (`Infrastructure/NativeSystemInfo.cs`):** consulta sistema operacional (normalizando Windows 11), placa-mãe/BIOS (SMBIOS), fabricante/modelo do sistema, CPU, driver de vídeo e RAM/página via Registro e `GlobalMemoryStatusEx` (`[LibraryImport]`), com fallback seguro para WMI.
+- **Paralelismo em auditorias (`SystemInfoCollector.cs`, `GamerAudit.cs`, `SecurityAudit.cs`, `DriverManager.cs`, `DiskHealth.cs`, `OcCheck.cs`, `UpdateRegression.cs`, `MainWindow.Rt.cs`):** coletas independentes rodam em paralelo (`Parallel.Invoke`), queries WMI restantes projetam apenas colunas usadas e consultas duplicadas de TPM/DeviceGuard/`schtasks.exe` foram eliminadas.
+- **Otimizações .NET 10 (`CompetitiveProfiles.cs`, `GameMode.cs`, `IntelligenceService.cs`, `AppUpdater.cs`, `SystemInfoCollector.cs`, `ReportBuilder.cs`, `MainWindow.xaml.cs`):** `FrozenSet<string>` nas tabelas quentes, `[GeneratedRegex]` em tempo de compilação, cache de `JsonSerializerOptions` e adiamento da enumeração inicial de USB/drives para `ApplicationIdle`.
+
+### Estabilidade dos testes
+- **`FanEngineTests` / `Release300Tests` / `PolishTests`:** coleção `FanControlGlobal` para evitar interferência paralela de `EmergencyReleaseAll()` e exclusão de subpastas `obj/`/`bin/` na varredura de código-fonte.
+
 ## [2.4.0] - 2026-12-08
 
 ### GAME BOOST: um clique liga tudo, desligar (ou fechar o tHg) desfaz tudo

@@ -3,27 +3,28 @@ using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
-/// <summary>Coleta informações estáticas do sistema via WMI.</summary>
-public static class SystemInfoCollector
+/// <summary>Coleta informações estáticas do sistema (Win32/Registro primeiro, WMI só quando necessário).</summary>
+public static partial class SystemInfoCollector
 {
     public static List<InfoNode> Collect()
     {
-        var roots = new List<InfoNode>();
-        Safe(roots, "Sistema operacional", CollectOs);
-        Safe(roots, "Placa-mãe e BIOS", CollectBoard);
-        Safe(roots, "Processador", CollectCpu);
-        Safe(roots, "Memória RAM", CollectRam);
-        Safe(roots, "Placa de vídeo", CollectGpu);
-        Safe(roots, "Armazenamento", CollectDisks);
-        return roots;
+        var nodes = new InfoNode[6];
+        Parallel.Invoke(
+            () => nodes[0] = Build("Sistema operacional", CollectOs),
+            () => nodes[1] = Build("Placa-mãe e BIOS", CollectBoard),
+            () => nodes[2] = Build("Processador", CollectCpu),
+            () => nodes[3] = Build("Memória RAM", CollectRam),
+            () => nodes[4] = Build("Placa de vídeo", CollectGpu),
+            () => nodes[5] = Build("Armazenamento", CollectDisks));
+        return nodes.ToList();
     }
 
-    private static void Safe(List<InfoNode> roots, string title, Action<InfoNode> fill)
+    private static InfoNode Build(string title, Action<InfoNode> fill)
     {
         var node = new InfoNode { Header = title };
         try { fill(node); }
         catch (Exception ex) { node.Add("Erro ao ler", ex.Message); }
-        roots.Add(node);
+        return node;
     }
 
     private static IEnumerable<ManagementObject> Query(string wql)
@@ -50,7 +51,16 @@ public static class SystemInfoCollector
 
     private static void CollectOs(InfoNode n)
     {
-        foreach (var os in Query("SELECT * FROM Win32_OperatingSystem"))
+        if (NativeSystemInfo.ReadOsInfo() is { } osInfo)
+        {
+            n.Add("Nome", osInfo.Caption);
+            n.Add("Versão", osInfo.Version);
+            n.Add("Build", osInfo.Build);
+            n.Add("Arquitetura", osInfo.Architecture);
+            n.Add("Nome do computador", Environment.MachineName);
+            return;
+        }
+        foreach (var os in Query("SELECT Caption, Version, BuildNumber, OSArchitecture FROM Win32_OperatingSystem"))
         {
             n.Add("Nome", S(os, "Caption"));
             n.Add("Versão", S(os, "Version"));
@@ -63,25 +73,38 @@ public static class SystemInfoCollector
     private static void CollectBoard(InfoNode n)
     {
         var board = n.Add("Placa-mãe");
-        foreach (var b in Query("SELECT * FROM Win32_BaseBoard"))
+        var bios = n.Add("BIOS");
+        if (NativeSystemInfo.ReadMotherboardAndBios() is { } info &&
+            (info.BoardMaker.Length > 0 || info.BoardModel.Length > 0) &&
+            info.BiosVersion.Length > 0)
+        {
+            board.Add("Fabricante", info.BoardMaker.Length > 0 ? info.BoardMaker : "—");
+            board.Add("Modelo", info.BoardModel.Length > 0 ? info.BoardModel : "—");
+            board.Add("Versão", info.BoardVersion.Length > 0 ? info.BoardVersion : "—");
+            bios.Add("Fabricante", info.BiosMaker.Length > 0 ? info.BiosMaker : "—");
+            bios.Add("Versão", info.BiosVersion);
+            if (info.BiosDate.Length > 0) bios.Add("Data", info.BiosDate);
+            return;
+        }
+        foreach (var b in Query("SELECT Manufacturer, Product, Version, SerialNumber FROM Win32_BaseBoard"))
         {
             board.Add("Fabricante", S(b, "Manufacturer"));
             board.Add("Modelo", S(b, "Product"));
             board.Add("Versão", S(b, "Version"));
             board.Add("Nº de série", S(b, "SerialNumber"));
         }
-        var bios = n.Add("BIOS");
-        foreach (var b in Query("SELECT * FROM Win32_BIOS"))
+        foreach (var b in Query("SELECT Manufacturer, SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS"))
         {
             bios.Add("Fabricante", S(b, "Manufacturer"));
             bios.Add("Versão", S(b, "SMBIOSBIOSVersion"));
-            bios.Add("Data", ManagementDateTimeConverter.ToDateTime(b["ReleaseDate"].ToString()).ToString("dd/MM/yyyy"));
+            string rel = b["ReleaseDate"]?.ToString() ?? "";
+            if (rel.Length > 0) bios.Add("Data", ManagementDateTimeConverter.ToDateTime(rel).ToString("dd/MM/yyyy"));
         }
     }
 
     private static void CollectCpu(InfoNode n)
     {
-        foreach (var c in Query("SELECT * FROM Win32_Processor"))
+        foreach (var c in Query("SELECT Name, Manufacturer, SocketDesignation, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, L2CacheSize, L3CacheSize, VirtualizationFirmwareEnabled FROM Win32_Processor"))
         {
             var cpu = n.Add(S(c, "Name"));
             cpu.Add("Fabricante", S(c, "Manufacturer"));
@@ -119,17 +142,18 @@ public static class SystemInfoCollector
     };
 
     // Velocidades que costumam aparecer no part number do módulo (ex.: CMK32GX5M2B6000C30, F5-6000J3038F16GX2).
-    private static readonly System.Text.RegularExpressions.Regex SpeedInPart = new(
-        @"(?<!\d)(2133|2400|2666|2933|3000|3200|3466|3600|3733|3800|4000|4133|4266|4400|4800|5200|5600|5800|6000|6200|6400|6600|6800|7000|7200|7400|7600|7800|8000|8200|8400|8800)(?!\d)",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+    [System.Text.RegularExpressions.GeneratedRegex(
+        @"(?<!\d)(2133|2400|2666|2933|3000|3200|3466|3600|3733|3800|4000|4133|4266|4400|4800|5200|5600|5800|6000|6200|6400|6600|6800|7000|7200|7400|7600|7800|8000|8200|8400|8800)(?!\d)")]
+    private static partial System.Text.RegularExpressions.Regex SpeedInPartRegex();
 
-    private static readonly System.Text.RegularExpressions.Regex ChannelInLocator = new(
-        @"(?i)(?:channel|chan|ch)[\s_-]*([A-H0-9])|dimm[\s_-]*([A-H])\d|(?:^|[^A-Za-z])([A-H])[12](?:$|[^0-9])",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+    [System.Text.RegularExpressions.GeneratedRegex(
+        @"(?:channel|chan|ch)[\s_-]*([A-H0-9])|dimm[\s_-]*([A-H])\d|(?:^|[^A-Za-z])([A-H])[12](?:$|[^0-9])",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex ChannelInLocatorRegex();
 
     private static string? ChannelOf(string locator)
     {
-        var m = ChannelInLocator.Match(locator);
+        var m = ChannelInLocatorRegex().Match(locator);
         if (!m.Success) return null;
         for (int g = 1; g <= 3; g++) if (m.Groups[g].Success) return m.Groups[g].Value.ToUpperInvariant();
         return null;
@@ -146,7 +170,7 @@ public static class SystemInfoCollector
     {
         var mods = new List<(string Bank, string Loc, ulong Cap, string Type, string Form, int Rated, int Conf, string Maker, string Part,
                              string Serial, int DataW, int TotalW, string Rank, string VoltCfg, string VoltRange)>();
-        foreach (var m in Query("SELECT * FROM Win32_PhysicalMemory"))
+        foreach (var m in Query("SELECT BankLabel, DeviceLocator, Capacity, SMBIOSMemoryType, MemoryType, FormFactor, Speed, ConfiguredClockSpeed, Manufacturer, PartNumber, SerialNumber, DataWidth, TotalWidth, Attributes, ConfiguredVoltage, MinVoltage, MaxVoltage FROM Win32_PhysicalMemory"))
         {
             int attr = Convert.ToInt32(m["Attributes"] ?? 0);
             string rank = attr switch { 1 => "1 (single)", 2 => "2 (dual)", 3 => "3", 4 => "4 (quad)", _ => "—" };
@@ -166,7 +190,7 @@ public static class SystemInfoCollector
         int slots = 0; ulong maxBytes = 0;
         try
         {
-            foreach (var a in Query("SELECT * FROM Win32_PhysicalMemoryArray"))
+            foreach (var a in Query("SELECT MemoryDevices, MaxCapacity, MaxCapacityEx FROM Win32_PhysicalMemoryArray"))
             {
                 slots += Convert.ToInt32(a["MemoryDevices"] ?? 0);
                 ulong kb = a["MaxCapacityEx"] != null ? Convert.ToUInt64(a["MaxCapacityEx"]) : Convert.ToUInt64(a["MaxCapacity"] ?? 0UL);
@@ -195,7 +219,7 @@ public static class SystemInfoCollector
             int label = 0;
             foreach (var m in mods)
             {
-                var mt = SpeedInPart.Match(m.Part);
+                var mt = SpeedInPartRegex().Match(m.Part);
                 if (mt.Success) label = Math.Max(label, int.Parse(mt.Value));
             }
             string profile;
@@ -230,17 +254,13 @@ public static class SystemInfoCollector
         }
         sum.Add("Timings (CL, tRCD, tRP...)", "O Windows não expõe. Veja na BIOS ou com o CPU-Z (aba Memory/SPD).");
 
-        try
+        if (NativeSystemInfo.ReadMemoryStatus() is { } ms)
         {
-            foreach (var os in Query("SELECT TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory FROM Win32_OperatingSystem"))
-            {
-                double totKb = Convert.ToDouble(os["TotalVisibleMemorySize"]), freeKb = Convert.ToDouble(os["FreePhysicalMemory"]);
-                double virtTot = Convert.ToDouble(os["TotalVirtualMemorySize"]), virtFree = Convert.ToDouble(os["FreeVirtualMemory"]);
-                sum.Add("Em uso (no momento da leitura)", $"{Bytes((totKb - freeKb) * 1024)} de {Bytes(totKb * 1024)} ({(totKb - freeKb) / totKb:P0})");
-                sum.Add("Memória virtual em uso (RAM + arquivo de paginação)", $"{Bytes((virtTot - virtFree) * 1024)} de {Bytes(virtTot * 1024)}");
-            }
+            ulong usedPhys = ms.TotalPhys > ms.AvailPhys ? ms.TotalPhys - ms.AvailPhys : 0;
+            ulong usedVirt = ms.TotalPageFile > ms.AvailPageFile ? ms.TotalPageFile - ms.AvailPageFile : 0;
+            sum.Add("Em uso (no momento da leitura)", $"{Bytes(usedPhys)} de {Bytes(ms.TotalPhys)} ({(double)usedPhys / ms.TotalPhys:P0})");
+            sum.Add("Memória virtual em uso (RAM + arquivo de paginação)", $"{Bytes(usedVirt)} de {Bytes(ms.TotalPageFile)}");
         }
-        catch { }
 
         // ---- Módulos ----
         foreach (var m in mods)
@@ -263,7 +283,7 @@ public static class SystemInfoCollector
 
     private static void CollectGpu(InfoNode n)
     {
-        foreach (var g in Query("SELECT * FROM Win32_VideoController"))
+        foreach (var g in Query("SELECT Name, DriverVersion, AdapterRAM, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate FROM Win32_VideoController"))
         {
             var gpu = n.Add(S(g, "Name"));
             gpu.Add("Versão do driver", S(g, "DriverVersion"));
@@ -282,7 +302,7 @@ public static class SystemInfoCollector
 
     private static void CollectDisks(InfoNode n)
     {
-        foreach (var d in Query("SELECT * FROM Win32_DiskDrive"))
+        foreach (var d in Query("SELECT Model, Size, InterfaceType, SerialNumber, FirmwareRevision FROM Win32_DiskDrive"))
         {
             var disk = n.Add(S(d, "Model"));
             disk.Add("Capacidade", Bytes(d["Size"]));

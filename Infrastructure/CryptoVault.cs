@@ -1,9 +1,11 @@
 using System.Buffers;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -99,9 +101,25 @@ public sealed class CryptoVault : IDisposable
         }
     }
 
+    public sealed record VaultHealth(bool MasterKeyPresent, string CipherSuite, int EncryptedFiles, int PlaintextFiles);
+
+    private static readonly string[] DefaultSensitiveFiles =
+    {
+        "settings.json",
+        @"Intelligence\intelligence.json",
+        "ddu-job.json",
+    };
+
+    private static readonly byte[][] PurposeInfo = Enum.GetValues<VaultPurpose>()
+        .Select(p => Encoding.UTF8.GetBytes($"thg.{p.ToString().ToLowerInvariant()}.v1"))
+        .ToArray();
+
     private void DeriveSubkey(VaultPurpose purpose, Span<byte> destination)
     {
-        byte[] info = Encoding.UTF8.GetBytes($"thg.{purpose.ToString().ToLowerInvariant()}.v1");
+        int idx = (int)purpose;
+        byte[] info = (uint)idx < (uint)PurposeInfo.Length
+            ? PurposeInfo[idx]
+            : Encoding.UTF8.GetBytes($"thg.{purpose.ToString().ToLowerInvariant()}.v1");
         lock (_keyGate)
         {
             byte[] mk = GetOrCreateMasterKey();
@@ -110,6 +128,43 @@ public sealed class CryptoVault : IDisposable
     }
 
     private const byte FlagHeaderInAad = 1;
+
+    private ReadOnlySpan<byte> FormatAad(VaultPurpose purpose, string contextName, ReadOnlySpan<byte> header, Span<byte> scratch)
+    {
+        if (Utf8.TryWrite(scratch, CultureInfo.InvariantCulture, $"THGV1|{purpose}|{contextName}|{_userSid}", out int len))
+        {
+            if (header.IsEmpty) return scratch[..len];
+            if (len + 1 + header.Length <= scratch.Length)
+            {
+                scratch[len] = (byte)'|';
+                header.CopyTo(scratch[(len + 1)..]);
+                return scratch[..(len + 1 + header.Length)];
+            }
+        }
+        return BuildAad(purpose, contextName, header);
+    }
+
+    /// <summary>Audita a saúde do cofre no diretório informado sem descriptografar os dados.</summary>
+    public static VaultHealth InspectHealth(string directory, IEnumerable<string>? relativeFiles = null)
+    {
+        bool keyPresent = File.Exists(Path.Combine(directory, "vault.key"));
+        int encrypted = 0, plaintext = 0;
+        Span<byte> header = stackalloc byte[Magic.Length + 2 + NonceSize + TagSize];
+        foreach (string rel in relativeFiles ?? DefaultSensitiveFiles)
+        {
+            string full = Path.Combine(directory, rel);
+            if (!File.Exists(full)) continue;
+            try
+            {
+                using var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                int read = fs.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+                if (IsVaultBlob(header[..read])) encrypted++;
+                else plaintext++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return new VaultHealth(keyPresent, "AES-256-GCM + HKDF-SHA256 + DPAPI", encrypted, plaintext);
+    }
 
     private byte[] BuildAad(VaultPurpose purpose, string contextName, ReadOnlySpan<byte> header = default)
     {
@@ -138,7 +193,8 @@ public sealed class CryptoVault : IDisposable
             Magic.AsSpan().CopyTo(output);
             output[4] = FormatVersion;
             output[5] = FlagHeaderInAad;
-            byte[] aad = BuildAad(purpose, contextName, output.AsSpan(0, headerLen));
+            Span<byte> aadScratch = stackalloc byte[256];
+            ReadOnlySpan<byte> aad = FormatAad(purpose, contextName, output.AsSpan(0, headerLen), aadScratch);
 
             Span<byte> nonce = output.AsSpan(headerLen, NonceSize);
             RandomNumberGenerator.Fill(nonce);
@@ -166,9 +222,8 @@ public sealed class CryptoVault : IDisposable
         {
             int headerLen = Magic.Length + 2;
             byte flags = blob[5];
-            byte[] aad = (flags & FlagHeaderInAad) != 0
-                ? BuildAad(purpose, contextName, blob[..headerLen])
-                : BuildAad(purpose, contextName);
+            Span<byte> aadScratch = stackalloc byte[256];
+            ReadOnlySpan<byte> aad = FormatAad(purpose, contextName, (flags & FlagHeaderInAad) != 0 ? blob[..headerLen] : default, aadScratch);
             ReadOnlySpan<byte> nonce = blob.Slice(headerLen, NonceSize);
             ReadOnlySpan<byte> tag = blob.Slice(headerLen + NonceSize, TagSize);
             ReadOnlySpan<byte> cipher = blob[(headerLen + NonceSize + TagSize)..];

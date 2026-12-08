@@ -1,0 +1,61 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ThgOptimization.Views.Pages.HardwarePage">
+    <ScrollViewer Padding="24,20">
+        <StackPanel Spacing="16" MaxWidth="1120">
+            <StackPanel Spacing="4">
+                <TextBlock Text="Meu PC" Classes="PageTitle" />
+                <TextBlock Text="Sensores em tempo real, sistema operacional, GPU, discos S.M.A.R.T., energia e rede" Classes="Muted" />
+            </StackPanel>
+
+            <WrapPanel Orientation="Horizontal">
+                <Button x:Name="TabSensors" Classes="TabChip Active" Content="Sensores ao vivo" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabSystem" Classes="TabChip" Content="Sistema" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabGpu" Classes="TabChip" Content="Placa de vídeo" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabDisks" Classes="TabChip" Content="Discos &amp; Energia" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabNet" Classes="TabChip" Content="Rede &amp; Latência" Margin="0,0,8,8" Click="Tab_Click" />
+            </WrapPanel>
+
+            <Border x:Name="PanelSensors" Classes="Card">
+                <StackPanel Spacing="10">
+                    <TextBox x:Name="TxtSensorSearch" Watermark="Filtrar sensores (temperatura, clock, fan, consumo…)" TextChanged="TxtSensorSearch_TextChanged" />
+                    <StackPanel x:Name="SensorsList" Spacing="4" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelSystem" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Inventário nativo do sistema (Win32 / SMBIOS / Registro)" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar" Click="BtnRefreshSystem_Click" />
+                    </Grid>
+                    <StackPanel x:Name="SystemList" Spacing="8" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelGpu" Classes="Card" IsVisible="False">
+                <StackPanel x:Name="GpuList" Spacing="10" />
+            </Border>
+
+            <Border x:Name="PanelDisks" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Saúde S.M.A.R.T. dos discos e energia/bateria" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Ler agora" Click="BtnRefreshDisks_Click" />
+                    </Grid>
+                    <StackPanel x:Name="DisksList" Spacing="8" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelNet" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="TxtNetStatus" Text="Teste de ping, jitter e perda de pacotes" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" x:Name="BtnRunNet" Classes="Primary" Content="Testar conexão" Click="BtnRunNet_Click" />
+                    </Grid>
+                    <StackPanel x:Name="NetList" Spacing="6" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

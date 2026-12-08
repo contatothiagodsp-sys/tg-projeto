@@ -1,0 +1,84 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ThgOptimization.Views.Pages.OptimizePage">
+    <ScrollViewer Padding="24,20">
+        <StackPanel Spacing="16" MaxWidth="1120">
+            <StackPanel Spacing="4">
+                <TextBlock Text="Otimizar e Proteger" Classes="PageTitle" />
+                <TextBlock Text="TURBO, Ajustes do Windows, SHIELD (NIST + Cofre), Limpeza, Inicialização, Drivers e Apps" Classes="Muted" />
+            </StackPanel>
+
+            <WrapPanel Orientation="Horizontal">
+                <Button x:Name="TabTurbo" Classes="TabChip Active" Content="TURBO" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabTweaks" Classes="TabChip" Content="Ajustes do Windows" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabShield" Classes="TabChip" Content="SHIELD &amp; NIST" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabClean" Classes="TabChip" Content="Limpeza" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabStartup" Classes="TabChip" Content="Inicialização" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabApps" Classes="TabChip" Content="Drivers &amp; Apps" Margin="0,0,8,8" Click="Tab_Click" />
+            </WrapPanel>
+
+            <Border x:Name="PanelTurbo" Classes="Card">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                        <TextBlock x:Name="TxtTurboScore" Text="Clique em Analisar para calcular a nota TURBO" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <Button Grid.Column="1" x:Name="BtnRunTurbo" Classes="Primary" Content="Analisar TURBO" Margin="0,0,10,0" Click="BtnRunTurbo_Click" />
+                        <Button Grid.Column="2" x:Name="BtnFixTurbo" Classes="Subtle" Content="Aplicar seguros" Click="BtnFixTurbo_Click" />
+                    </Grid>
+                    <StackPanel x:Name="TurboList" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelTweaks" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBox x:Name="TxtTweakSearch" Watermark="Filtrar ajustes do Windows…" TextChanged="TxtTweakSearch_TextChanged" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Recarregar" Margin="8,0,0,0" Click="BtnReloadTweaks_Click" />
+                    </Grid>
+                    <StackPanel x:Name="TweaksList" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelShield" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                        <TextBlock x:Name="TxtShieldScore" Text="SHIELD + Guardião NIST CSF 2.0 + Cofre AES-256-GCM" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <Button Grid.Column="1" x:Name="BtnRunShield" Classes="Primary" Content="Auditar SHIELD" Margin="0,0,10,0" Click="BtnRunShield_Click" />
+                        <Button Grid.Column="2" x:Name="BtnRunNist" Classes="Subtle" Content="Varrer ameaças NIST" Click="BtnRunNist_Click" />
+                    </Grid>
+                    <StackPanel x:Name="ShieldList" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelClean" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Limpeza segura do Windows (temporários, caches de shaders, relatórios)" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" x:Name="BtnMeasureClean" Classes="Primary" Content="Medir e listar" Click="BtnMeasureClean_Click" />
+                    </Grid>
+                    <StackPanel x:Name="CleanList" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelStartup" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Programas na inicialização do Windows" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Recarregar" Click="BtnLoadStartup_Click" />
+                    </Grid>
+                    <StackPanel x:Name="StartupList" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PanelApps" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Apps essenciais (winget) e drivers instalados" Classes="SectionTitle" />
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button Classes="Primary" Content="Listar apps essenciais" Click="BtnLoadApps_Click" />
+                        <Button Classes="Subtle" Content="Listar drivers de vídeo/sistema" Click="BtnLoadDrivers_Click" />
+                    </StackPanel>
+                    <StackPanel x:Name="AppsList" Spacing="6" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

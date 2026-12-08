@@ -20,7 +20,7 @@
     <!-- Única fonte da versão: app, rodapé, Configurações, atualizador, instalador e release saem deste número, sem nenhum outro.
          O CI não numera nada: para publicar, mude este número e crie a seção dele no CHANGELOG. Sem mudar, o push não gera release. -->
 
-    <Version>2.4.0</Version>
+    <Version>2.5.0</Version>
     <!-- Sem o hash do commit: as propriedades do .exe mostram o mesmo número do app. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- Sempre otimizado: o RESET BENCH e os stress tests precisam do JIT otimizado também em Debug -->
@@ -46,12 +46,12 @@
     <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
   </ItemGroup>
 
-  <!-- O projeto de testes fica em tests\: o glob padrão do SDK (**/*.cs, **/*.xaml) não pode compilá-lo junto com o app. -->
+  <!-- O projeto de testes fica em tests\, o agente em Agent\ e a UI Avalonia em AvaloniaApp\: o glob padrão do SDK (**/*.cs, **/*.xaml) não pode compilá-los junto com o app WPF. -->
   <ItemGroup>
-    <Compile Remove="tests/**" />
-    <Page Remove="tests/**" />
-    <None Remove="tests/**" />
-    <EmbeddedResource Remove="tests/**" />
+    <Compile Remove="tests/**;Agent/**;AvaloniaApp/**" />
+    <Page Remove="tests/**;Agent/**;AvaloniaApp/**" />
+    <None Remove="tests/**;Agent/**;AvaloniaApp/**" />
+    <EmbeddedResource Remove="tests/**;Agent/**;AvaloniaApp/**" />
     <InternalsVisibleTo Include="ThgOptimization.Tests" />
   </ItemGroup>
 

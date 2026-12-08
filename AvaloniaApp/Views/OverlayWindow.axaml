@@ -1,0 +1,36 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
+        x:Class="ThgOptimization.Views.OverlayWindow"
+        Title="tHg Optimization overlay"
+        SystemDecorations="None"
+        Background="Transparent"
+        TransparencyLevelHint="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        CanResize="False"
+        SizeToContent="WidthAndHeight">
+    <Border Background="#BA05070A"
+            BorderBrush="#6600E5FF"
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="12,9">
+        <StackPanel Spacing="4">
+            <StackPanel x:Name="CardPanel" Spacing="4">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock x:Name="TxtFps" Text="—" FontSize="22" FontWeight="Bold" Foreground="#00FF88" FontFamily="Cascadia Mono, Consolas" />
+                    <TextBlock Text="FPS" FontSize="11" VerticalAlignment="Bottom" Margin="0,0,0,4" Foreground="#9CA3AF" />
+                    <TextBlock x:Name="TxtFrameTime" Text="" FontSize="11" VerticalAlignment="Bottom" Margin="6,0,0,4" Foreground="#E5E7EB" FontFamily="Cascadia Mono, Consolas" />
+                </StackPanel>
+                <TextBlock x:Name="TxtLow" Text="1% low —" FontSize="11" Foreground="#9CA3AF" FontFamily="Cascadia Mono, Consolas" />
+                <ctrl:SparklineControl x:Name="FrametimeSpark" Width="190" Height="28" Stroke="#00E5FF" MinFloor="4" />
+                <TextBlock x:Name="TxtSensors" Text="CPU — · GPU —" FontSize="11" Foreground="#E5E7EB" FontFamily="Cascadia Mono, Consolas" />
+                <TextBlock x:Name="TxtGame" Text="" FontSize="10" Foreground="#9CA3AF" IsVisible="False" />
+            </StackPanel>
+            <StackPanel x:Name="BarPanel" Orientation="Horizontal" Spacing="12" IsVisible="False">
+                <TextBlock x:Name="TxtBar" Text="— FPS" FontSize="12" FontWeight="SemiBold" Foreground="#E5E7EB" FontFamily="Cascadia Mono, Consolas" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

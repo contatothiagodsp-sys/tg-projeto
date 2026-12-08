@@ -1,0 +1,152 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ThgOptimization.App"
+             RequestedThemeVariant="Dark">
+
+    <Application.Resources>
+        <SolidColorBrush x:Key="Bg0Brush" Color="#0A0E14" />
+        <SolidColorBrush x:Key="Bg1Brush" Color="#11171F" />
+        <SolidColorBrush x:Key="Bg2Brush" Color="#1A2230" />
+        <SolidColorBrush x:Key="Border0Brush" Color="#1F2937" />
+        <SolidColorBrush x:Key="Border1Brush" Color="#2A3548" />
+        <SolidColorBrush x:Key="Fg0Brush" Color="#E5E7EB" />
+        <SolidColorBrush x:Key="Fg1Brush" Color="#9CA3AF" />
+        <SolidColorBrush x:Key="Fg2Brush" Color="#8B95A5" />
+        <SolidColorBrush x:Key="AccentBrush" Color="#00E5FF" />
+        <SolidColorBrush x:Key="AccentDimBrush" Color="#00B8D4" />
+        <SolidColorBrush x:Key="OkBrush" Color="#00FF88" />
+        <SolidColorBrush x:Key="WarnBrush" Color="#FFB020" />
+        <SolidColorBrush x:Key="DangerBrush" Color="#FF3860" />
+        <SolidColorBrush x:Key="HeroGlow" Color="#0F3A47" />
+        <SolidColorBrush x:Key="Bg" Color="#0A0E14" />
+        <SolidColorBrush x:Key="Panel" Color="#0A0E14" />
+        <SolidColorBrush x:Key="Card" Color="#11171F" />
+        <SolidColorBrush x:Key="Hover" Color="#1A2230" />
+        <SolidColorBrush x:Key="Line" Color="#1F2937" />
+        <SolidColorBrush x:Key="LineStrong" Color="#2A3548" />
+        <SolidColorBrush x:Key="Fg" Color="#E5E7EB" />
+        <SolidColorBrush x:Key="Muted" Color="#9CA3AF" />
+        <SolidColorBrush x:Key="Faint" Color="#8B95A5" />
+        <SolidColorBrush x:Key="Ink" Color="#0A0E14" />
+        <SolidColorBrush x:Key="Accent" Color="#00E5FF" />
+        <SolidColorBrush x:Key="AccentSoft" Color="#0A2A33" />
+        <SolidColorBrush x:Key="OnAccent" Color="#0A0E14" />
+        <SolidColorBrush x:Key="Good" Color="#00FF88" />
+        <SolidColorBrush x:Key="GoodSoft" Color="#06291C" />
+        <SolidColorBrush x:Key="Warn" Color="#FFB020" />
+        <SolidColorBrush x:Key="WarnSoft" Color="#2E2210" />
+        <SolidColorBrush x:Key="Bad" Color="#FF3860" />
+        <SolidColorBrush x:Key="BadSoft" Color="#33121C" />
+    </Application.Resources>
+
+    <Application.Styles>
+        <FluentTheme />
+
+        <Style Selector="Window">
+            <Setter Property="Background" Value="{DynamicResource Bg}" />
+            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, Inter, sans-serif" />
+        </Style>
+
+        <Style Selector="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
+        </Style>
+
+        <Style Selector="Border.Card">
+            <Setter Property="Background" Value="{DynamicResource Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="18" />
+        </Style>
+
+        <Style Selector="Border.HeroCard">
+            <Setter Property="Background" Value="{DynamicResource Card}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="20" />
+        </Style>
+
+        <Style Selector="TextBlock.PageTitle">
+            <Setter Property="FontSize" Value="22" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
+        </Style>
+
+        <Style Selector="TextBlock.SectionTitle">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+        </Style>
+
+        <Style Selector="TextBlock.Muted">
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+
+        <Style Selector="TextBlock.MetricValue">
+            <Setter Property="FontSize" Value="26" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
+        </Style>
+
+        <Style Selector="Button.Primary">
+            <Setter Property="Background" Value="{DynamicResource Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="16,9" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.Primary:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentDimBrush}" />
+        </Style>
+
+        <Style Selector="Button.Subtle">
+            <Setter Property="Background" Value="{DynamicResource Hover}" />
+            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12,7" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+
+        <Style Selector="Button.NavItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.NavItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Hover}" />
+        </Style>
+        <Style Selector="Button.NavItem.Active">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+
+        <Style Selector="Button.TabChip">
+            <Setter Property="Background" Value="{DynamicResource Card}" />
+            <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.TabChip.Active">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </Application.Styles>
+</Application>

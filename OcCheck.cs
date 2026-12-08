@@ -50,6 +50,9 @@ public static class OcCheck
 
     public static (string Maker, string Model) Motherboard()
     {
+        if (Infrastructure.NativeSystemInfo.ReadMotherboardAndBios() is { } info &&
+            (info.BoardMaker.Length > 0 || info.BoardModel.Length > 0))
+            return (info.BoardMaker, info.BoardModel);
         try
         {
             using var s = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using Microsoft.Win32;
 
@@ -24,10 +25,10 @@ public static class CompetitiveProfiles
     public const int CpuHigh = 3, CpuAboveNormal = 6, IoHigh = 3;
 
     /// <summary>Processos do Valorant e do Riot Vanguard: o tHg nunca abre (nem para ler o caminho ou a CPU usada).</summary>
-    private static readonly HashSet<string> VanguardProtected = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> VanguardProtected = new[]
     {
         "VALORANT-Win64-Shipping", "VALORANT", "vgc", "vgtray", "vgm",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsVanguardProtected(string processName) => VanguardProtected.Contains(processName);
 
@@ -56,11 +57,11 @@ public static class CompetitiveProfiles
     };
 
     /// <summary>Executáveis que rodam muitos programas (Java, Python, emuladores): PerfOptions neles valeria para todos.</summary>
-    private static readonly HashSet<string> SharedHosts = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> SharedHosts = new[]
     {
         "java.exe", "javaw.exe", "python.exe", "pythonw.exe", "dosbox.exe", "rundll32.exe", "dllhost.exe", "cmd.exe", "conhost.exe",
         "explorer.exe", "wscript.exe", "powershell.exe", "pwsh.exe", "node.exe", "electron.exe", "msedge.exe", "chrome.exe",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static bool SafeExe(string exe) => !SharedHosts.Contains(exe) &&
         exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && exe.IndexOfAny(new[] { '\\', '/', ':', '"' }) < 0 && !exe.Contains("..");

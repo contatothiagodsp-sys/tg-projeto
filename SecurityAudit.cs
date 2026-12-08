@@ -33,8 +33,26 @@ public static class SecurityAudit
             }
         }
 
-        var av = SecurityCenter("AntiVirusProduct");
-        var defender = DefenderStatus();
+        List<AvProduct> av = new();
+        Defender? defender = null;
+        TpmProbe tpm = default;
+        DeviceGuardProbe dg = default;
+        BitLockerProbe bitlocker = default;
+        SharesProbe shares = default;
+        GuestProbe guest = default;
+        Infrastructure.CryptoVault.VaultHealth? vaultHealth = null;
+        string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+
+        Parallel.Invoke(
+            () => av = SecurityCenter("AntiVirusProduct"),
+            () => defender = DefenderStatus(),
+            () => tpm = ReadTpm(),
+            () => dg = ReadDeviceGuard(),
+            () => bitlocker = ReadBitLockerStatus(sysDrive),
+            () => shares = ReadNetworkShares(),
+            () => guest = ReadGuestAccount(),
+            () => { try { vaultHealth = Infrastructure.CryptoVault.InspectHealth(AppSettings.Folder); } catch { } });
+
         bool defenderIsAv = defender is { AntivirusEnabled: true };
 
         // ---------------- PROTEÇÃO ----------------
@@ -47,6 +65,7 @@ public static class SecurityAudit
             Add("sec.cfa", Area1, "Proteção contra ransomware (pastas controladas)", CheckControlledFolders);
         }
         Add("sec.smartscreen", Area1, "SmartScreen para apps e arquivos", CheckSmartScreen);
+        Add("sec.thgvault", Area1, "Criptografia dos dados locais do tHg", () => CheckVaultEncryption(vaultHealth));
         Add("sec.downloads", Area4, "Cheats e programas de risco em Downloads", CheckDownloads);
         Add("sec.startup", Area4, "Programas iniciando de pastas suspeitas", CheckSuspiciousStartup);
 
@@ -55,11 +74,11 @@ public static class SecurityAudit
         Add("sec.uac", Area2, "Controle de Conta de Usuário (UAC)", CheckUac);
         Add("sec.update", Area2, "Windows Update em dia", CheckWindowsUpdate);
         Add("sec.secureboot", Area2, "Secure Boot", CheckSecureBoot);
-        Add("sec.tpm", Area2, "TPM 2.0", CheckTpm);
-        Add("sec.hvci", Area2, "Integridade de Memória", CheckHvci);
+        Add("sec.tpm", Area2, "TPM 2.0", () => CheckTpm(tpm));
+        Add("sec.hvci", Area2, "Integridade de Memória", () => CheckHvci(dg));
         Add("sec.driverblock", Area2, "Bloqueio de drivers vulneráveis", CheckDriverBlocklist);
         Add("sec.lsa", Area2, "Proteção das senhas do Windows (LSA)", CheckLsa);
-        Add("sec.bitlocker", Area2, "Criptografia do disco", () => CheckBitLocker(laptop));
+        Add("sec.bitlocker", Area2, "Criptografia do disco", () => CheckBitLocker(laptop, bitlocker));
         Add("sec.restore", Area2, "Proteção do sistema (pontos de restauração)", CheckSystemRestore);
         Add("sec.autorun", Area2, "AutoRun de pendrives e discos", CheckAutorun);
 
@@ -68,10 +87,10 @@ public static class SecurityAudit
         Add("sec.rdp", Area3, "Área de Trabalho Remota", CheckRdp);
         Add("sec.assist", Area3, "Assistência Remota", CheckRemoteAssist);
         Add("sec.wifi", Area3, "Segurança do Wi-Fi conectado", CheckWifi);
-        Add("sec.shares", Area3, "Pastas compartilhadas na rede", CheckShares);
+        Add("sec.shares", Area3, "Pastas compartilhadas na rede", () => CheckShares(shares));
 
         // ---------------- CONTAS ----------------
-        Add("sec.guest", Area4, "Conta Convidado", CheckGuest);
+        Add("sec.guest", Area4, "Conta Convidado", () => CheckGuest(guest));
         Add("sec.2fa", Area4, "Contas de jogos com verificação em duas etapas", Check2fa);
 
         return list.OrderBy(c => c.Level switch { CheckLevel.Bad => 0, CheckLevel.Warn => 1, CheckLevel.Info => 3, _ => 2 })
@@ -151,6 +170,32 @@ public static class SecurityAudit
             if (active.Count > 1) c.Level = CheckLevel.Warn;
         }
         return c;
+    }
+
+    private static GamerCheck CheckVaultEncryption(Infrastructure.CryptoVault.VaultHealth? h)
+    {
+        if (h == null)
+        {
+            return new GamerCheck
+            {
+                Id = "sec.thgvault", Area = Area1, Title = "Criptografia dos dados locais do tHg", Weight = 2,
+                Found = "Não foi possível verificar o cofre local", Level = CheckLevel.Info,
+                Advice = "Os dados do tHg são protegidos localmente com AES-256-GCM e DPAPI por usuário.",
+            };
+        }
+        bool ok = h.MasterKeyPresent && h.PlaintextFiles == 0 && h.EncryptedFiles > 0;
+        bool warn = h.PlaintextFiles > 0;
+        return new GamerCheck
+        {
+            Id = "sec.thgvault", Area = Area1, Title = "Criptografia dos dados locais do tHg", Weight = 2,
+            Found = ok ? $"{h.CipherSuite} ativo ({h.EncryptedFiles} arquivo(s) cifrado(s))"
+                  : warn ? $"{h.PlaintextFiles} arquivo(s) ainda sem criptografia"
+                  : "Cofre pronto (nenhum arquivo sensível gravado ainda)",
+            Level = ok ? CheckLevel.Ok : warn ? CheckLevel.Warn : CheckLevel.Info,
+            Advice = ok ? "Configurações, histórico de jogos e sessões do tHg estão cifrados no disco com chave protegida pelo Windows (DPAPI)."
+                  : warn ? "Um ou mais arquivos locais ainda estão em texto claro e serão cifrados automaticamente ao gravar."
+                  : "A chave mestra do cofre será criada automaticamente na primeira gravação.",
+        };
     }
 
     private static GamerCheck CheckSignatures(Defender d) => new()
@@ -453,24 +498,59 @@ public static class SecurityAudit
         };
     }
 
-    private static GamerCheck? CheckTpm()
+    private readonly record struct TpmProbe(bool Present, bool Enabled, string Spec, Exception? Error);
+    private readonly record struct DeviceGuardProbe(int VbsStatus, bool Hvci, Exception? Error);
+    private readonly record struct BitLockerProbe(int Status, Exception? Error);
+    private readonly record struct SharesProbe(List<string>? Shares, Exception? Error);
+    private readonly record struct GuestProbe(string? Name, bool Disabled, Exception? Error);
+
+    private static TpmProbe ReadTpm()
     {
         bool present = false, enabled = false; string spec = "";
-        using (var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftTpm"),
-                                                    new ObjectQuery("SELECT IsEnabled_InitialValue, SpecVersion FROM Win32_Tpm")))
-            using (var results = s.Get())
+        try
+        {
+            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftTpm"),
+                                                       new ObjectQuery("SELECT IsEnabled_InitialValue, SpecVersion FROM Win32_Tpm"));
+            using var results = s.Get();
             foreach (ManagementObject o in results)
             using (o)
             {
                 present = true; enabled = o["IsEnabled_InitialValue"] is true;
                 spec = (o["SpecVersion"]?.ToString() ?? "").Split(',')[0].Trim();
             }
-        bool v2 = spec.StartsWith("2");
-        bool ok = present && enabled && v2;
+            return new TpmProbe(present, enabled, spec, null);
+        }
+        catch (Exception ex) { return new TpmProbe(false, false, "", ex); }
+    }
+
+    private static DeviceGuardProbe ReadDeviceGuard()
+    {
+        int vbs = 0; bool hvci = false;
+        try
+        {
+            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard"),
+                                                       new ObjectQuery("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard"));
+            using var results = s.Get();
+            foreach (ManagementObject o in results)
+            using (o)
+            {
+                vbs = o["VirtualizationBasedSecurityStatus"] is uint v ? (int)v : 0;
+                hvci = o["SecurityServicesRunning"] is uint[] r && r.Contains(2u);
+            }
+            return new DeviceGuardProbe(vbs, hvci, null);
+        }
+        catch (Exception ex) { return new DeviceGuardProbe(0, false, ex); }
+    }
+
+    private static GamerCheck? CheckTpm(TpmProbe p)
+    {
+        if (p.Error != null) throw p.Error;
+        bool v2 = p.Spec.StartsWith("2");
+        bool ok = p.Present && p.Enabled && v2;
         return new GamerCheck
         {
             Id = "sec.tpm", Area = Area2, Title = "TPM 2.0", Weight = 4,
-            Found = !present ? "Não encontrado (desligado na BIOS?)" : $"TPM {spec}{(enabled ? "" : " desativado")}",
+            Found = !p.Present ? "Não encontrado (desligado na BIOS?)" : $"TPM {p.Spec}{(p.Enabled ? "" : " desativado")}",
             Level = ok ? CheckLevel.Ok : CheckLevel.Warn,
             Advice = ok ? "Guarda as chaves de criptografia e do Windows Hello em hardware; requisito do Windows 11 e de alguns anti-cheats."
                         : "Quase todo PC desde 2017 tem TPM embutido no processador (AMD fTPM / Intel PTT), mas ele pode vir desligado na BIOS. " +
@@ -479,14 +559,10 @@ public static class SecurityAudit
         };
     }
 
-    private static GamerCheck? CheckHvci()
+    private static GamerCheck? CheckHvci(DeviceGuardProbe p)
     {
-        bool hvci = false;
-        using (var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard"),
-                                                    new ObjectQuery("SELECT SecurityServicesRunning FROM Win32_DeviceGuard")))
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o) hvci = o["SecurityServicesRunning"] is uint[] r && r.Contains(2u);
+        if (p.Error != null) throw p.Error;
+        bool hvci = p.Hvci;
         return new GamerCheck
         {
             Id = "sec.hvci", Area = Area2, Title = "Integridade de Memória", Weight = 4,
@@ -549,35 +625,9 @@ public static class SecurityAudit
         bool uefi = GamerAudit.IsUefi;
         bool sb = false;
         try { sb = uefi && ReadLmValue(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is 1; } catch { }
-        bool tpm = false, tpmOn = false; string spec = "";
-        try
-        {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftTpm"),
-                                                       new ObjectQuery("SELECT IsEnabled_InitialValue, SpecVersion FROM Win32_Tpm"));
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                tpm = true; tpmOn = o["IsEnabled_InitialValue"] is true;
-                spec = (o["SpecVersion"]?.ToString() ?? "").Split(',')[0].Trim();
-            }
-        }
-        catch { }
-        int vbs = 0; bool hvci = false;
-        try
-        {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard"),
-                                                       new ObjectQuery("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard"));
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                vbs = o["VirtualizationBasedSecurityStatus"] is uint v ? (int)v : 0;
-                hvci = o["SecurityServicesRunning"] is uint[] r && r.Contains(2u);
-            }
-        }
-        catch { }
-        return new AntiCheatStatus(uefi, sb, tpm, tpmOn, spec, vbs, hvci);
+        var tpm = ReadTpm();
+        var dg = ReadDeviceGuard();
+        return new AntiCheatStatus(uefi, sb, tpm.Present, tpm.Enabled, tpm.Spec, dg.VbsStatus, dg.Hvci);
     }
 
     private static GamerCheck CheckLsa()
@@ -597,15 +647,25 @@ public static class SecurityAudit
         };
     }
 
-    private static GamerCheck? CheckBitLocker(bool laptop)
+    private static BitLockerProbe ReadBitLockerStatus(string drive)
     {
-        string drive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
         int status = -1;
-        using (var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption"),
-                   new ObjectQuery($"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter = '{drive}'")))
-            using (var results = s.Get())
+        try
+        {
+            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption"),
+                new ObjectQuery($"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter = '{drive}'"));
+            using var results = s.Get();
             foreach (ManagementObject o in results)
             using (o) status = Convert.ToInt32(o["ProtectionStatus"] ?? 0);
+            return new BitLockerProbe(status, null);
+        }
+        catch (Exception ex) { return new BitLockerProbe(-1, ex); }
+    }
+
+    private static GamerCheck? CheckBitLocker(bool laptop, BitLockerProbe probe)
+    {
+        if (probe.Error != null) throw probe.Error;
+        int status = probe.Status;
         bool on = status == 1;
         return new GamerCheck
         {
@@ -734,17 +794,28 @@ public static class SecurityAudit
         };
     }
 
-    private static GamerCheck CheckShares()
+    private static SharesProbe ReadNetworkShares()
     {
         var shares = new List<string>();
-        using (var s = new ManagementObjectSearcher("SELECT Name, Path, Type FROM Win32_Share"))
-            using (var results = s.Get())
+        try
+        {
+            using var s = new ManagementObjectSearcher("SELECT Name, Path, Type FROM Win32_Share");
+            using var results = s.Get();
             foreach (ManagementObject o in results)
             using (o)
             {
                 string name = o["Name"]?.ToString() ?? "";
                 if (!name.EndsWith("$") && Convert.ToUInt32(o["Type"] ?? 0u) == 0) shares.Add($"{name} ({o["Path"]})");
             }
+            return new SharesProbe(shares, null);
+        }
+        catch (Exception ex) { return new SharesProbe(null, ex); }
+    }
+
+    private static GamerCheck CheckShares(SharesProbe probe)
+    {
+        if (probe.Error != null) throw probe.Error;
+        var shares = probe.Shares ?? new List<string>();
         return new GamerCheck
         {
             Id = "sec.shares", Area = Area3, Title = "Pastas compartilhadas na rede", Weight = 0,
@@ -758,14 +829,25 @@ public static class SecurityAudit
 
     // ================================================================== contas
 
-    private static GamerCheck? CheckGuest()
+    private static GuestProbe ReadGuestAccount()
     {
         string? name = null; bool disabled = true;
-        using (var s = new ManagementObjectSearcher("SELECT Name, Disabled, SID FROM Win32_UserAccount WHERE LocalAccount = TRUE"))
-            using (var results = s.Get())
+        try
+        {
+            using var s = new ManagementObjectSearcher("SELECT Name, Disabled, SID FROM Win32_UserAccount WHERE LocalAccount = TRUE");
+            using var results = s.Get();
             foreach (ManagementObject o in results)
             using (o)
                 if (o["SID"]?.ToString()?.EndsWith("-501") == true) { name = o["Name"]?.ToString(); disabled = o["Disabled"] is true; }
+            return new GuestProbe(name, disabled, null);
+        }
+        catch (Exception ex) { return new GuestProbe(null, true, ex); }
+    }
+
+    private static GamerCheck? CheckGuest(GuestProbe probe)
+    {
+        if (probe.Error != null) throw probe.Error;
+        string? name = probe.Name; bool disabled = probe.Disabled;
         if (name == null) return null;
         return new GamerCheck
         {

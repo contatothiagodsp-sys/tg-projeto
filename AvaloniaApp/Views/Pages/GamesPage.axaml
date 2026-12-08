@@ -1,0 +1,75 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ThgOptimization.Views.Pages.GamesPage">
+    <ScrollViewer Padding="24,20">
+        <StackPanel Spacing="16" MaxWidth="1120">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Jogos" Classes="PageTitle" />
+                    <TextBlock Text="GAME BOOST, biblioteca detectada, gargalo medido (PresentMon) e tHg Intelligence" Classes="Muted" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="Primary" Content="Overlay ao vivo" VerticalAlignment="Center" Click="BtnOverlay_Click" />
+            </Grid>
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="TabBoost" Classes="TabChip Active" Content="GAME BOOST &amp; Modo Jogo" Click="Tab_Click" />
+                <Button x:Name="TabLib" Classes="TabChip" Content="Biblioteca" Click="Tab_Click" />
+                <Button x:Name="TabPresentMon" Classes="TabChip" Content="Gargalo (PresentMon)" Click="Tab_Click" />
+                <Button x:Name="TabIntel" Classes="TabChip" Content="tHg Intelligence" Click="Tab_Click" />
+            </StackPanel>
+
+            <!-- Aba 1: GAME BOOST & Modo Jogo -->
+            <Border x:Name="PanelBoost" Classes="Card">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Opções aplicadas automaticamente enquanto o jogo roda" Classes="SectionTitle" />
+                    <CheckBox x:Name="ChkKeepBoost" Content="Manter GAME BOOST ligado ao fechar e reabrir o tHg" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkLightAgent" Content="Modo leve durante o jogo (pausa coletas não usadas e libera memória)" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkPowerPlan" Content="Ativar plano Alto Desempenho durante o jogo" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkCleanRam" Content="Limpar memória em espera ao abrir o jogo" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkProBalance" Content="ProBalance nos processos em segundo plano" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkEcoQos" Content="EcoQoS em navegadores, Discord e launchers" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkQuiet" Content="Silenciar notificações do Windows durante o jogo" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkMaxHz" Content="Colocar monitor na taxa máxima (Hz)" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkTimer" Content="Timer de 0,5 ms durante o jogo" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <CheckBox x:Name="ChkBarOverlay" Content="Overlay em barra compacta horizontal" Checked="Option_Changed" Unchecked="Option_Changed" />
+                    <Button Classes="Primary" Content="ATIVAR / DESLIGAR GAME BOOST" HorizontalAlignment="Left" Margin="0,6,0,0" Click="BtnToggleBoost_Click" />
+                </StackPanel>
+            </Border>
+
+            <!-- Aba 2: Biblioteca -->
+            <Border x:Name="PanelLib" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="TxtLibCount" Text="Biblioteca de jogos instalada" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar lista" Click="BtnScanGames_Click" />
+                    </Grid>
+                    <StackPanel x:Name="LibList" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <!-- Aba 3: PresentMon -->
+            <Border x:Name="PanelPresentMon" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Medição profunda com Intel PresentMon 2.6.1 (DirectX, Vulkan e OpenGL)" Classes="SectionTitle" />
+                    <TextBlock Text="Baixa o PresentMon oficial (SHA-256 conferido) na primeira execução e mede GPU Busy, FPS real exibido, 1% low, latência e engasgos por 30 segundos no jogo aberto." Classes="Muted" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button x:Name="BtnMeasurePm" Classes="Primary" Content="MEDIR 30 s (JOGO ATIVO)" Click="BtnMeasurePm_Click" />
+                        <TextBlock x:Name="TxtPmStatus" Text="" VerticalAlignment="Center" Classes="Muted" />
+                    </StackPanel>
+                    <TextBlock x:Name="TxtPmResult" Text="" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!-- Aba 4: Intelligence -->
+            <Border x:Name="PanelIntel" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Últimas sessões e diagnósticos do tHg Intelligence" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar histórico" Click="BtnRefreshIntel_Click" />
+                    </Grid>
+                    <StackPanel x:Name="IntelList" Spacing="8" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

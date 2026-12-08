@@ -176,6 +176,12 @@ public static class WhatsNew
 
     private static readonly Dictionary<string, string> Notes = new()
     {
+        ["2.5.0"] =
+            "• Nova interface em Avalonia 11 + Skia GPU: páginas sob demanda (lazy loading), gráficos sparkline vetoriais, busca Ctrl+K e 4 temas em tempo real.\n" +
+            "• Atualização automática corrigida: o instalador agora espera o tHg e o agente fecharem corretamente antes de trocar os arquivos e reabrir na versão nova.\n" +
+            "• Novo agente leve em 2 processos (ThgAgent.exe) e instalação sem auto-extração: abertura mais rápida, menos sobrecarga na bandeja e IPC por Named Pipe protegido.\n" +
+            "• Criptografia AES-256-GCM ponta a ponta: migração automática de dados legados, proteção da fila da DDU e verificação dedicada no SHIELD.\n" +
+            "• Motor nativo .NET 10: leitura Win32/Registro, auditorias paralelas no TURBO e SHIELD, FrozenSet, GeneratedRegex, além do GAME BOOST e PresentMon da 2.4.",
         ["2.3.0"] =
             "• Novo Modo Gamer 1-Clique (Visão Geral, Modo Jogo e Bandeja): ativa em um clique ajustes recomendados do Windows, perfis competitivos IFEO, Shader Cache NVIDIA ilimitado, Wi-Fi Boost, ProBalance, EcoQoS e limpeza de RAM — sem precisar configurar etapa por etapa.\n" +
             "• Novo Validador Rápido Antes × Depois (Desempenho › Benchmark): mede em ~6 s resposta da CPU, jitter do agendador (p99), banda/latência de RAM (SIMD), memória livre e timer do Windows para comprovar mudanças reais.\n" +

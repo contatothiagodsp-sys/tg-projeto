@@ -85,7 +85,7 @@ public static class DiskHealth
             var scope = new ManagementScope(StorageScope);
             scope.Connect();
             var idByDeviceId = new Dictionary<string, int>();
-            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM MSFT_PhysicalDisk")))
+            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT DeviceId, HealthStatus, MediaType, BusType FROM MSFT_PhysicalDisk")))
             using (var col = s.Get())
                 foreach (ManagementObject d in col)
                 using (d)
@@ -99,7 +99,7 @@ public static class DiskHealth
                     r.Bus = bus switch { 17 => "NVMe", 11 => "SATA", 7 => "USB", 10 => "SAS", 8 => "RAID", _ => r.Bus };
                 }
 
-            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM MSFT_StorageReliabilityCounter")))
+            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT DeviceId, Temperature, TemperatureMax, Wear, PowerOnHours, ReadErrorsTotal, WriteErrorsTotal, ReadErrorsUncorrected, WriteErrorsUncorrected, StartStopCycleCount FROM MSFT_StorageReliabilityCounter")))
             using (var col = s.Get())
                 foreach (ManagementObject c in col)
                 using (c)

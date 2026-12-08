@@ -6,22 +6,6 @@ using System.Windows.Media.Imaging;
 
 namespace ThgOptimization;
 
-/// <summary>Resolução e formato de uma tela.</summary>
-public sealed record LcdTarget(string Key, string Label, int Width, int Height, bool Round);
-
-/// <summary>Valores dos sensores desenhados por cima da imagem.</summary>
-public sealed record LcdSensors(float? CpuTemp, float? GpuTemp, float? CpuLoad, float? GpuLoad);
-
-public sealed class LcdOverlayOptions
-{
-    public bool CpuTemp { get; set; } = true;
-    public bool GpuTemp { get; set; } = true;
-    public bool CpuLoad { get; set; }
-    public bool GpuLoad { get; set; }
-    public bool Clock { get; set; }
-    public bool Fill { get; set; } = true;
-}
-
 /// <summary>
 /// Monta o quadro de uma tela LCD: imagem ou GIF redimensionado e cortado para a resolução exata (preencher ou caber),
 /// máscara redonda nas telas redondas e os sensores por cima. Gera também os formatos que as telas pedem (JPEG e RGB565),

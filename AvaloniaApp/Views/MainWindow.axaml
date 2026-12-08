@@ -1,0 +1,88 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ThgOptimization.Views.MainWindow"
+        Title="tHg Optimization"
+        Icon="avares://tHgOptimization/Assets/app.ico"
+        Width="1240"
+        Height="800"
+        MinWidth="960"
+        MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        KeyDown="MainWindow_KeyDown">
+    <Grid ColumnDefinitions="236,*">
+        <!-- Barra lateral -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource Panel}"
+                BorderBrush="{DynamicResource Line}"
+                BorderThickness="0,0,1,0"
+                Padding="14,18">
+            <Grid RowDefinitions="Auto,Auto,*,Auto">
+                <StackPanel Grid.Row="0" Spacing="10" Margin="4,0,4,16">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Image Source="avares://tHgOptimization/Assets/logo.png" Width="26" Height="26" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="tHg OPTIMIZATION" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource Fg}" />
+                            <TextBlock Text="AVALONIA · SKIA GPU" FontSize="10" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
+                        </StackPanel>
+                    </StackPanel>
+                    <Button Classes="Subtle" Content="Buscar função…  Ctrl+K" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="BtnOpenSearch_Click" />
+                </StackPanel>
+
+                <!-- 7 Áreas (carregadas sob demanda) -->
+                <StackPanel Grid.Row="1" Spacing="4">
+                    <Button x:Name="NavDash" Tag="Dash" Classes="NavItem Active" Content="Início" Click="Nav_Click" />
+                    <Button x:Name="NavGames" Tag="Games" Classes="NavItem" Content="Jogos" Click="Nav_Click" />
+                    <Button x:Name="NavOptimize" Tag="Optimize" Classes="NavItem" Content="Otimizar" Click="Nav_Click" />
+                    <Button x:Name="NavHardware" Tag="Hardware" Classes="NavItem" Content="Meu PC" Click="Nav_Click" />
+                    <Button x:Name="NavBench" Tag="Bench" Classes="NavItem" Content="Testes" Click="Nav_Click" />
+                    <Button x:Name="NavPeripherals" Tag="Peripherals" Classes="NavItem" Content="Periféricos" Click="Nav_Click" />
+                    <Button x:Name="NavSettings" Tag="Settings" Classes="NavItem" Content="Configurações" Click="Nav_Click" />
+                </StackPanel>
+
+                <!-- Rodapé da barra lateral -->
+                <StackPanel Grid.Row="3" Spacing="6" Margin="4,12,4,0">
+                    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                        <TextBlock x:Name="TxtSideStatus" Text="Lendo sensores…" FontSize="11" Classes="Muted" TextWrapping="Wrap" />
+                    </Border>
+                    <Button x:Name="BtnSideVersion"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Padding="4,4"
+                            HorizontalAlignment="Left"
+                            Cursor="Hand"
+                            Click="BtnSideVersion_Click">
+                        <TextBlock x:Name="TxtSideVersion" Text="Versão" FontSize="11" Foreground="{DynamicResource Faint}" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Área principal: apenas a página ativa é instanciada (Lazy Loading) -->
+        <ContentControl Grid.Column="1" x:Name="PageHost" />
+
+        <!-- Paleta de busca rápida Ctrl+K -->
+        <Border Grid.Column="0" Grid.ColumnSpan="2"
+                x:Name="SearchOverlay"
+                Background="#99000000"
+                IsVisible="False"
+                PointerPressed="SearchBackdrop_PointerPressed">
+            <Border Width="540"
+                    MaxHeight="420"
+                    VerticalAlignment="Top"
+                    Margin="0,80,0,0"
+                    Background="{DynamicResource Card}"
+                    BorderBrush="{DynamicResource Accent}"
+                    BorderThickness="1.5"
+                    CornerRadius="12"
+                    Padding="16"
+                    PointerPressed="SearchCard_PointerPressed">
+                <StackPanel Spacing="10">
+                    <TextBox x:Name="TxtGlobalSearch" Watermark="Ir para área, função, GAME BOOST, TURBO, SHIELD, PresentMon… (Esc fecha)" TextChanged="TxtGlobalSearch_TextChanged" />
+                    <ScrollViewer MaxHeight="310">
+                        <StackPanel x:Name="SearchResults" Spacing="4" />
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+        </Border>
+    </Grid>
+</Window>

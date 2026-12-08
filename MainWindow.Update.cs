@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Input;
 
 namespace ThgOptimization;
@@ -23,10 +23,21 @@ public partial class MainWindow
         SideVersion.MouseLeftButtonUp += (_, _) => _ = CheckUpdateAsync(manual: true);
         if (AppUpdater.Repo == null) return;
         // Voltou de uma atualização: a versão em uso já é a que foi instalada, então a tentativa está resolvida.
-        if (Version.TryParse(_settings.UpdateTriedVersion, out var tried) && AppUpdater.Current >= tried)
+        if (Version.TryParse(_settings.UpdateTriedVersion, out var tried))
         {
-            _settings.UpdateTriedVersion = null;
-            try { _settings.Save(); } catch (Exception ex) { Infrastructure.AppLog.Error("atualização", ex); }
+            if (AppUpdater.Current >= tried)
+            {
+                _settings.UpdateTriedVersion = null;
+                try { _settings.Save(); } catch (Exception ex) { Infrastructure.AppLog.Error("atualização", ex); }
+            }
+            else
+            {
+                // O instalador rodou e a versão continua a antiga: avisa uma vez, com o registro, em vez de fechar e reabrir em ciclo.
+                string? logPath = null;
+                try { logPath = System.IO.Path.Combine(SecureFolder.Get("update"), "instalacao.log"); } catch { }
+                Infrastructure.AppLog.Info("atualização", $"a {tried} não foi instalada; continua na {AppUpdater.Current}" + (logPath != null ? $" (registro: {logPath})" : ""));
+                Toast("Atualização não concluída", $"A {tried} não foi instalada e o tHg continua na {AppUpdater.Current}. Clique na versão, no canto do menu, para tentar de novo.", "");
+            }
         }
         await Task.Delay(20_000); // depois da abertura, sem disputar com os diagnósticos
         bool first = true; // ao abrir o app (ou o PC ligar) confere sempre, sem esperar as 6 horas
@@ -131,7 +142,7 @@ public partial class MainWindow
             _settings.UpdateTriedVersion = u.Version.ToString();
             _settings.Save();
             AppUpdater.RunInstaller(file, u);
-            await Task.Delay(800);
+            await Task.Delay(150);
             ExitApp();
         }
         catch (Exception ex)

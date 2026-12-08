@@ -67,7 +67,7 @@ public static class HardwareCapabilities
                                              && ushort.TryParse(d.Pid, System.Globalization.NumberStyles.HexNumber, null, out ushort p)
                                              && AulaHeBackend.IsSupported(v, p)),
             HasCorsairDevice = Usb(d => d.Vid == "1B1C") || ProcessUtil.IsRunning("iCUE"),
-            HasOpenRgb = MainWindow.FindOpenRgb() != null || ProcessUtil.IsRunning("OpenRGB") || Listening(6742),
+            HasOpenRgb = OpenRgbInstaller.FindInstalledExe() != null || ProcessUtil.IsRunning("OpenRGB") || Listening(6742),
             HasRazerChroma = File.Exists(Path.Combine(Environment.SystemDirectory, "RzChromaSDK64.dll")) || ProcessUtil.IsRunning("RazerAppEngine"),
             HasBattery = GamerAudit.Power().HasBattery,
             // Conversores USB-serial e placas Arduino; aparelhos da tabela (telas, dongles Lian Li) com o mesmo VID não contam.

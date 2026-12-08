@@ -134,6 +134,7 @@ public partial class MainWindow
 
     private static string DriverVersionOf(string adapter)
     {
+        if (Infrastructure.NativeSystemInfo.FindGpuDriverVersion(adapter) is { Length: > 0 } regVer) return regVer;
         try
         {
             using var s = new System.Management.ManagementObjectSearcher("SELECT Name, DriverVersion FROM Win32_VideoController");

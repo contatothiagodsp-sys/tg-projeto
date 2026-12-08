@@ -3,22 +3,34 @@
 ; por GERAR-INSTALADOR.bat. Compilar à mão: iscc installer\tHgOptimization.iss [/DAppVersion=x.y.z] /DSourceExe=..\dist\tHgOptimization.exe
 ; Imagens do assistente: docs/gerar-imagens-instalador.py
 
-#ifndef SourceExe
-  #define SourceExe "..\dist\tHgOptimization.exe"
-#endif
-; Sem /DAppVersion, a versão vem do próprio .exe (que a recebeu do <Version> do .csproj): nunca há número fixo aqui.
-#ifndef AppVersion
-  #define VerMajor 0
-  #define VerMinor 0
-  #define VerRev 0
-  #define VerBuild 0
-  #expr GetVersionComponents(AddBackslash(SourcePath) + SourceExe, VerMajor, VerMinor, VerRev, VerBuild)
-  #define AppVersion Str(VerMajor) + "." + Str(VerMinor) + "." + Str(VerRev)
+#ifdef SourceDir
+  #ifndef AppVersion
+    #define VerMajor 0
+    #define VerMinor 0
+    #define VerRev 0
+    #define VerBuild 0
+    #expr GetVersionComponents(AddBackslash(SourcePath) + SourceDir + "\tHgOptimization.exe", VerMajor, VerMinor, VerRev, VerBuild)
+    #define AppVersion Str(VerMajor) + "." + Str(VerMinor) + "." + Str(VerRev)
+  #endif
+#else
+  #ifndef SourceExe
+    #define SourceExe "..\dist\tHgOptimization.exe"
+  #endif
+  ; Sem /DAppVersion, a versão vem do próprio .exe (que a recebeu do <Version> do .csproj): nunca há número fixo aqui.
+  #ifndef AppVersion
+    #define VerMajor 0
+    #define VerMinor 0
+    #define VerRev 0
+    #define VerBuild 0
+    #expr GetVersionComponents(AddBackslash(SourcePath) + SourceExe, VerMajor, VerMinor, VerRev, VerBuild)
+    #define AppVersion Str(VerMajor) + "." + Str(VerMinor) + "." + Str(VerRev)
+  #endif
 #endif
 
 [Setup]
 AppId={{6F2C1E9A-7B4D-4C1E-9E3A-0D5B7A1C9E42}
-AppMutex=Local\ThgOptimization.SingleInstance
+; Sem AppMutex: o Inno confere o mutex logo ao abrir e, em /VERYSILENT /SUPPRESSMSGBOXES, CANCELA calado se o app ainda
+; estiver fechando (foi o que travou toda atualização para a 2.3 e a 2.4). A espera pelo app fica no InitializeSetup abaixo.
 AppName=tHg Optimization
 AppVersion={#AppVersion}
 AppVerName=tHg Optimization {#AppVersion}
@@ -63,7 +75,11 @@ ptbr.SetupWindowTitle=Instalar tHg Optimization
 ptbr.StatusExtractFiles=Copiando o tHg Optimization…
 
 [Files]
+#ifdef SourceDir
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "..\LEIA-ME.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -95,6 +111,55 @@ end;
 function IsUpdate: Boolean;
 begin
   Result := WizardSilent and (Pos('/UPDATE', Uppercase(GetCmdTail)) > 0);
+end;
+
+const
+  SingleMutex = 'Local\ThgOptimization.SingleInstance';
+  AgentMutex  = 'Local\ThgOptimization.Agent';
+
+{ Atualização pelo app: o tHg e o ThgAgent ainda estão fechando quando o instalador abre.
+  Espera até 45 s ambos saírem; se ainda estiverem abertos, segue e o Restart Manager (/CLOSEAPPLICATIONS) fecha os processos.
+  Instalação à mão com o app aberto: pede para fechar, como os instaladores conhecidos. }
+function WaitAppClosed(Secs: Integer): Boolean;
+var
+  I: Integer;
+begin
+  I := 0;
+  while (CheckForMutexes(SingleMutex) or CheckForMutexes(AgentMutex)) and (I < Secs * 4) do
+  begin
+    Sleep(250);
+    I := I + 1;
+  end;
+  Result := not (CheckForMutexes(SingleMutex) or CheckForMutexes(AgentMutex));
+  if Result then Sleep(500);
+end;
+
+function AskCloseApp: Boolean;
+begin
+  Result := True;
+  while CheckForMutexes(SingleMutex) do
+    if SuppressibleMsgBox('O tHg Optimization está aberto. Feche o app (inclusive o ícone na bandeja, perto do relógio) e clique em Repetir.',
+         mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  if IsUpdate then
+  begin
+    if not WaitAppClosed(45) then Log('O tHg continuou aberto depois de 45 s: o Restart Manager vai fechá-lo.');
+    Result := True;
+  end
+  else
+    Result := AskCloseApp;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := AskCloseApp;
 end;
 
 function HasWinget: Boolean;

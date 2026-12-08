@@ -28,7 +28,8 @@ public partial class MainWindow
             _tray.RightClick += ShowTrayMenu;
         }
         catch { _tray = null; } // sem bandeja, o X fecha normalmente
-        _ = Task.Run(() => { try { RepointStartupTask(); } catch { } }).ContinueWith(_ => RefreshStartsWithWindowsAsync(), TaskScheduler.FromCurrentSynchronizationContext());
+        _ = Task.Run(() => { try { return RepointStartupTask(); } catch { return false; } })
+                .ContinueWith(t => _startsWithWindows = t.Result, TaskScheduler.FromCurrentSynchronizationContext());
 
         Closing += OnWindowClosing;
         // Desligar ou sair da conta do Windows: fecha de verdade (não segura o desligamento).
@@ -112,6 +113,7 @@ public partial class MainWindow
         _exiting = true;
         _timer.Stop();
         CleanupOnExitOnce();
+        ShutdownAgentBestEffort();
         try { _tray?.Dispose(); _tray = null; } catch { } // o ícone some na hora, mesmo se algo segurar o fechamento
         // Garantia: se alguma tarefa em segundo plano segurar o processo, encerra em 5 s.
         new Thread(() => { Thread.Sleep(5000); Environment.Exit(0); }) { IsBackground = true }.Start();
@@ -162,10 +164,16 @@ public partial class MainWindow
 
     private void PurgeRamFromTray()
     {
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
+            var agent = await Infrastructure.AgentClient.PurgeStandbyRamAsync().ConfigureAwait(false);
+            if (agent is { Ok: true })
+            {
+                _ = Dispatcher.BeginInvoke(() => Toast("Memória RAM", $"Memória em espera limpa pelo agente: {agent.FreedBytes / 1048576.0:N0} MB liberados.", ""));
+                return;
+            }
             var (ok, freed, err) = Optimizer.PurgeMemoryLists();
-            Dispatcher.BeginInvoke(() => Toast("Memória RAM",
+            _ = Dispatcher.BeginInvoke(() => Toast("Memória RAM",
                 ok ? $"Memória em espera limpa: {freed / 1048576.0:N0} MB liberados." : $"Não foi possível limpar: {err}", ""));
         });
     }
@@ -192,21 +200,23 @@ public partial class MainWindow
     /// portátil em Downloads), o Windows abre essa cópia a cada boot e a versão instalada/atualizada nunca roda.
     /// Reaponta para este .exe quando o da tarefa sumiu ou é de versão menor; uma cópia mais velha não toma o lugar.
     /// </summary>
-    private static void RepointStartupTask()
+    private static bool RepointStartupTask()
     {
         var (code, xml) = SecurityAudit.Run("schtasks.exe", $"/Query /TN \"{StartupTask}\" /XML", 10_000);
-        if (code != 0 || Environment.ProcessPath is not string self) return;
+        if (code != 0) return false;
+        if (Environment.ProcessPath is not string self) return true;
         var m = System.Text.RegularExpressions.Regex.Match(xml, @"<Command>\s*""?([^""<]+?)""?\s*</Command>");
-        if (!m.Success) return;
+        if (!m.Success) return true;
         string target = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
-        if (string.Equals(System.IO.Path.GetFullPath(target), System.IO.Path.GetFullPath(self), StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(System.IO.Path.GetFullPath(target), System.IO.Path.GetFullPath(self), StringComparison.OrdinalIgnoreCase)) return true;
         if (System.IO.File.Exists(target))
         {
             var fv = System.Diagnostics.FileVersionInfo.GetVersionInfo(target);
             var theirs = new Version(fv.FileMajorPart, fv.FileMinorPart, fv.FileBuildPart);
-            if (theirs >= AppUpdater.Current) return;
+            if (theirs >= AppUpdater.Current) return true;
         }
         SecurityAudit.Run("schtasks.exe", StartupTaskCreateArgs(self), 15_000);
+        return true;
     }
 
     /// <summary>Liga/desliga a tarefa agendada fora da thread da janela. Devolve o estado final.</summary>

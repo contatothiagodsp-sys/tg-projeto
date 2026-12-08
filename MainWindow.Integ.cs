@@ -563,28 +563,7 @@ public partial class MainWindow
         }, ex => Diag("Falha ao liberar os dispositivos: " + Err(ex)));
     }
 
-    internal static string? FindOpenRgb()
-    {
-        try
-        {
-            var dirs = new List<string>
-            {
-                OpenRgbInstaller.TargetDir,
-                AppContext.BaseDirectory,
-                Path.Combine(AppContext.BaseDirectory, "OpenRGB"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenRGB"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "OpenRGB"),
-            };
-            foreach (var d in dirs)
-            {
-                if (!Directory.Exists(d) || DduCleaner.PassesThroughReparse(d)) continue;
-                string exe = Path.Combine(d, "OpenRGB.exe");
-                if (File.Exists(exe)) return exe;
-            }
-        }
-        catch { }
-        return null;
-    }
+    internal static string? FindOpenRgb() => OpenRgbInstaller.FindInstalledExe();
 
     private void UpdateOrgbButton() =>
         BtnOrgbOpen.Content = FindOpenRgb() != null ? "ABRIR O OPENRGB" : "BAIXAR E INSTALAR O OPENRGB";

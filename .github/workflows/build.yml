@@ -22,10 +22,22 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Compilar (Release)
-        run: dotnet build tHgOptimization.csproj -c Release -nologo
+        shell: pwsh
+        run: |
+          dotnet build tHgOptimization.csproj -c Release -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build Agent/ThgOptimization.Agent.csproj -c Release -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build AvaloniaApp/ThgOptimization.Avalonia.csproj -c Release -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Testar
-        run: dotnet test tests/ThgOptimization.Tests/ThgOptimization.Tests.csproj -c Release -nologo --logger "trx;LogFileName=testes.trx" --results-directory TestResults
+        shell: pwsh
+        run: |
+          dotnet test tests/ThgOptimization.Tests/ThgOptimization.Tests.csproj -c Release -nologo --logger "trx;LogFileName=testes.trx" --results-directory TestResults
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test tests/ThgOptimization.Avalonia.Tests/ThgOptimization.Avalonia.Tests.csproj -c Release -nologo --logger "trx;LogFileName=avaliacao-ui.trx" --results-directory TestResults
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Totais e nomes do que não passou, no log: dá para conferir o resultado sem baixar o .trx.
       - name: Resumo dos testes
@@ -63,14 +75,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Publicar (arquivo único)
-        run: dotnet publish tHgOptimization.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist -nologo
+      - name: Publicar (Avalonia 11 arquivo único portátil)
+        run: dotnet publish AvaloniaApp/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist -nologo
 
-      - name: Instalador (Inno Setup)
+      - name: Instalador (Inno Setup + Avalonia 11 + Agente)
         shell: pwsh
         run: |
+          dotnet publish AvaloniaApp/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -o dist-app -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish Agent/ThgOptimization.Agent.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=None -o dist-agent -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist-agent\ThgAgent.exe dist-app\ThgAgent.exe -Force
           choco install innosetup -y --no-progress
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DSourceExe=..\dist\tHgOptimization.exe"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DSourceDir=..\dist-app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Tamanho, SHA-256 e situação da assinatura de cada arquivo gerado, para conferir com o que foi publicado.

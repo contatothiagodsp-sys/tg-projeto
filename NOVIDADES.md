@@ -1,3 +1,12 @@
+## tHg Optimization 2.5
+
+**Nova interface Avalonia 11 + Skia GPU, agente em 2 processos, criptografia ponta a ponta, motor nativo .NET 10 e atualização corrigida (2.5.0)**
+- **Interface Avalonia 11 + Skia GPU (`AvaloniaApp`):** nova UI moderna com bindings compilados, carregamento lazy nas 7 páginas, sparklines vetoriais sem alocações por frame, paleta rápida `Ctrl+K`, 4 temas em tempo real (incluindo Obsidian OLED) e overlay click-through em hardware.
+- **Atualização automática destravada:** corrigido o ciclo vicioso de atualização da 2.2/2.3, com espera coordenada do app e do agente, log de instalação e instalador versionado na release.
+- **Agente leve (`ThgAgent.exe`) e instalação sem auto-extração:** novo processo auxiliar headless (sem WPF) com IPC por Named Pipe protegido por ACL e instalação em pasta direta para abertura mais rápida (mantendo o pacote portátil em arquivo único).
+- **Criptografia `AES-256-GCM` ponta a ponta:** cofre otimizado sem alocação em heap para AAD/HKDF, migração automática imediata de arquivos legados (`settings.json` e `intelligence.json`), proteção cifrada da fila da DDU (`ddu-job.json`) e verificação no SHIELD (`sec.thgvault`).
+- **Abertura e diagnósticos muito mais rápidos:** leitura nativa Win32/Registro (SO, BIOS/placa-mãe, CPU, GPU e RAM), paralelização em `SystemInfoCollector`, TURBO (`GamerAudit`) e SHIELD (`SecurityAudit`), `FrozenSet`, `[GeneratedRegex]` e remoção de subprocessos extras na abertura.
+
 ## tHg Optimization 2.4
 
 **GAME BOOST, gargalo medido de verdade e interface mais simples (2.4.0)**

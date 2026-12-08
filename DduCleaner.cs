@@ -586,6 +586,25 @@ public static class DduCleaner
     // ================================================================== processo separado
 
     public static string JobPath => Path.Combine(AppSettings.Folder, "ddu-job.json");
+    private static readonly JsonSerializerOptions JobJsonOptions = new();
+
+    internal static void SaveJob(string path, DduJob job, Infrastructure.CryptoVault? vault = null) =>
+        (vault ?? Infrastructure.CryptoVault.Default).WriteJsonAtomic(path, job, Infrastructure.VaultPurpose.Guardian, JobJsonOptions, keepBackup: false);
+
+    internal static DduJob? LoadJob(string path, Infrastructure.CryptoVault? vault = null)
+    {
+        try
+        {
+            var read = (vault ?? Infrastructure.CryptoVault.Default).ReadJsonCompat<DduJob>(path, Infrastructure.VaultPurpose.Guardian, JobJsonOptions);
+            if (read.Tampered)
+            {
+                Infrastructure.AppLog.Error("seguranca", $"Adulteração detectada ao ler {Path.GetFileName(path)}: {read.Error}");
+                return null;
+            }
+            return read.Value;
+        }
+        catch { return null; }
+    }
 
     /// <summary>
     /// Inicia a limpeza num processo separado (o próprio tHg com --ddu-worker, sem janela). Quando a placa de vídeo é
@@ -595,7 +614,7 @@ public static class DduCleaner
     public static System.Diagnostics.Process StartWorker(VideoVendor v, DduOptions o, bool finish)
     {
         Directory.CreateDirectory(AppSettings.Folder);
-        File.WriteAllText(JobPath, JsonSerializer.Serialize(new DduJob(v, o)));
+        SaveJob(JobPath, new DduJob(v, o));
         return System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, finish ? "--ddu-worker --finish" : "--ddu-worker")
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -606,8 +625,7 @@ public static class DduCleaner
     public static int WorkerMain(bool finish)
     {
         var st = AppSettings.Load();
-        DduJob? job = null;
-        try { job = JsonSerializer.Deserialize<DduJob>(File.ReadAllText(JobPath)); } catch { }
+        DduJob? job = LoadJob(JobPath);
         if (job == null) return 0;
         int removed = 0;
         // Em Task.Run, fora da thread da janela: um .GetResult() de algo assíncrono nesta thread trava para sempre

@@ -90,9 +90,10 @@ public static class GamerAudit
         var power = Power();
         bool laptop = power.HasBattery;
         static T Try<T>(Func<T> f, T fallback) { try { return f(); } catch { return fallback; } }
-        // O nome da CPU decide ajustes (Ryzen X3D); se a tela ainda não o leu, busca aqui.
+        // O nome da CPU decide ajustes (Ryzen X3D); se a tela ainda não o leu, busca pelo Registro antes de cair no WMI.
         string cpu = ctx.CpuName.Length > 0 ? ctx.CpuName : Try(() =>
         {
+            if (Infrastructure.NativeSystemInfo.ReadCpuName() is { Length: > 0 } regCpu) return regCpu;
             using var s = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor");
             using (var results = s.Get())
             foreach (ManagementObject o in results)
@@ -110,14 +111,25 @@ public static class GamerAudit
             }
         }
 
+        // Coletas pesadas independentes em paralelo: reduz o tempo total da auditoria para o da mais lenta.
+        List<Dimm> ram = new();
+        List<DisplayState> displays = new();
+        List<(string Name, string Version, DateTime? Date)> amd = new();
+        (string Maker, string Model) board = ("", "");
+        List<string> runningProcs = new();
+        Parallel.Invoke(
+            () => ram = Try(Memory, new List<Dimm>()),
+            () => displays = Try(DisplayTuner.List, new List<DisplayState>()),
+            () => amd = cpu.Contains("Ryzen", StringComparison.OrdinalIgnoreCase) ? Try(AmdDevices, new()) : new(),
+            () => board = Try(OcCheck.Motherboard, ("", "")),
+            () => runningProcs = Try(() => Infrastructure.ProcessUtil.Snapshot().Select(p => p.Name).ToList(), new List<string>()));
+
         // ---------------- HARDWARE ----------------
-        var ram = Try(Memory, new List<Dimm>());
         Add("ram.xmp", "BIOS", "Memória no perfil XMP / EXPO", () => CheckXmp(ram, laptop));
         if (!laptop) Add("ram.tuning", "BIOS", "Ajuste fino da memória", () => CheckRamTuning(ram, cpu));
         Add("ram.channel", "HARDWARE", "Memória em dual channel", () => CheckChannels(ram, laptop));
         Add("ram.size", "HARDWARE", "Quantidade de RAM", () => CheckRamSize(ram));
 
-        var displays = Try(DisplayTuner.List, new List<DisplayState>());
         foreach (var d in displays) { var dd = d; Add("display." + dd.Device, "HARDWARE", $"Taxa de atualização · {dd.Label}", () => CheckRefresh(dd)); }
         Add("display.cable", "HARDWARE", "Monitor ligado na placa de vídeo", () => CheckCable(displays, ctx.Gpus, laptop));
 
@@ -138,7 +150,6 @@ public static class GamerAudit
         // ---------------- PROCESSADOR AMD (chipset e X3D) ----------------
         if (cpu.Contains("Ryzen", StringComparison.OrdinalIgnoreCase))
         {
-            var amd = Try(AmdDevices, new List<(string Name, string Version, DateTime? Date)>());
             Add("cpu.amdchipset", "WINDOWS", "Driver de chipset AMD", () => CheckAmdChipset(amd, cpu));
             if (WindowsTweaks.IsDualCcdX3D(cpu))
             {
@@ -156,10 +167,7 @@ public static class GamerAudit
             });
         }
         Add("bios.msi.security", "BIOS", "Opção de segurança da MSI na BIOS", () =>
-        {
-            var (maker, model) = OcCheck.Motherboard();
-            return Core.Performance.MsiSecurityAdvisor.Build(maker, model);
-        });
+            Core.Performance.MsiSecurityAdvisor.Build(board.Maker, board.Model));
         Add("lat.dpc", "WINDOWS", "Latência dos drivers (engasgos)", () => CheckLatency(ctx.LastLatency));
         Add("disk.system", "HARDWARE", "Windows instalado em SSD", CheckSystemDisk);
         Add("disk.free", "HARDWARE", "Espaço livre no disco do Windows", CheckFreeSpace);
@@ -213,7 +221,6 @@ public static class GamerAudit
         // ---------------- CONFLITOS DE SOFTWARE ----------------
         try
         {
-            var runningProcs = Infrastructure.ProcessUtil.Snapshot().Select(p => p.Name);
             var gpuCaps = gpu != null ? Core.Hardware.GpuCapabilities.Detect(gpu) : null;
             foreach (var c in Core.Software.SoftwareConflictEngine.Analyze(
                 runningProcs,
@@ -946,7 +953,7 @@ public static class GamerAudit
         if (displays.Count == 0 || !gpus.Any(g => IsDiscrete(g.Name))) return null;
         var main = displays.FirstOrDefault(d => d.Primary) ?? displays[0];
         bool onDiscrete = IsDiscrete(main.Adapter);
-        string maker = Try2(() =>
+        string maker = Infrastructure.NativeSystemInfo.ReadSystemManufacturer() ?? Try2(() =>
         {
             using var s = new ManagementObjectSearcher("SELECT Manufacturer FROM Win32_ComputerSystem");
             using (var results = s.Get())

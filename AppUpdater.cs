@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
@@ -16,7 +16,7 @@ public sealed record UpdateInfo(Version Version, string Url, string? Sha256, lon
 /// silencioso: ele fecha o app, troca os arquivos e abre a versão nova. As configurações ficam.
 /// O repositório vem do build (-p:UpdateRepo=dono/repo); builds locais não têm, e a busca fica desligada.
 /// </summary>
-public static class AppUpdater
+public static partial class AppUpdater
 {
     public static string? Repo =>
         typeof(AppUpdater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "UpdateRepo")?.Value is { Length: > 2 } r ? r : null;
@@ -58,7 +58,7 @@ public static class AppUpdater
         foreach (var a in root.GetProperty("assets").EnumerateArray())
         {
             string name = a.GetProperty("name").GetString() ?? "";
-            if (!Regex.IsMatch(name, @"^tHgOptimization-Setup.*\.exe$", RegexOptions.IgnoreCase)) continue;
+            if (!SetupExeRegex().IsMatch(name)) continue;
             string? sha = a.TryGetProperty("digest", out var d) && d.GetString() is string dg && dg.StartsWith("sha256:") ? dg[7..] : null;
             string url = a.GetProperty("browser_download_url").GetString() ?? "";
             // Só HTTPS do próprio GitHub, e só com o SHA-256 publicado pelo GitHub para conferir o arquivo.
@@ -70,15 +70,20 @@ public static class AppUpdater
         return null;
     }
 
+    [GeneratedRegex(@"^tHgOptimization-Setup.*\.exe$", RegexOptions.IgnoreCase)]
+    private static partial Regex SetupExeRegex();
+
+    [GeneratedRegex(@"\d+\.\d+\.\d+")]
+    private static partial Regex SemVerRegex();
+
     /// <summary>
     /// Versão da release: a tag manda (v1.2.3); o título só conta quando ela não traz versão (a tag "latest").
     /// No título vale o último número: o publicar.yml pode pôr antes dele o número de transição, que só as versões até a 1.7.37 leem.
     /// </summary>
     internal static Version? ParseVersion(string tag, string title)
     {
-        const string Pattern = @"\d+\.\d+\.\d+";
-        var m = Regex.Match(tag, Pattern);
-        if (!m.Success) m = Regex.Matches(title, Pattern).LastOrDefault() ?? Match.Empty;
+        var m = SemVerRegex().Match(tag);
+        if (!m.Success) m = SemVerRegex().Matches(title).LastOrDefault() ?? Match.Empty;
         return m.Success && Version.TryParse(m.Value, out var v) ? v : null;
     }
 
@@ -171,6 +176,12 @@ public static class AppUpdater
         }
     }
 
+    /// <summary>Registro do instalador ao lado dele: se a versão não trocar, o app aponta este arquivo em vez de ficar em silêncio.</summary>
+    public static string InstallLogPath(string installer) => Path.Combine(Path.GetDirectoryName(installer)!, "instalacao.log");
+
+    internal static string InstallerArgs(string log) =>
+        $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /UPDATE \"/LOG={log}\"";
+
     /// <summary>Executa o instalador em silêncio (conferido de novo antes). Ele fecha o tHg, atualiza e abre a versão nova sozinho.</summary>
     public static void RunInstaller(string file, UpdateInfo u)
     {
@@ -180,7 +191,7 @@ public static class AppUpdater
             using var proc = Infrastructure.VerifiedLaunch.Run(
                 file,
                 _ => Infrastructure.BinaryTrust.VerifyUpdate(file, u.Sha256),
-                () => Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /UPDATE")
+                () => Process.Start(new ProcessStartInfo(file, InstallerArgs(InstallLogPath(file)))
                 {
                     UseShellExecute = false,
                     WorkingDirectory = Path.GetDirectoryName(file)!,

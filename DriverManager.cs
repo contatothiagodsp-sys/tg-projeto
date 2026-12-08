@@ -523,16 +523,34 @@ public static class DriverManager
         var b = new BoardInfo();
         try
         {
-            using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard"))
-            using (var col = s.Get())
+            var reg = Infrastructure.NativeSystemInfo.ReadMotherboardAndBios();
+            if (reg is { } info)
+            {
+                b.Maker = info.BoardMaker;
+                b.Model = info.BoardModel;
+                if (info.BiosVersion.Length > 0)
+                    b.Bios = info.BiosDate.Length > 0 ? $"{info.BiosVersion} ({info.BiosDate})" : info.BiosVersion;
+            }
+            if (b.Maker.Length == 0 && b.Model.Length == 0)
+            {
+                using var s = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");
+                using var col = s.Get();
                 foreach (ManagementObject o in col) using (o) { b.Maker = Str(o, "Manufacturer") ?? ""; b.Model = Str(o, "Product") ?? ""; break; }
-            using (var s = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS"))
-            using (var col = s.Get())
+            }
+            if (b.Bios.Length == 0)
+            {
+                using var s = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS");
+                using var col = s.Get();
                 foreach (ManagementObject o in col) using (o) { b.Bios = $"{Str(o, "SMBIOSBIOSVersion")} ({WmiDate(Str(o, "ReleaseDate"))})"; break; }
-            string sys = "", sysModel = "";
-            using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
-            using (var col = s.Get())
+            }
+            string sys = Infrastructure.NativeSystemInfo.ReadSystemManufacturer() ?? "";
+            string sysModel = Infrastructure.NativeSystemInfo.ReadSystemModel() ?? "";
+            if (sys.Length == 0 && sysModel.Length == 0)
+            {
+                using var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem");
+                using var col = s.Get();
                 foreach (ManagementObject o in col) using (o) { sys = Str(o, "Manufacturer") ?? ""; sysModel = Str(o, "Model") ?? ""; break; }
+            }
 
             string all = b.Maker + " " + sys;
             string q = Uri.EscapeDataString(b.Model.Length > 0 && !b.Model.Contains("Default", StringComparison.OrdinalIgnoreCase) ? b.Model : sysModel);

@@ -1,0 +1,59 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ThgOptimization.Views.Pages.SettingsPage">
+    <ScrollViewer Padding="24,20">
+        <StackPanel Spacing="16" MaxWidth="980">
+            <StackPanel Spacing="4">
+                <TextBlock Text="Configurações" Classes="PageTitle" />
+                <TextBlock Text="Tema Avalonia (Skia), comportamento, atualizações, cofre AES-256-GCM e agente leve" Classes="Muted" />
+            </StackPanel>
+
+            <Border Classes="Card">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="APARÊNCIA" Classes="SectionTitle" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="BtnThemeSys" Classes="Subtle" Content="Igual ao Windows" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeDark" Classes="Subtle" Content="Escuro" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeObsidian" Classes="Subtle" Content="Obsidian (OLED)" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeLight" Classes="Subtle" Content="Claro" Click="Theme_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="COMPORTAMENTO &amp; ATUALIZAÇÕES" Classes="SectionTitle" />
+                    <CheckBox x:Name="ChkCloseToTray" Content="Fechar no X envia para a bandeja" Checked="Behavior_Changed" Unchecked="Behavior_Changed" />
+                    <CheckBox x:Name="ChkAutoUpdate" Content="Verificar e baixar atualizações automaticamente" Checked="Behavior_Changed" Unchecked="Behavior_Changed" />
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button Classes="Primary" Content="Procurar atualização agora" Click="BtnCheckUpdate_Click" />
+                        <TextBlock x:Name="TxtVersion" Text="" VerticalAlignment="Center" Classes="Muted" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="COFRE CRIPTOGRÁFICO, AGENTE E MEMÓRIA" Classes="SectionTitle" />
+                    <TextBlock x:Name="TxtVault" Text="" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtMem" Text="" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtAgent" Text="" Classes="Muted" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
+                        <Button Classes="Subtle" Content="Compactar Heap .NET" Click="BtnTrimHeap_Click" />
+                        <Button Classes="Subtle" Content="Pingar Agente (IPC)" Click="BtnPingAgent_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card">
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="ÚLTIMAS LINHAS DO REGISTRO LOCAL (thg.log)" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar log" Click="BtnRefreshLog_Click" />
+                    </Grid>
+                    <TextBlock x:Name="TxtLog" FontFamily="Cascadia Mono, Consolas" FontSize="11" Classes="Muted" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

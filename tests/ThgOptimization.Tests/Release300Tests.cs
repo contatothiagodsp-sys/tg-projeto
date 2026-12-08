@@ -13,6 +13,7 @@ using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization.Tests;
 
+[Collection("FanControlGlobal")]
 public class Release300Tests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "thg-r300-" + Guid.NewGuid().ToString("N"));

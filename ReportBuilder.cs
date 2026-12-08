@@ -38,6 +38,12 @@ public static class ReportBuilder
         return new ReportNode(h, string.IsNullOrEmpty(n.Value) ? null : n.Value, kids.Count > 0 ? kids : null);
     }
 
+    private static readonly JsonSerializerOptions ReportJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     public static string Json(ReportData d) => JsonSerializer.Serialize(new
     {
         gerado_em = d.Date.ToString("s"),
@@ -54,7 +60,7 @@ public static class ReportBuilder
         rede = d.Network.Select(x => new { x.Name, x.Details, estado = x.Verdict, x.Reasons, metricas = x.Metrics.ToDictionary(m => m.Key, m => m.Value) }),
         sensores = d.Sensors,
         benchmarks = d.Benchmarks,
-    }, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }, ReportJsonOptions);
 
     private static void Section(StringBuilder sb, string title, List<ReportDisk> items)
     {

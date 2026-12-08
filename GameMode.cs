@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.IO;
@@ -981,7 +982,7 @@ public static class PowerPlan
     public static string ActiveOverlay()
     {
         if (Infrastructure.PowerApi.GetActiveOverlayScheme() is { Length: 36 } gNative) return gNative.ToLowerInvariant();
-        bool battery = System.Windows.SystemParameters.PowerLineStatus == System.Windows.PowerLineStatus.Offline;
+        bool battery = GamerAudit.Power().OnBattery;
         using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes");
         return (k?.GetValue(battery ? "ActiveOverlayDcPowerScheme" : "ActiveOverlayAcPowerScheme") as string)?.ToLowerInvariant() is { Length: 36 } g ? g : NoOverlay;
     }
@@ -1213,7 +1214,7 @@ internal readonly record struct AdjustedProcess(int Pid, string Name, IntPtr Pre
 /// </summary>
 public sealed class BackgroundBalancer
 {
-    private static readonly HashSet<string> Never = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> Never = new[]
     {
         "System", "Idle", "Registry", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "svchost", "dwm", "explorer",
         "audiodg", "MsMpEng", "SecurityHealthService", "fontdrvhost", "ctfmon", "sihost", "ShellExperienceHost", "StartMenuExperienceHost",
@@ -1222,7 +1223,7 @@ public sealed class BackgroundBalancer
         "Discord", "steam", "steamwebhelper", "EpicGamesLauncher", "RiotClientServices",
         // Valorant/Vanguard nunca são abertos; os clientes do LoL/Riot ficam com o ClientDemoter (perfis automáticos).
         "VALORANT", "VALORANT-Win64-Shipping", "vgm", "LeagueClientUx", "LeagueClientUxRender", "RiotClientUx", "RiotClientUxRender",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<int, (TimeSpan Cpu, int Strikes)> _last = new();
     private readonly Dictionary<int, AdjustedProcess> _restrained = new();
@@ -1357,12 +1358,12 @@ public sealed class BackgroundBalancer
 /// </summary>
 public sealed class BackgroundEcoQos
 {
-    private static readonly HashSet<string> Targets = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> Targets = new[]
     {
         "chrome", "msedge", "firefox", "opera", "opera_gx", "brave", "vivaldi",
         "steam", "steamwebhelper", "EpicGamesLauncher", "EpicWebHelper", "Battle.net", "EADesktop", "EABackgroundService",
         "upc", "UbisoftConnect", "GalaxyClient", "GalaxyClient Helper", "Discord", "Spotify", "msedgewebview2",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<int, AdjustedProcess> _applied = new();
     // Avaliados e fora do alcance nesta sessão (acesso negado, pasta do jogo): não são abertos de novo a cada 10 s.
@@ -1440,10 +1441,10 @@ public sealed class BackgroundEcoQos
 /// </summary>
 public sealed class BackgroundCores
 {
-    private static readonly HashSet<string> Targets = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> Targets = new[]
     {
         "Discord", "chrome", "msedge", "msedgewebview2", "steamwebhelper", "Spotify", "EpicGamesLauncher",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly AppSettings _s;
     private readonly Dictionary<int, AdjustedProcess> _applied = new();
@@ -1665,12 +1666,12 @@ public static class Notifications
 /// </summary>
 public static class ProcessPause
 {
-    private static readonly HashSet<string> Never = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> Never = new[]
     {
         "System", "csrss", "winlogon", "wininit", "services", "lsass", "svchost", "dwm", "explorer", "audiodg", "MsMpEng",
         "tHgOptimization", "vgc", "vgtray", "EasyAntiCheat", "EasyAntiCheat_EOS", "BEService", "FACEIT", "faceitservice",
         "Discord", "obs64", "obs32", "steam", "steamwebhelper", "RiotClientServices", "VALORANT", "VALORANT-Win64-Shipping", "vgm",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static int Pause(AppSettings s, int gamePid)
     {

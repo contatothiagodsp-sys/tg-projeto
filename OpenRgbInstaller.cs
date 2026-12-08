@@ -17,6 +17,29 @@ public static class OpenRgbInstaller
     private const string FallbackUrl = "https://codeberg.org/OpenRGB/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.zip";
 
     public static string TargetDir => Path.Combine(SecureFolder.Get("OpenRGB"), "app");
+
+    internal static string? FindInstalledExe()
+    {
+        try
+        {
+            var dirs = new[]
+            {
+                TargetDir,
+                AppContext.BaseDirectory,
+                Path.Combine(AppContext.BaseDirectory, "OpenRGB"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenRGB"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "OpenRGB"),
+            };
+            foreach (var d in dirs)
+            {
+                if (!Directory.Exists(d) || DduCleaner.PassesThroughReparse(d)) continue;
+                string exe = Path.Combine(d, "OpenRGB.exe");
+                if (File.Exists(exe)) return exe;
+            }
+        }
+        catch { }
+        return null;
+    }
     private const long MaxDownloadBytes = 64L * 1024 * 1024;
 
     private static readonly HttpClient Http = CreateClient();

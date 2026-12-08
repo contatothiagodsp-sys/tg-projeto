@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.IO;
 using ThgOptimization.Core.Benchmark;
@@ -35,7 +36,7 @@ public static class SessionTelemetryAdapter
 public static class MachineProfileBuilder
 {
     // Fora do inventário do Intelligence: identificam a pessoa ou a máquina, e o motor não precisa deles.
-    private static readonly HashSet<string> Private = new(StringComparer.OrdinalIgnoreCase) { "Nº de série", "Nome do computador", "Part number" };
+    private static readonly FrozenSet<string> Private = new[] { "Nº de série", "Nome do computador", "Part number" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static MachineProfile Build(IEnumerable<InfoNode> system, IReadOnlyList<GpuInfo> gpus, CpuTopologySnapshot topology, SensorMonitor? monitor,
                                        GamerAudit.PowerState power, string cpuName, bool frameCapture, DateTime now)

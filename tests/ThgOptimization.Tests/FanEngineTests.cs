@@ -2,6 +2,7 @@ using System.Windows.Threading;
 
 namespace ThgOptimization.Tests;
 
+[Collection("FanControlGlobal")]
 public class FanEngineTests
 {
     private sealed class Reads

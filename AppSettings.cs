@@ -323,6 +323,10 @@ public sealed class AppSettings
                     // Quem tinha escolhido o claro continua no claro; os demais passam a seguir o tema do Windows.
                     if (s.ThemeMode == "") s.ThemeMode = s.LightTheme ? ThemeManager.Light : ThemeManager.System;
                     Infrastructure.SettingsMigration.Apply(s);
+                    if (path == FilePath && read.WasLegacyPlaintext)
+                    {
+                        try { s.Save(); } catch (Exception ex) { Infrastructure.AppLog.Warn("seguranca", ex); }
+                    }
                     return s;
                 }
             }
@@ -524,6 +528,8 @@ internal static class LegacySettingsMigration
     private static readonly System.Text.RegularExpressions.Regex SafeValue =
         new(@"^[\p{L}\p{N} ._:|,;=~<>+{}-]{0,256}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    private static readonly JsonSerializerOptions MigrationJsonOptions = new() { WriteIndented = true };
+
     /// <summary>Migra de oldDir para o arquivo target. Devolve true se gravou. Falhas de leitura ou de formato lançam exceção.</summary>
     internal static bool Run(string oldDir, string target)
     {
@@ -543,7 +549,7 @@ internal static class LegacySettingsMigration
 
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string tmp = target + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(s, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(tmp, JsonSerializer.Serialize(s, MigrationJsonOptions));
         File.Move(tmp, target, overwrite: false);
         return true;
     }
@@ -621,4 +627,20 @@ public sealed class LcdScreenConfig
     internal LcdScreenConfig Copy() => (LcdScreenConfig)MemberwiseClone();
 
     public LcdOverlayOptions Overlay() => new() { CpuTemp = CpuTemp, GpuTemp = GpuTemp, CpuLoad = CpuLoad, GpuLoad = GpuLoad, Clock = Clock, Fill = Fill };
+}
+
+/// <summary>Resolução e formato de uma tela.</summary>
+public sealed record LcdTarget(string Key, string Label, int Width, int Height, bool Round);
+
+/// <summary>Valores dos sensores desenhados por cima da imagem.</summary>
+public sealed record LcdSensors(float? CpuTemp, float? GpuTemp, float? CpuLoad, float? GpuLoad);
+
+public sealed class LcdOverlayOptions
+{
+    public bool CpuTemp { get; set; } = true;
+    public bool GpuTemp { get; set; } = true;
+    public bool CpuLoad { get; set; }
+    public bool GpuLoad { get; set; }
+    public bool Clock { get; set; }
+    public bool Fill { get; set; } = true;
 }

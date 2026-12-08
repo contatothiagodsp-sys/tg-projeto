@@ -114,8 +114,7 @@ public partial class MainWindow : Window
         InitTray();
         InitScreenFit();
         InitCopyCard();
-        SnapshotUsb();
-        RefreshDrives();
+        Dispatcher.BeginInvoke(() => { SnapshotUsb(); RefreshDrives(); }, DispatcherPriority.ApplicationIdle);
         TitlePage.Text = "Visão geral";
         DashHero.DataContext = _dashVm;
         InitWelcomeCard();
@@ -294,6 +293,7 @@ public partial class MainWindow : Window
             StartBackgroundAudits();
             StartUpdateCheck();
             StartDriverWatch();
+            EnsureAgentRunningAsync();
         }
 
         // Uma parte que falha fica registrada e não impede as outras: sem isto, a exceção subiria pelo Loaded até o tratador global.
@@ -699,6 +699,7 @@ public partial class MainWindow : Window
 
     private static string ReadCpuName()
     {
+        if (Infrastructure.NativeSystemInfo.ReadCpuName() is { Length: > 0 } regName) return regName;
         try
         {
             using var s = new System.Management.ManagementObjectSearcher("SELECT Name FROM Win32_Processor");

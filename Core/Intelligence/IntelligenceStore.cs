@@ -114,6 +114,7 @@ public sealed class IntelligenceStore : IDisposable
                 _readOnly = true;
             }
             _data = Normalize(data);
+            if (read.WasLegacyPlaintext && !_readOnly) SaveLocked();
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
         {
@@ -211,9 +212,11 @@ public sealed class IntelligenceStore : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _warn?.Invoke("Não foi possível gravar os dados do tHg Intelligence: " + ex.Message); }
     }
 
+    private static readonly JsonSerializerOptions ExportJson = new() { WriteIndented = true };
+
     public void Export(string destination)
     {
-        lock (_gate) File.WriteAllText(destination, JsonSerializer.Serialize(_data, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+        lock (_gate) File.WriteAllText(destination, JsonSerializer.Serialize(_data, ExportJson), new UTF8Encoding(false));
     }
 
     /// <summary>

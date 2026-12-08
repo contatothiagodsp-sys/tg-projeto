@@ -16,7 +16,13 @@ public class PolishTests
         Directory.EnumerateFiles(RepoText.Root, "*.cs", SearchOption.AllDirectories).Where(p =>
         {
             string rel = Path.GetRelativePath(RepoText.Root, p);
-            return !rel.StartsWith("tests", StringComparison.Ordinal) && !rel.StartsWith("bin", StringComparison.Ordinal) && !rel.StartsWith("obj", StringComparison.Ordinal) && !rel.StartsWith("dist", StringComparison.Ordinal);
+            string sep = Path.DirectorySeparatorChar.ToString();
+            return !rel.StartsWith("tests", StringComparison.Ordinal)
+                   && !rel.StartsWith("bin", StringComparison.Ordinal)
+                   && !rel.StartsWith("obj", StringComparison.Ordinal)
+                   && !rel.StartsWith("dist", StringComparison.Ordinal)
+                   && !rel.Contains($"{sep}bin{sep}", StringComparison.OrdinalIgnoreCase)
+                   && !rel.Contains($"{sep}obj{sep}", StringComparison.OrdinalIgnoreCase);
         });
 
     // P1

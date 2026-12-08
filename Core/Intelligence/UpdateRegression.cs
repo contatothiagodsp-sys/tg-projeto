@@ -47,6 +47,12 @@ public static class UpdateRegression
     private static string? GpuDriverVersion()
     {
         if (_driverCache != null && DateTime.Now - _driverAt < TimeSpan.FromMinutes(10)) return _driverCache;
+        if (Infrastructure.NativeSystemInfo.FindPrimaryGpuDriverVersion() is { Length: > 0 } regVer)
+        {
+            _driverCache = regVer;
+            _driverAt = DateTime.Now;
+            return _driverCache;
+        }
         try
         {
             using var q = new System.Management.ManagementObjectSearcher("SELECT DriverVersion, AdapterRAM, Name FROM Win32_VideoController");
