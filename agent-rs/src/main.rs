@@ -145,7 +145,9 @@ fn main() {
         overlay::spawn(Arc::clone(&state));
     }
 
-    let _ = ipc::serve(&pipe_name, &state);
+    // No pipe padrão, só o tHgOptimization.exe da mesma pasta manda no agente. O --pipe existe só para os testes, com um nome
+    // próprio que o agente instalado nunca usa: lá a checagem fica de fora.
+    let _ = ipc::serve(&pipe_name, &state, !custom_pipe);
     state.shutdown.store(true, Ordering::SeqCst);
 
     if let Some(h) = _mutex_guard {

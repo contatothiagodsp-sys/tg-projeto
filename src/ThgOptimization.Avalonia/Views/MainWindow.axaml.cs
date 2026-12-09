@@ -497,14 +497,22 @@ public partial class MainWindow : Window
         });
     }
 
-    private static void ShutdownAgentBestEffort()
+    /// <summary>
+    /// Ao sair, a UI não desliga o agente: o elevado (tarefa agendada) precisa continuar vivo para a próxima abertura, e o que
+    /// a própria UI iniciou recebeu --parent-pid e sai sozinho quando ela fecha. Só some com o overlay e encerra o boost dele.
+    /// </summary>
+    private static void ReleaseAgentBestEffort(bool stopBoost)
     {
+        if (!AgentClient.IsPipePresent()) return;
         try
         {
-            if (AgentClient.IsPipePresent())
-                AgentClient.ShutdownAsync(timeoutMs: 250).GetAwaiter().GetResult();
+            Task.Run(async () =>
+            {
+                await AgentClient.SetOverlayVisibleAsync(false, timeoutMs: 250).ConfigureAwait(false);
+                if (stopBoost) await AgentClient.SetGameBoostAsync(false, timeoutMs: 250).ConfigureAwait(false);
+            }).Wait(TimeSpan.FromMilliseconds(700));
         }
-        catch { }
+        catch (Exception ex) { AppLog.Debug("agente", ex); }
     }
 
     // ---------------- Ciclo 1s / 5s ----------------
@@ -727,7 +735,7 @@ public partial class MainWindow : Window
         try { _monitor.Dispose(); } catch { }
         try { _settings.FlushSave(); } catch { }
 
-        ShutdownAgentBestEffort();
+        ReleaseAgentBestEffort(stopBoost: !_settings.BoostKeepAfterExit);
 
         try { _tray?.Dispose(); _tray = null; } catch { }
         try { Close(); } catch { }

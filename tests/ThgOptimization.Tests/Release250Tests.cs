@@ -17,11 +17,20 @@ public class Release250Tests : IDisposable
     }
 
     [Fact]
-    public void Installer_script_waits_for_app_and_agent_mutexes_and_supports_SourceDir()
+    public void Installer_script_waits_for_app_stops_agent_and_supports_SourceDir()
     {
         string iss = File.ReadAllText(Path.Combine(RepoText.Root, "installer", "tHgOptimization.iss"));
         Assert.DoesNotContain("AppMutex=", iss);
-        Assert.Contains("AgentMutex", iss);
+        // O agente da tarefa agendada fica vivo depois que a UI fecha: o instalador o encerra antes de copiar, sem esperar.
+        Assert.Contains("function PrepareToInstall", iss);
+        Assert.Contains("/F /IM ThgAgent.exe", iss);
+        Assert.DoesNotContain("CheckForMutexes(AgentMutex)", iss);
+        // Tarefa do agente: grupo Usuários, na bateria e sem limite de tempo; o schtasks antigo só de reserva.
+        Assert.Contains("-GroupId ''S-1-5-32-545''", iss);
+        Assert.Contains("-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)", iss);
+        Assert.Contains("HasAgent and AgentTaskMissing", iss);
+        // winget fica em pasta gravável pelo usuário: nunca roda elevado pelo instalador.
+        Assert.Matches(@"WingetPath\}"";[^\r\n]*\\\r?\n[^\r\n]*runasoriginaluser", iss);
         Assert.Contains("WaitAppClosed(45)", iss);
         Assert.Contains("if Result then Sleep(500);", iss);
         Assert.Contains("#ifdef SourceDir", iss);

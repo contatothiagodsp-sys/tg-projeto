@@ -208,6 +208,59 @@ public sealed class DduDeleteTreeTests : IDisposable
         Assert.True(File.Exists(_precious));
     }
 
+    /// <summary>
+    /// O ataque é trocar uma pasta por atalho no meio da varredura. Enquanto o SafeDelete trabalha dentro dela, a pasta e a raiz
+    /// ficam abertas sem compartilhar exclusão: nenhuma das duas pode ser renomeada (e portanto trocada).
+    /// </summary>
+    [Fact]
+    public void SafeDelete_trava_as_pastas_durante_a_varredura()
+    {
+        string dir = Path.Combine(_base, "trava");
+        string sub = Path.Combine(dir, "sub");
+        Directory.CreateDirectory(sub);
+        File.WriteAllText(Path.Combine(sub, "a.txt"), "1");
+        bool subMoved = false, rootMoved = false;
+
+        var r = SafeDelete.Tree(dir, keepRoot: true, filter: (_, _, _) =>
+        {
+            subMoved = TryMove(sub);
+            rootMoved = TryMove(dir);
+            return true;
+        });
+
+        Assert.False(subMoved);
+        Assert.False(rootMoved);
+        Assert.Equal(1, r.Files);
+        Assert.True(Directory.Exists(dir));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(dir));
+    }
+
+    private static bool TryMove(string dir)
+    {
+        try { Directory.Move(dir, dir + "-trocada"); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    [Fact]
+    public void SafeDelete_apaga_somente_leitura_e_respeita_o_filtro_de_data()
+    {
+        string dir = Path.Combine(_base, "filtro");
+        Directory.CreateDirectory(dir);
+        string velho = Path.Combine(dir, "velho.bin");
+        string novo = Path.Combine(dir, "novo.bin");
+        File.WriteAllText(velho, "123");
+        File.WriteAllText(novo, "45");
+        File.SetLastWriteTimeUtc(velho, DateTime.UtcNow.AddDays(-10));
+        File.SetAttributes(velho, FileAttributes.ReadOnly);
+        DateTime cut = DateTime.UtcNow.AddDays(-1);
+
+        var r = SafeDelete.Tree(dir, keepRoot: true, filter: (_, _, lw) => lw <= cut);
+
+        Assert.Equal((1, 3L, 0), (r.Files, r.Bytes, r.Left));
+        Assert.False(File.Exists(velho));
+        Assert.True(File.Exists(novo));
+    }
+
     [Fact]
     public void Pasta_inexistente_nao_lanca_excecao() =>
         Assert.Equal((0, 0L, 0), Delete(Path.Combine(_base, "nao-existe")));

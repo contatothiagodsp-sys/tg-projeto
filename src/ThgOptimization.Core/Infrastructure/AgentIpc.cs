@@ -285,11 +285,17 @@ public static class AgentClient
         if (!AgentIpc.IsValidPipeName(pipeName)) return null;
         try
         {
-            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            // Identification: o servidor pode saber quem é o cliente, mas não agir em nome dele (sem personificação).
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(Math.Max(100, timeoutMs));
 
             await client.ConnectAsync(cts.Token).ConfigureAwait(false);
+            if (pipeName == AgentIpc.DefaultPipeName && !IsTrustedAgentServer(client))
+            {
+                AppLog.Warn("agent-ipc", "O pipe do agente está em mãos de outro processo; requisição não enviada.");
+                return null;
+            }
 
             string reqJson = JsonSerializer.Serialize(new AgentRequest(command, args), AgentJsonContext.Default.AgentRequest);
             byte[] payload = Encoding.UTF8.GetBytes(reqJson + "\n");
@@ -307,6 +313,40 @@ public static class AgentClient
             return null;
         }
     }
+
+    /// <summary>
+    /// Quem está do outro lado do pipe padrão é mesmo o agente? Outro processo do usuário pode criar o pipe antes (posseiro) e
+    /// receber e forjar tudo. Vale quando:
+    /// - o dono do pipe é Administradores ou SYSTEM (o agente elevado da tarefa agendada); um processo comum não consegue pôr
+    ///   esse dono, mesmo controlando a própria ACL; ou
+    /// - o processo servidor é o ThgAgent.exe da pasta do app (o agente sem elevação que a própria UI inicia).
+    /// </summary>
+    internal static bool IsTrustedAgentServer(NamedPipeClientStream client)
+    {
+        try
+        {
+            var owner = client.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (owner != null && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid)))
+                return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException) { AppLog.Debug("agent-ipc", ex); }
+
+        if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out uint pid) || pid == 0) return false;
+        return IsExpectedAgentImage(ProcessUtil.ImagePath((int)pid));
+    }
+
+    internal static bool IsExpectedAgentImage(string? image)
+    {
+        if (string.IsNullOrEmpty(image)) return false;
+        string expected = Path.Combine(AppContext.BaseDirectory, "ThgAgent.exe");
+        try { return string.Equals(Path.GetFullPath(image), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint serverProcessId);
 
     public static bool IsPipePresent(string pipeName = AgentIpc.DefaultPipeName)
     {

@@ -570,34 +570,9 @@ public static class DduCleaner
     /// </summary>
     internal static (int Files, long Bytes, int Left) DeleteTree(string dir, Action<string> deleted, Action<string> inUse, bool keepRoot = false)
     {
-        int files = 0, left = 0; long bytes = 0;
-        var root = new DirectoryInfo(dir);
-        if (!root.Exists) return (0, 0, 0); // pasta inexistente teria Attributes = -1 (todas as marcas ligadas)
-        if (root.Attributes.HasFlag(FileAttributes.ReparsePoint))
-        {
-            if (!keepRoot) try { Directory.Delete(dir, false); } catch { }
-            return (0, 0, 0);
-        }
-        // Só o ponto de reparse fica de fora (e assim a enumeração não entra nele); ocultos e de sistema continuam sendo apagados.
-        foreach (var f in root.EnumerateFiles("*", new System.IO.EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }))
-        {
-            try { long len = f.Length; f.Attributes = FileAttributes.Normal; f.Delete(); files++; bytes += len; deleted(f.FullName); }
-            catch { left++; inUse(f.FullName); }
-        }
-        try
-        {
-            if (keepRoot)
-            {
-                foreach (var d in Directory.EnumerateDirectories(dir))
-                {
-                    try { Directory.Delete(d, recursive: !new DirectoryInfo(d).Attributes.HasFlag(FileAttributes.ReparsePoint)); }
-                    catch { }
-                }
-            }
-            else Directory.Delete(dir, true); // o Delete recursivo do .NET remove o ponto de reparse sem atravessá-lo
-        }
-        catch { }
-        return (files, bytes, left);
+        // Pelo handle, nunca pelo caminho: conferir e depois apagar deixaria uma janela para trocar a subpasta por um atalho.
+        var r = Infrastructure.SafeDelete.Tree(dir, deleted, inUse, keepRoot);
+        return (r.Files, r.Bytes, r.Left);
     }
 
     /// <summary>A própria pasta, ou algo no caminho até ela, é um ponto de reparse.</summary>

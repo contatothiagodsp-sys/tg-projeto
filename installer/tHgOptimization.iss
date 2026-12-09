@@ -89,11 +89,17 @@ Name: "{autodesktop}\tHg Optimization"; Filename: "{app}\tHgOptimization.exe"
 
 [Run]
 ; PawnIO pelo winget (oficial, assinado). Sem winget ou sem internet, o app mostra o botão CORRIGIR depois.
+; runasoriginaluser: o winget.exe fica em %LocalAppData%, onde o usuário escreve. Rodá-lo como administrador daria admin a
+; qualquer programa que trocasse esse arquivo; sem elevação, quem pede o UAC é o instalador do PawnIO (assinado).
 Filename: "{code:WingetPath}"; Parameters: "install --id namazso.PawnIO --source winget -e --silent --accept-package-agreements --accept-source-agreements"; \
-  StatusMsg: "Instalando o driver de sensores (PawnIO)…"; Flags: runhidden waituntilterminated; Check: HasWinget and not IsUpdate
-; Registra e inicia o daemon Rust (ThgAgent.exe) com privilégio elevado via Tarefa Agendada (sem pop-up UAC no uso diário).
+  StatusMsg: "Instalando o driver de sensores (PawnIO)…"; Flags: runhidden waituntilterminated runasoriginaluser; Check: HasWinget and not IsUpdate
+; Registra o daemon Rust (ThgAgent.exe) numa Tarefa Agendada (sem pop-up UAC no uso diário). Principal: o grupo Usuários,
+; para rodar na sessão de quem fizer logon (e não só na conta que digitou a senha de administrador no UAC); nível mais alto
+; disponível; roda na bateria e sem o limite padrão de 72 h. Se o PowerShell falhar, o comando antigo do schtasks fica de reserva.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:AgentTaskParams}"; \
+  StatusMsg: "Registrando o agente…"; Flags: runhidden waituntilterminated; Check: HasAgent
 Filename: "{sys}\schtasks.exe"; Parameters: "/Create /TN ""tHg Optimization Agent"" /TR ""\""{app}\ThgAgent.exe\"""" /SC ONLOGON /RL HIGHEST /F"; \
-  Flags: runhidden waituntilterminated; Check: HasAgent
+  Flags: runhidden waituntilterminated; Check: HasAgent and AgentTaskMissing
 Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN ""tHg Optimization Agent"""; \
   Flags: runhidden nowait; Check: HasAgent
 ; Abre o app sem elevação no fim, como os instaladores conhecidos (não em instalação silenciosa /SILENT).
@@ -125,24 +131,56 @@ begin
   Result := FileExists(ExpandConstant('{app}\ThgAgent.exe'));
 end;
 
+function AgentTaskParams(Param: String): String;
+var
+  Exe: String;
+begin
+  Exe := ExpandConstant('{app}\ThgAgent.exe');
+  StringChangeEx(Exe, '''', '''''', True);
+  Result := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+    '$a = New-ScheduledTaskAction -Execute ''' + Exe + '''; ' +
+    '$t = New-ScheduledTaskTrigger -AtLogOn; ' +
+    '$p = New-ScheduledTaskPrincipal -GroupId ''S-1-5-32-545'' -RunLevel Highest; ' +
+    '$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; ' +
+    'Register-ScheduledTask -TaskName ''tHg Optimization Agent'' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null"';
+end;
+
+function AgentTaskMissing: Boolean;
+var
+  Code: Integer;
+begin
+  Result := not (Exec(ExpandConstant('{sys}\schtasks.exe'), '/Query /TN "tHg Optimization Agent"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0));
+  if Result then Log('A tarefa do agente não foi criada pelo PowerShell: usando o schtasks.');
+end;
+
+{ O ThgAgent.exe da tarefa agendada não atende pedido de fechar: sem encerrá-lo antes, o arquivo fica travado e a cópia falha.
+  Ele volta logo depois, pelo /Run da tarefa. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ThgAgent.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 const
   SingleMutex = 'Local\ThgOptimization.SingleInstance';
-  AgentMutex  = 'Local\ThgOptimization.Agent.v2';
 
-{ Atualização pelo app: o tHg e o ThgAgent ainda estão fechando quando o instalador abre.
-  Espera até 45 s ambos saírem; se ainda estiverem abertos, segue e o Restart Manager (/CLOSEAPPLICATIONS) fecha os processos.
+{ Atualização pelo app: o tHg ainda está fechando quando o instalador abre. Espera até 45 s ele sair; se ainda estiver aberto,
+  segue e o Restart Manager (/CLOSEAPPLICATIONS) fecha o processo. O ThgAgent não entra na espera: o da tarefa agendada
+  continua vivo de propósito depois que a UI fecha, e o PrepareToInstall o encerra antes da cópia.
   Instalação à mão com o app aberto: pede para fechar, como os instaladores conhecidos. }
 function WaitAppClosed(Secs: Integer): Boolean;
 var
   I: Integer;
 begin
   I := 0;
-  while (CheckForMutexes(SingleMutex) or CheckForMutexes(AgentMutex)) and (I < Secs * 4) do
+  while CheckForMutexes(SingleMutex) and (I < Secs * 4) do
   begin
     Sleep(250);
     I := I + 1;
   end;
-  Result := not (CheckForMutexes(SingleMutex) or CheckForMutexes(AgentMutex));
+  Result := not CheckForMutexes(SingleMutex);
   if Result then Sleep(500);
 end;
 

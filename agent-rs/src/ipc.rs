@@ -145,7 +145,47 @@ fn current_user_sid_string() -> Option<String> {
     }
 }
 
-pub fn serve(pipe_name: &str, state: &Arc<AppState>) -> std::io::Result<()> {
+/// O cliente do pipe padrão precisa ser o tHgOptimization.exe da mesma pasta do agente. A ACL já restringe ao usuário, mas
+/// qualquer programa desse usuário passaria por ela; este é o portão de quem pode mandar no agente elevado.
+pub fn is_expected_client(client_image: &std::path::Path, agent_exe: &std::path::Path) -> bool {
+    let Some(dir) = agent_exe.parent() else {
+        return false;
+    };
+    let expected = dir.join("tHgOptimization.exe");
+    client_image.to_string_lossy().to_lowercase() == expected.to_string_lossy().to_lowercase()
+}
+
+fn client_image(pipe: HANDLE) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let mut pid = 0u32;
+        GetNamedPipeClientProcessId(pipe, &mut pid).ok()?;
+        if pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(process);
+        if !ok || len == 0 || len as usize > buf.len() {
+            return None;
+        }
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    }
+}
+
+fn client_allowed(pipe: HANDLE) -> bool {
+    let Ok(agent) = std::env::current_exe() else {
+        return false;
+    };
+    client_image(pipe).is_some_and(|img| is_expected_client(&img, &agent))
+}
+
+pub fn serve(pipe_name: &str, state: &Arc<AppState>, verify_client: bool) -> std::io::Result<()> {
     if !crate::is_valid_pipe_name(pipe_name) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -174,17 +214,26 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>) -> std::io::Result<()> {
         bInheritHandle: false.into(),
     };
 
-    let pipe = unsafe {
-        CreateNamedPipeW(
-            PCWSTR(pipe_wide.as_ptr()),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            MAX_MESSAGE_BYTES as u32,
-            MAX_MESSAGE_BYTES as u32,
-            PIPE_IO_TIMEOUT_MS,
-            Some(&sa),
-        )
+    // Uma instância anterior pode estar fechando (o nome ainda existe por um instante): tenta por até ~10 s antes de desistir.
+    let mut attempt = 0;
+    let pipe = loop {
+        let p = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(pipe_wide.as_ptr()),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                MAX_MESSAGE_BYTES as u32,
+                MAX_MESSAGE_BYTES as u32,
+                PIPE_IO_TIMEOUT_MS,
+                Some(&sa),
+            )
+        };
+        attempt += 1;
+        if !p.is_invalid() || state.shutdown.load(Ordering::Relaxed) || attempt >= 20 {
+            break p;
+        }
+        std::thread::sleep(Duration::from_millis(500));
     };
 
     unsafe {
@@ -200,7 +249,14 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>) -> std::io::Result<()> {
     while !state.shutdown.load(Ordering::Relaxed) {
         let connected = wait_connect(pipe, PIPE_IO_TIMEOUT_MS, state);
         if connected {
-            handle_connection(pipe, state);
+            if verify_client && !client_allowed(pipe) {
+                if let Ok(mut out) = serde_json::to_vec(&AgentResponse::err("Cliente não autorizado.")) {
+                    out.push(b'\n');
+                    write_all_overlapped(pipe, &out);
+                }
+            } else {
+                handle_connection(pipe, state);
+            }
             unsafe {
                 let _ = FlushFileBuffers(pipe);
                 let _ = DisconnectNamedPipe(pipe);
@@ -552,6 +608,16 @@ mod tests {
         let user_sddl = build_sddl_for_current_user(Some("S-1-5-21-1000"));
         assert!(user_sddl.contains("(A;;0x0012019b;;;S-1-5-21-1000)"));
         assert!(!user_sddl.contains("(A;;GA;;;S-1-5-21-1000)"));
+    }
+
+    #[test]
+    fn only_the_app_next_to_the_agent_is_an_accepted_client() {
+        use std::path::Path;
+        let agent = Path::new(r"C:\Program Files\tHg Optimization\ThgAgent.exe");
+        assert!(is_expected_client(Path::new(r"C:\Program Files\tHg Optimization\tHgOptimization.exe"), agent));
+        assert!(is_expected_client(Path::new(r"c:\program files\thg optimization\THGOPTIMIZATION.EXE"), agent));
+        assert!(!is_expected_client(Path::new(r"C:\Users\x\AppData\Local\Temp\tHgOptimization.exe"), agent));
+        assert!(!is_expected_client(Path::new(r"C:\Program Files\tHg Optimization\powershell.exe"), agent));
     }
 
     #[test]

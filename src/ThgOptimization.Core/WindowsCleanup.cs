@@ -113,19 +113,16 @@ public static class WindowsCleanup
                 log($"{t.Title}: pasta ignorada por conter atalho de pasta: {d}");
                 continue;
             }
+            // Pelo handle (SafeDelete): só arquivos mais antigos que o corte; pastas que ficarem vazias saem, a raiz fica e
+            // atalhos não são atravessados nem removidos.
+            DateTime cutUtc = cut.ToUniversalTime();
             try
             {
-                foreach (var f in new DirectoryInfo(d).EnumerateFiles("*", Deep))
-                {
-                    if (f.LastWriteTime > cut) continue;
-                    try { long l = f.Length; f.Attributes = FileAttributes.Normal; f.Delete(); freed += l; }
-                    catch { skipped++; }
-                }
-                // Pastas que ficaram vazias (da mais funda para a raiz; a raiz fica).
-                foreach (var sub in new DirectoryInfo(d).EnumerateDirectories("*", Deep).OrderByDescending(x => x.FullName.Length))
-                    try { if (!sub.EnumerateFileSystemInfos().Any()) sub.Delete(); } catch { }
+                var r = SafeDelete.Tree(d, keepRoot: true, filter: (_, _, lastWriteUtc) => lastWriteUtc <= cutUtc);
+                freed += r.Bytes;
+                skipped += r.Left;
             }
-            catch { }
+            catch (Exception ex) { AppLog.Warn("cleanup", ex); }
         }
         if (t.Custom != null)
         {
