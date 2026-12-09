@@ -18,7 +18,7 @@ Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 11 + Skia 
 
 ---
 
-## Principais recursos (v3.1)
+## Principais recursos (v3.2)
 
 Esta lista traz só o que a interface oferece hoje. O que já tem código no núcleo mas ainda não está ligado a um botão fica em **Em desenvolvimento**, mais abaixo.
 
@@ -30,9 +30,13 @@ Esta lista traz só o que a interface oferece hoje. O que já tem código no nú
 - **Ajustes permanentes:** auditoria TURBO e ajustes reversíveis de Windows, energia e latência, com cópia do valor de antes guardada no cofre `AES-256-GCM`.
 - **GAME BOOST:** liga ao abrir o jogo e desfaz ao fechar (EPP, Wi-Fi sem varredura, ProBalance, perfis de driver e EcoQoS em navegadores, sem mexer em Discord, Spotify ou softwares de RGB/LCD).
 - **Biblioteca de jogos:** Steam, Epic Games, GOG, Ubisoft Connect, EA App, Battle.net, Xbox/Game Pass, Riot Client e os jogos adicionados à mão.
+- **Medição com PresentMon:** 30 s do jogo aberto, pelo botão em `Jogos` ou pelo atalho global dentro do jogo.
+- **Aviso de piora:** depois de trocar o driver de vídeo ou a build do Windows, se o mesmo jogo passar a rodar pior (ou melhor), o tHg avisa com os números.
+- **Central de Restauração (`Otimizar › Restaurar`):** mostra tudo o que o tHg mudou (ajustes do Windows, SHIELD, perfis NVIDIA, DNS, monitores, GAME BOOST, fans) e desfaz por grupo ou tudo de uma vez.
 
-### 3. Meu PC: sensores e discos
+### 3. Meu PC: sensores, fans e discos
 - **Sensores:** lista virtualizada com filtro por tipo e busca.
+- **Fans:** curvas prontas ou personalizadas (arraste os pontos) nas saídas da placa-mãe e da controladora Lian Li UNI FAN TL, com teste de 10 s. Proteção sempre ativa: 100% sem leitura, com a CPU a 95 °C ou a GPU a 88 °C; ao fechar o tHg, tudo volta à BIOS.
 - **Discos e bateria:** saúde dos NVMe (S.M.A.R.T., Log Page `0x02`) e inventário de GPU (NVML, DXGI).
 
 ### 4. Testes
@@ -40,12 +44,16 @@ Esta lista traz só o que a interface oferece hoje. O que já tem código no nú
 - **Também:** RAM (latência e banda), stress de CPU+RAM com corte térmico, disco do sistema e engasgos de drivers (DPC/ISR por ETW).
 
 ### 5. Periféricos, SHIELD e DDU
-- **RGB via OpenRGB** e **LCD Studio** para telas TURZX e Lian Li TL; dispositivos USB fantasmas e portas COM.
+- **RGB via OpenRGB** e hub Lian Li; dispositivos USB fantasmas e portas COM.
+- **LCD Studio:** imagem ou GIF, sensores, brilho e rotação por tela, com prévia e atualização contínua, para TURZX, Turing (serial) e Lian Li UNI FAN TL LCD.
 - **SHIELD Gamer:** verificação prática de segurança.
 - **DDU:** remove drivers NVIDIA/AMD/Intel/Realtek no Windows normal ou em Modo de Segurança, com backup dos pacotes e ponto de restauração. Se a proteção pedida falhar, nada é removido.
 
+### 6. Atalhos e atualizações
+- **Atalhos globais** (funcionam dentro do jogo e com o tHg na bandeja, configuráveis em `Configurações`): overlay `Ctrl+Shift+O`, GAME BOOST `Ctrl+Shift+F9`, limpar RAM `Ctrl+Shift+F8`, mostrar/esconder o tHg `Ctrl+Shift+F7` e medir o jogo `Ctrl+Shift+F10`. Dentro da janela, `Ctrl+1` a `Ctrl+7` trocam de área e `Ctrl+K` abre a busca.
+- **Canal beta:** com "Receber versões de teste" ligado em `Configurações`, o app instala também a pre-release `beta` (publicada pelo branch `beta`). Quem não liga continua só na estável.
+
 ### Em desenvolvimento (ainda sem botão na interface)
-- Controle de ventoinhas por curva: o editor de curva aparece em `Meu PC`, mas a curva ainda não é aplicada às fans.
 - Laboratório A/B com PresentMon (5 ou mais execuções por lado).
 - Razer Chroma, Corsair iCUE e overclock.
 

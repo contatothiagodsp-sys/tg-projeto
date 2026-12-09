@@ -31,9 +31,9 @@ public partial class MainWindow : Window
         ("Optimize:Recovery", "Restaurar · Central de Restauração (desfazer o que o tHg mudou)", "restaurar desfazer reverter voltar original backup recuperar recovery"),
         ("Optimize:Shield", "SHIELD · Segurança Amigável para Gamer & Cofre AES-256-GCM", "shield seguranca antivirus defender cofre criptografia anti-cheat"),
         ("Hardware", "Meu PC · Sensores ao vivo, Fans, GPU, Discos NVMe S.M.A.R.T. e Rede", "sensores temperatura clock sistema placa video gpu disco nvme smart fan curva rede ping"),
-        ("Bench", "Testes · Lab A/B PresentMon, RAM SIMD, Stress, Disco e Latência", "benchmark lab a/b presentmon validador antes depois ram simd stress dpc latencia"),
-        ("Peripherals", "Periféricos · RGB, LCD Studio, USB, Fantasmas e Portas COM", "usb fantasmas com rgb openrgb razer aula lian li lcd studio fans"),
-        ("Settings", "Configurações · Tema, Atualizações, Cofre e Agente", "tema claro escuro obsidian atualizacao cofre memoria log agente"),
+        ("Bench", "Testes · Validador Antes × Depois, RAM, Stress, Disco e Latência", "benchmark validador antes depois ram simd stress dpc latencia disco"),
+        ("Peripherals", "Periféricos · RGB, LCD Studio, USB, Fantasmas e Portas COM", "usb fantasmas com rgb openrgb lian li lcd studio tela turzx turing"),
+        ("Settings", "Configurações · Tema, Atalhos, Atualizações (beta), Cofre e Agente", "tema claro escuro obsidian atualizacao beta cofre memoria log agente atalho atalhos teclado hotkey"),
     };
 
     private static readonly Geometry MaxIconGeometry = Geometry.Parse("M 0,0 H 10 V 10 H 0 V 0 Z M 1,1 V 9 H 9 V 1 H 1 Z");
@@ -236,7 +236,7 @@ public partial class MainWindow : Window
                 _ => "Otimizar e Proteger",
             },
             "Hardware" => "Meu PC · Sensores, Fans, GPU & Discos",
-            "Bench" => "Testes · Laboratório A/B & Validação",
+            "Bench" => "Testes · Validação Antes × Depois",
             "Peripherals" => "Periféricos · RGB, LCD Studio & USB",
             "Settings" => "Configurações",
             _ => "Início · Visão geral",

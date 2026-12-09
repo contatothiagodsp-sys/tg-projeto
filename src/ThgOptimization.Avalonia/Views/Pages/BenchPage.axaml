@@ -9,12 +9,12 @@
             <StackPanel Spacing="18" MaxWidth="1360">
                 <StackPanel Spacing="4">
                     <TextBlock Text="Testes e Benchmarks" Classes="PageTitle" />
-                    <TextBlock Text="Laboratório A/B unificado (PresentMon n ≥ 5), Validador Antes × Depois (256 MB X3D-safe), RAM SIMD, Stress com corte térmico, Disco e DPC/ISR" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock Text="Validador Antes × Depois, RAM (latência e banda), stress com corte térmico, disco e engasgos de drivers (DPC/ISR)" Classes="Muted" TextWrapping="Wrap" />
                 </StackPanel>
 
                 <Border Classes="HeroCard">
                     <StackPanel Spacing="12">
-                        <TextBlock Text="LABORATÓRIO A/B PRESENTMON &amp; VALIDADOR ANTES × DEPOIS" Classes="SectionTitle" TextWrapping="Wrap" />
+                        <TextBlock Text="VALIDADOR ANTES × DEPOIS" Classes="SectionTitle" TextWrapping="Wrap" />
                         <TextBlock Text="Mede resposta single-thread da CPU, jitter do agendador (p99), banda e latência real de RAM fora do L3 (256 MB X3D-safe) e resolution do timer." Classes="Muted" TextWrapping="Wrap" />
                         <Grid ColumnDefinitions="Auto,Auto,*">
                             <Button x:Name="BtnValBefore" Classes="Subtle" Content="Medir ANTES" Click="BtnValBefore_Click" />
