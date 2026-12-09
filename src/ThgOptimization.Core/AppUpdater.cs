@@ -44,16 +44,48 @@ public static partial class AppUpdater
         return c;
     }
 
-    /// <summary>Versão nova disponível, ou null (sem internet, sem repositório, ou já está na mais nova).</summary>
-    public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
+    /// <summary>Tag fixa da versão de teste: o publicar.yml a recria a cada push no branch beta, marcada como pre-release.</summary>
+    public const string BetaTag = "beta";
+
+    /// <summary>
+    /// Versão nova disponível, ou null (sem internet, sem repositório, ou já está na mais nova). No canal beta vale a maior
+    /// entre a "latest" e a pre-release "beta": quem testa a beta volta para a estável assim que ela passar à frente.
+    /// O endpoint releases/latest do GitHub nunca devolve pre-release, então o canal estável não vê a beta.
+    /// </summary>
+    public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default, bool beta = false)
     {
         if (Repo is not string repo) return null;
         using var http = Client();
-        using var doc = JsonDocument.Parse(await http.GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest", ct));
+        var stable = Parse(await http.GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest", ct));
+        UpdateInfo? test = null;
+        if (beta)
+        {
+            try
+            {
+                using var resp = await http.GetAsync($"https://api.github.com/repos/{repo}/releases/tags/{BetaTag}", ct);
+                if (resp.IsSuccessStatusCode) test = Parse(await resp.Content.ReadAsStringAsync(ct), requirePrerelease: true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Infrastructure.AppLog.Warn("atualização", ex); }
+        }
+        return Pick(stable, test, Current);
+    }
+
+    /// <summary>A maior versão acima da atual entre a estável e a beta, ou null.</summary>
+    internal static UpdateInfo? Pick(UpdateInfo? stable, UpdateInfo? beta, Version current)
+    {
+        var best = beta != null && (stable == null || beta.Version > stable.Version) ? beta : stable;
+        return best != null && best.Version > current ? best : null;
+    }
+
+    /// <summary>Lê uma release da API do GitHub. Null se não tem instalador com SHA-256 publicado no próprio GitHub.</summary>
+    internal static UpdateInfo? Parse(string json, bool requirePrerelease = false)
+    {
+        using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
+        if (requirePrerelease && !(root.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True)) return null;
         string title = root.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
         string tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
-        if (ParseVersion(tag, title) is not Version latest || latest <= Current) return null;
+        if (ParseVersion(tag, title) is not Version version) return null;
 
         foreach (var a in root.GetProperty("assets").EnumerateArray())
         {
@@ -65,7 +97,7 @@ public static partial class AppUpdater
             if (sha == null || !IsGitHub(url)) return null;
             string notes = root.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
             string? api = a.TryGetProperty("url", out var au) ? au.GetString() : null;
-            return new UpdateInfo(latest, url, sha, a.GetProperty("size").GetInt64(), notes, api);
+            return new UpdateInfo(version, url, sha, a.GetProperty("size").GetInt64(), notes, api);
         }
         return null;
     }

@@ -104,14 +104,25 @@ public partial class App : Application
             var update = new NativeMenuItem("Procurar atualização");
             update.Click += (_, _) => { main.ShowFromTray(); _ = main.CheckUpdateAsync(manual: true); };
 
+            var measure = new NativeMenuItem("Medir jogo aberto (30 s)");
+            measure.Click += (_, _) => _ = main.MeasureForegroundAsync();
+
             var exit = new NativeMenuItem("Sair do tHg");
             exit.Click += (_, _) => main.ExitApp();
+
+            // O atalho aparece ao lado do nome enquanto estiver registrado.
+            main.AttachTrayItem(HotkeyAction.ShowWindow, open, "Abrir tHg Optimization");
+            main.AttachTrayItem(HotkeyAction.Overlay, overlay, "Overlay de FPS");
+            main.AttachTrayItem(HotkeyAction.Boost, boost, "GAME BOOST (um clique)");
+            main.AttachTrayItem(HotkeyAction.PurgeRam, purge, "Limpar memória RAM agora");
+            main.AttachTrayItem(HotkeyAction.Measure, measure, "Medir jogo aberto (30 s)");
 
             menu.Items.Add(open);
             menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(overlay);
             menu.Items.Add(boost);
             menu.Items.Add(purge);
+            menu.Items.Add(measure);
             menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(update);
             menu.Items.Add(exit);

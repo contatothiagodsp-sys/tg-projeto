@@ -41,7 +41,11 @@ public partial class GamesPage : UserControl, ILazyPage
         RefreshBoostVisual();
         LoadLibrary();
         LoadIntel();
+        if (_ctx.LastCapture is { } last) TxtPmResult.Text = DescribeCapture(last);
     }
+
+    internal static string DescribeCapture(Core.Benchmark.PresentMonSummary s) =>
+        $"{s.Application} ({s.Runtime}) · {s.AvgFps:0.0} FPS médios · 1% low {s.Low1Fps:0.0} FPS · Latência tela: {s.AvgDisplayLatencyMs:0.0} ms\nVeredito: {s.Verdict}";
 
     public void OnTick() => RefreshBoostVisual();
 
@@ -179,7 +183,10 @@ public partial class GamesPage : UserControl, ILazyPage
         if (_ctx == null) return;
         if (_ctx.GameMode is not { Active: true, ActiveGamePid: int pid })
         {
-            TxtPmStatus.Text = "Abra um jogo com o GAME BOOST / Modo Jogo ativo para medir.";
+            var key = GlobalHotkeys.Get(_ctx.Settings, HotkeyAction.Measure);
+            TxtPmStatus.Text = key.Disabled
+                ? "Abra um jogo com o GAME BOOST ativo para medir."
+                : $"Abra um jogo com o GAME BOOST ativo para medir, ou aperte {GlobalHotkeys.Text(key)} dentro de qualquer jogo.";
             return;
         }
         BtnMeasurePm.IsEnabled = false;
@@ -191,14 +198,14 @@ public partial class GamesPage : UserControl, ILazyPage
             var summary = await PresentMonTool.CaptureAsync(pid, TimeSpan.FromSeconds(30),
                 frames => Avalonia.Threading.Dispatcher.UIThread.Post(() => TxtPmStatus.Text = $"{frames} frames capturados…"),
                 CancellationToken.None);
-            TxtPmResult.Text = summary != null
-                ? $"{summary.Application} ({summary.Runtime}) · {summary.AvgFps:0.0} FPS médios · 1% low {summary.Low1Fps:0.0} FPS · Latência tela: {summary.AvgDisplayLatencyMs:0.0} ms\nVeredito: {summary.Verdict}"
-                : "Nenhum frame capturado durante a janela.";
+            if (summary != null) _ctx.LastCapture = summary;
+            TxtPmResult.Text = summary != null ? DescribeCapture(summary) : "Nenhum frame capturado durante a janela.";
             TxtPmStatus.Text = "Concluído.";
         }
         catch (Exception ex)
         {
-            TxtPmStatus.Text = $"Falhou: {ex.Message}";
+            AppLog.Warn("presentmon", ex);
+            TxtPmStatus.Text = $"Falhou: {FriendlyError.Of(ex)}";
         }
         finally
         {

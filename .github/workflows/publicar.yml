@@ -3,9 +3,11 @@ name: Publicar
 # A versão é o <Version> do .csproj, e nenhum outro número. Push na main com versão nova gera o exe portátil e o
 # instalador e atualiza a release "latest". Push sem mudar a versão só roda os testes: a mesma versão não sai duas vezes.
 # Ao criar uma tag (ex.: v1.7.4, igual ao .csproj), gera também uma release fixa dessa versão.
+# Canal beta: push no branch "beta" com versão nova recria a pre-release "beta". Só quem ligou "Receber versões de teste"
+# em Configurações recebe; a "latest" (e o auto-update de todo mundo) não muda. Depois de testar, junte o beta na main.
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
     tags: ['v*']
   workflow_dispatch:
 
@@ -48,16 +50,19 @@ jobs:
           [xml]$p = Get-Content Directory.Build.props
           $ver = ($p.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
           $publicar = 'true'
+          $canal = if ($env:GITHUB_REF -eq 'refs/heads/beta') { 'beta' } else { 'estavel' }
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
             if ($env:GITHUB_REF_NAME.TrimStart('v') -ne $ver) { throw "A tag $env:GITHUB_REF_NAME difere da versão $ver de Directory.Build.props." }
           } else {
-            $atual = gh release view latest --json name --jq .name 2>$null
+            $rel = if ($canal -eq 'beta') { 'beta' } else { 'latest' }
+            $atual = gh release view $rel --json name --jq .name 2>$null
             $global:LASTEXITCODE = 0  # na primeira vez a release ainda não existe
-            if ($atual -and $atual.EndsWith("tHg Optimization $ver")) { $publicar = 'false' }
+            if ($atual -and ($atual.EndsWith("tHg Optimization $ver") -or $atual.EndsWith("tHg Optimization $ver beta"))) { $publicar = 'false' }
           }
           "APPVER=$ver" >> $env:GITHUB_ENV
           "PUBLICAR=$publicar" >> $env:GITHUB_ENV
-          Write-Host "Versão: $ver · publicar: $publicar"
+          "CANAL=$canal" >> $env:GITHUB_ENV
+          Write-Host "Versão: $ver · canal: $canal · publicar: $publicar"
 
       - name: Testar e compilar Rust daemon (ThgAgent.exe)
         shell: pwsh
@@ -230,8 +235,21 @@ jobs:
             tHgOptimization-portatil.zip
             dist/tHgOptimization.exe
 
+      # Pre-release "beta": o endpoint releases/latest não devolve pre-release, então só o canal beta do app enxerga.
+      - name: Atualizar pre-release "beta"
+        if: ${{ env.PUBLICAR == 'true' && env.CANAL == 'beta' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete beta --cleanup-tag --yes 2>$null
+          $global:LASTEXITCODE = 0
+          $arquivos = @("dist/tHgOptimization-Setup-$env:APPVER.exe", 'tHgOptimization-portatil.zip', 'dist/tHgOptimization.exe', 'SHA256SUMS.txt')
+          gh release create beta @arquivos --target $env:GITHUB_SHA --prerelease --latest=false --title "tHg Optimization $env:APPVER beta" --notes-file NOVIDADES.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Atualizar release "latest"
-        if: ${{ env.PUBLICAR == 'true' && startsWith(github.ref, 'refs/heads/') }}
+        if: ${{ env.PUBLICAR == 'true' && env.CANAL == 'estavel' && startsWith(github.ref, 'refs/heads/') }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

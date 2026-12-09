@@ -241,6 +241,13 @@ public sealed class AppSettings
     public uint OverlayHotkeyMods { get; set; }
     /// <summary>Tecla do atalho do overlay (código virtual). 0 = padrão O.</summary>
     public uint OverlayHotkeyVk { get; set; }
+    /// <summary>Atalhos globais da 3.2 (ver GlobalHotkeys): Mods 0 = padrão, 0x8000 = nenhum; Vk 0 = padrão, 0xFFFF = desligado.</summary>
+    public uint BoostHotkeyMods { get; set; }
+    public uint BoostHotkeyVk { get; set; }
+    public uint RamHotkeyMods { get; set; }
+    public uint RamHotkeyVk { get; set; }
+    public uint ShowHotkeyMods { get; set; }
+    public uint ShowHotkeyVk { get; set; }
 
     /// <summary>O scan de hardware do primeiro uso já rodou (HardwareCaps tem o resultado).</summary>
     public bool FirstHardwareScanDone { get; set; }
@@ -266,6 +273,8 @@ public sealed class AppSettings
 
     // Atualizações
     public bool AutoCheckUpdates { get; set; } = true;
+    /// <summary>Canal beta: recebe também a pre-release "beta" (versão de teste, publicada pelo branch beta).</summary>
+    public bool BetaUpdates { get; set; }
     public DateTime? LastUpdateCheck { get; set; }
     /// <summary>Versão cujo instalador já foi executado; se o app reabrir ainda na anterior, não reinstala sozinho em ciclo.</summary>
     public string? UpdateTriedVersion { get; set; }

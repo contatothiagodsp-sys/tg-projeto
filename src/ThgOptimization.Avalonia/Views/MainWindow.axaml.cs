@@ -94,6 +94,11 @@ public partial class MainWindow : Window
             CheckUpdateManualAsync = () => CheckUpdateAsync(manual: true),
             ToggleOverlay = () => Dispatcher.UIThread.Post(ToggleOverlayFromTray),
             ToggleBoostAsync = ToggleBoostAsync,
+            HotkeyActive = IsHotkeyActive,
+            TryRebindHotkey = TryRebindHotkey,
+            ResetHotkey = ResetHotkey,
+            DisableHotkey = DisableHotkey,
+            SuspendHotkeys = suspend => { if (suspend) UnregisterAllHotkeys(); else RegisterAllHotkeys(); },
         };
         _vm = new MainViewModel(_ctx);
         DataContext = _vm;
@@ -123,6 +128,7 @@ public partial class MainWindow : Window
             StartupLog.Flush();
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
+            RegisterAllHotkeys();
             await LoadHardwareAsync();
         };
         Activated += (_, _) => { if (ThemeManager.Mode == ThemeManager.System) ThemeManager.SetMode(ThemeManager.System); };
@@ -300,6 +306,7 @@ public partial class MainWindow : Window
 
     private void MainWindow_KeyDown(object? sender, KeyEventArgs e)
     {
+        if (_ctx.CapturingHotkey) return; // Configurações está gravando um atalho: a tecla é dela.
         if (e.Key == Key.K && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
             if (SearchOverlay.IsVisible) SearchOverlay.IsVisible = false;
@@ -309,6 +316,11 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape && SearchOverlay.IsVisible)
         {
             SearchOverlay.IsVisible = false;
+            e.Handled = true;
+        }
+        else if (!SearchOverlay.IsVisible && AreaForShortcut(e.Key, e.KeyModifiers) is { } area)
+        {
+            NavigateTo(area);
             e.Handled = true;
         }
     }
@@ -628,7 +640,7 @@ public partial class MainWindow : Window
         TxtSideVersion.Text = manual ? "Procurando…" : TxtSideVersion.Text;
         try
         {
-            _update = await AppUpdater.CheckAsync();
+            _update = await AppUpdater.CheckAsync(beta: _settings.BetaUpdates);
             _settings.LastUpdateCheck = DateTime.Now;
             _settings.Save();
         }
@@ -745,6 +757,7 @@ public partial class MainWindow : Window
         _exiting = true;
         _tickTimer.Stop();
         ThemeManager.Changed -= ApplyDwmThemeAttributes;
+        UnregisterAllHotkeys();
         RemoveDeviceChangeHook();
 
         try { _ctx.Intelligence?.Dispose(); } catch { }
@@ -818,6 +831,12 @@ public partial class MainWindow : Window
     private IntPtr WindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
         const uint WM_DEVICECHANGE = 0x0219;
+        if (msg == GlobalHotkeys.WmHotkey && GlobalHotkeys.FromId((int)wParam) is { } action)
+        {
+            // Fora do WndProc: o que o atalho faz pode abrir janela ou mexer em sensores.
+            Dispatcher.UIThread.Post(() => OnHotkey(action));
+            return IntPtr.Zero;
+        }
         if (msg == WM_DEVICECHANGE && (int)wParam is 0x8000 or 0x8004 or 0x0007)
         {
             long now = Environment.TickCount64;

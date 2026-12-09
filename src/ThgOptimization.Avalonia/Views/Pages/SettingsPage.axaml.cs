@@ -26,9 +26,11 @@ public partial class SettingsPage : UserControl, ILazyPage
         _loading = true;
         ChkCloseToTray.IsChecked = _ctx.Settings.CloseToTray;
         ChkAutoUpdate.IsChecked = _ctx.Settings.AutoCheckUpdates;
+        ChkBetaUpdates.IsChecked = _ctx.Settings.BetaUpdates;
         _loading = false;
 
         TxtVersion.Text = $"Versão instalada: {AppUpdater.Current}";
+        BuildHotkeyRows();
         HighlightThemeButton(ThemeManager.Mode);
         RefreshDiagnostics();
         RefreshAgentStatus();
@@ -82,6 +84,7 @@ public partial class SettingsPage : UserControl, ILazyPage
         if (_loading || _ctx == null) return;
         _ctx.Settings.CloseToTray = ChkCloseToTray.IsChecked == true;
         _ctx.Settings.AutoCheckUpdates = ChkAutoUpdate.IsChecked == true;
+        _ctx.Settings.BetaUpdates = ChkBetaUpdates.IsChecked == true;
         _ctx.Settings.Save();
     }
 

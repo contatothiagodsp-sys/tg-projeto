@@ -19,6 +19,17 @@ public sealed class AppSessionContext
     public UpdateInfo? AvailableUpdate { get; set; }
     public bool BoostActive => Settings.AutoGameMode;
     public bool OverlayActive { get; set; }
+    /// <summary>Última medição PresentMon (botão da página Jogos ou atalho global).</summary>
+    public Core.Benchmark.PresentMonSummary? LastCapture { get; set; }
+
+    // Atalhos globais: quem registra é a janela principal (dona do HWND).
+    public Func<HotkeyAction, bool> HotkeyActive { get; init; } = _ => false;
+    public Func<HotkeyAction, uint, uint, string?> TryRebindHotkey { get; init; } = (_, _, _) => "Atalhos indisponíveis.";
+    public Action<HotkeyAction> ResetHotkey { get; init; } = _ => { };
+    public Action<HotkeyAction> DisableHotkey { get; init; } = _ => { };
+    /// <summary>Solta os atalhos enquanto a tela grava um novo (senão a combinação vai para o WM_HOTKEY e não chega à tela).</summary>
+    public Action<bool> SuspendHotkeys { get; init; } = _ => { };
+    public bool CapturingHotkey { get; set; }
 
     public event Action? DevicesChanged;
     internal void NotifyDevicesChanged() => DevicesChanged?.Invoke();
