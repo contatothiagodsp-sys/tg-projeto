@@ -217,7 +217,7 @@ public sealed class AvaloniaUiTests
             Assert.Equal(global::Avalonia.Controls.SizeToContent.WidthAndHeight, overlay.SizeToContent);
             Assert.True(dialog.Width > 0);
             Assert.True(toast.Width > 0);
-            Assert.Equal(new Version(3, 0, 0), AppUpdater.Current);
+            Assert.Equal(new Version(3, 0, 1), AppUpdater.Current);
         }
         finally
         {

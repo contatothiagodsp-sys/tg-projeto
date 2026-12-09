@@ -834,7 +834,7 @@ public static class GamerAudit
                 if (!id.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)) return null;
                 ulong biggest = 0;
                 using var a = new ManagementObjectSearcher(
-                    $"ASSOCIATORS OF {{Win32_PnPEntity.DeviceID='{id.Replace("\\", "\\\\")}'}} WHERE ResultClass = Win32_DeviceMemoryAddress");
+                    $"ASSOCIATORS OF {{Win32_PnPEntity.DeviceID='{id.Replace("\\", "\\\\").Replace("'", "\\'")}'}} WHERE ResultClass = Win32_DeviceMemoryAddress");
                 using (var addresses = a.Get())
                 foreach (ManagementObject m in addresses)
                 using (m)
@@ -1115,7 +1115,9 @@ public static class GamerAudit
     /// </summary>
     public static async Task<string> CreateRestorePointAsync(string description = "tHg Optimization", int timeoutSeconds = 180)
     {
-        string safeDesc = (description ?? "tHg Optimization").Replace("'", "''");
+        string safeDesc = Regex.Replace(description ?? "tHg Optimization", @"[^\p{L}\p{N} ._-]", "").Trim();
+        if (safeDesc.Length == 0) safeDesc = "tHg Optimization";
+        if (safeDesc.Length > 120) safeDesc = safeDesc[..120];
         string script = $"$ProgressPreference='SilentlyContinue'; try {{ Checkpoint-Computer -Description '{safeDesc}' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction Stop; 'OK' }} catch {{ $_.Exception.Message }}";
         string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
         var psi = new ProcessStartInfo(Infrastructure.ProcessRunner.SystemTool("powershell.exe"),

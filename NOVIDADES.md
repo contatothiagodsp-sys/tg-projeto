@@ -1,3 +1,11 @@
+## tHg Optimization 3.0.1
+
+**Blindagem de segurança após auditoria e pentest completo (3.0.1)**
+- **Agente elevado Rust (`ThgAgent.exe`) endurecido:** mitigação anti-DLL hijacking na inicialização (`SetDllDirectoryW("")`, `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, `SetProcessMitigationPolicy`), `nvml.dll` restrita a `System32`, resolução segura de diretórios do sistema (`GetSystemDirectoryW`), correção de ciclo `CancelIoEx`/`GetOverlappedResult`, Named Pipe reutilizado com `PIPE_REJECT_REMOTE_CLIENTS` e SDDL mínima (`0x0012019b` sem fallback `IU`), prazo contra Slow-Loris e revogação automática de `SeProfileSingleProcessPrivilege` após uso.
+- **Criptografia e integridade:** rejeição de flags desconhecidas e separadores inválidos em `CryptoVault`, proteção contra reparse points/symlinks em arquivos sensíveis (`CryptoVault`, `SecureFolder`, `DduCleaner`, `StartupManager`), bloqueio contra downgrade em texto claro (`allowLegacyPlaintext: false`) em `ddu-job.json` e sanitização ampliada de `LegacySettingsMigration`.
+- **IPC, TOCTOU e carregamentos nativos:** resolução canônica via `GetFinalPathNameByHandleW` propagada em `VerifiedLaunch` (`AppUpdater`, `PresentMonTool`, `AmdChipset`, `DriverInstallers`, `CorsairSdk`), assinatura verificada em `ThgAgent.exe`, permissão reduzida a `ReadWrite` no Named Pipe C#, carregamento restrito a `System32` (`AmdAdlxBridge`, `NvDriverProfiles`, `Nvml`) e proteção contra fallback elevado indevido em `Unelevated`/`AppInstaller`/`WindowsTweaks`.
+- **Protocolos, rede, parsers e instalador:** TLS 1.2/1.3 e bloqueio de downgrade HTTPS→HTTP em `ResilientHttp`, verificação SHA-256 antes da extração com proteção anti-Zip-Slip/Zip-Bomb no `OpenRgbInstaller`/`CorsairSdkInstaller`, validação estrita de fabricante (*fail-closed*) em `SilentDriverInstaller`, anti-SSRF no Razer Chroma e limites de protocolo no OpenRGB, proteção contra smart-quote injection no PowerShell 5.1, profundidade máxima em `Vdf.Parse`, neutralização de CSV/Markdown/SIDs em diagnósticos, e endurecimento de caminhos no instalador Inno Setup (`{sys}`, `runasoriginaluser`), scripts `.bat` e workflow CI/CD.
+
 ## tHg Optimization 3.0.0
 
 **Avalonia 11 MVVM, Agente Nativo em Rust (`ThgAgent.exe`), Lab A/B em PresentMon e Segurança Shield Gamer (3.0.0)**

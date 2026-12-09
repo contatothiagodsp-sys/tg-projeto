@@ -35,7 +35,7 @@ internal static class Nvml
 
     public const int ClockGraphics = 0, ClockSm = 1, ClockMem = 2, ClockVideo = 3;
 
-    private const DllImportSearchPath NvmlPaths = DllImportSearchPath.System32 | DllImportSearchPath.SafeDirectories;
+    private const DllImportSearchPath NvmlPaths = DllImportSearchPath.System32;
 
     [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlInit_v2")] private static extern int nvmlInit();
     [DefaultDllImportSearchPaths(NvmlPaths), DllImport(Dll, EntryPoint = "nvmlDeviceGetCount_v2")] private static extern int nvmlDeviceGetCount(out uint count);

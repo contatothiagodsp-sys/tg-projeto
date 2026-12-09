@@ -18,7 +18,10 @@ internal sealed class LaunchRefusedException(string message, bool locked, Except
 /// </summary>
 internal static partial class VerifiedLaunch
 {
-    public static T Run<T>(string file, Action<FileStream> verify, Func<T> start, bool deleteRefused = true)
+    public static T Run<T>(string file, Action<FileStream> verify, Func<T> start, bool deleteRefused = true) =>
+        Run(file, (hold, _) => verify(hold), _ => start(), deleteRefused);
+
+    public static T Run<T>(string file, Action<FileStream, string> verify, Func<string, T> start, bool deleteRefused = true)
     {
         FileStream hold;
         try { hold = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read); }
@@ -30,9 +33,10 @@ internal static partial class VerifiedLaunch
         Exception? refusal;
         using (hold)
         {
-            try { verify(hold); refusal = null; }
+            string canonical = CanonicalPath(hold.SafeFileHandle, file);
+            try { verify(hold, canonical); refusal = null; }
             catch (Exception ex) { refusal = ex; }
-            if (refusal == null) return start();
+            if (refusal == null) return start(canonical);
         }
         bool transient = refusal is UnverifiableSignatureException;
         if (deleteRefused && !transient)
@@ -43,7 +47,10 @@ internal static partial class VerifiedLaunch
         throw new LaunchRefusedException(refusal.Message, locked: transient, refusal);
     }
 
-    public static async Task<T> RunAsync<T>(string file, Func<FileStream, Task> verifyAsync, Func<Task<T>> startAsync, bool deleteRefused = true)
+    public static Task<T> RunAsync<T>(string file, Func<FileStream, Task> verifyAsync, Func<Task<T>> startAsync, bool deleteRefused = true) =>
+        RunAsync(file, (hold, _) => verifyAsync(hold), _ => startAsync(), deleteRefused);
+
+    public static async Task<T> RunAsync<T>(string file, Func<FileStream, string, Task> verifyAsync, Func<string, Task<T>> startAsync, bool deleteRefused = true)
     {
         FileStream hold;
         try { hold = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read); }
@@ -55,9 +62,10 @@ internal static partial class VerifiedLaunch
         Exception? refusal;
         await using (hold)
         {
-            try { await verifyAsync(hold).ConfigureAwait(false); refusal = null; }
+            string canonical = CanonicalPath(hold.SafeFileHandle, file);
+            try { await verifyAsync(hold, canonical).ConfigureAwait(false); refusal = null; }
             catch (Exception ex) { refusal = ex; }
-            if (refusal == null) return await startAsync().ConfigureAwait(false);
+            if (refusal == null) return await startAsync(canonical).ConfigureAwait(false);
         }
         bool transient = refusal is UnverifiableSignatureException;
         if (deleteRefused && !transient)
@@ -71,16 +79,25 @@ internal static partial class VerifiedLaunch
     /// <summary>Caminho canônico do arquivo ligado diretamente ao handle aberto (resiste a hardlinks/junctions).</summary>
     public static string CanonicalPath(SafeFileHandle handle, string fallbackPath)
     {
-        Span<char> buf = stackalloc char[512];
+        char[] buf = new char[512];
         uint len = GetFinalPathNameByHandleW(handle, buf, (uint)buf.Length, 0);
-        if (len > 0 && len < buf.Length)
+        if (len >= buf.Length && len <= 32768)
         {
-            var span = buf[..(int)len];
-            if (span.StartsWith(@"\\?\UNC\")) return @"\\" + span[8..].ToString();
-            if (span.StartsWith(@"\\?\")) return span[4..].ToString();
-            return span.ToString();
+            char[] large = new char[len + 1];
+            uint len2 = GetFinalPathNameByHandleW(handle, large, (uint)large.Length, 0);
+            if (len2 > 0 && len2 < large.Length)
+                return StripWin32DevicePrefix(large.AsSpan(0, (int)len2));
         }
+        if (len > 0 && len < buf.Length)
+            return StripWin32DevicePrefix(buf.AsSpan(0, (int)len));
         return fallbackPath;
+    }
+
+    private static string StripWin32DevicePrefix(ReadOnlySpan<char> span)
+    {
+        if (span.StartsWith(@"\\?\UNC\")) return @"\\" + span[8..].ToString();
+        if (span.StartsWith(@"\\?\")) return span[4..].ToString();
+        return span.ToString();
     }
 
     /// <summary>SHA-256 lido pela própria trava, comparado com o esperado (hex, sem diferenciar maiúsculas).</summary>
@@ -93,5 +110,5 @@ internal static partial class VerifiedLaunch
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile, Span<char> lpszFilePath, uint cchFilePath, uint dwFlags);
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile, [Out] char[] lpszFilePath, uint cchFilePath, uint dwFlags);
 }

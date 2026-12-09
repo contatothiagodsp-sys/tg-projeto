@@ -198,6 +198,7 @@ public sealed class OpenRgbBackend : ILightBackend
         Str(r); Str(r);               // versão, serial
         _locationByName[name] = Str(r); // local: em USB, o caminho traz o VID (detecção do fabricante)
         int numModes = r.ReadUInt16();
+        if (numModes > 256) throw new IOException("número excessivo de modos no OpenRGB.");
         int active = r.ReadInt32();
         byte[]? activeBytes = null;
         var modes = new List<OrgbMode>();
@@ -216,21 +217,25 @@ public sealed class OpenRgbBackend : ILightBackend
             uint colorMode = r.ReadUInt32();                          // modo de cor
             int ncAt = (int)ms.Position - start;
             int nc = r.ReadUInt16();
+            if (nc > 1024) throw new IOException("número excessivo de cores no modo OpenRGB.");
             r.ReadBytes(nc * 4);
             var bytes = data[start..(int)ms.Position];
             modes.Add(new OrgbMode(m, modeName, colorMode, brAt, brMax, ncAt, nc, bytes));
             if (m == active) activeBytes = bytes;
         }
         int numZones = r.ReadUInt16();
+        if (numZones > 256) throw new IOException("número excessivo de zonas no OpenRGB.");
         var zones = new List<(string, int, int)>();
         for (int z = 0; z < numZones; z++)
         {
             string zoneName = Str(r); int zoneType = r.ReadInt32(); r.ReadUInt32(); r.ReadUInt32();  // nome, tipo, LEDs mín/máx
             zones.Add((zoneName, (int)r.ReadUInt32(), zoneType));                                     // LEDs
             int matrixLen = r.ReadUInt16();
+            if (matrixLen > 65535) throw new IOException("matriz de zona inválida no OpenRGB.");
             if (matrixLen > 0) r.ReadBytes(matrixLen);
         }
         int numLeds = r.ReadUInt16();
+        if (numLeds > 16384) throw new IOException("número excessivo de LEDs no OpenRGB.");
         return (name, vendor, devType, numLeds, active, activeBytes, modes, zones);
     }
 
@@ -242,6 +247,8 @@ public sealed class OpenRgbBackend : ILightBackend
     /// <summary>Abre o socket, negocia o protocolo e lê todos os controladores. Chame com _wire travado.</summary>
     private List<(int Index, string Name, string Vendor, int Type, int Leds, int Active, byte[]? ModeBytes, List<OrgbMode> Modes, List<(string Name, int Leds, int Type)> Zones)> Handshake()
     {
+        if (!IsAllowedOpenRgbHost(_host) || _port is < 1 or > 65535)
+            throw new InvalidOperationException("Host ou porta do OpenRGB fora do intervalo local permitido.");
         var tcp = new TcpClient { NoDelay = true };
         using (var cts = new CancellationTokenSource(2000))
             try { tcp.ConnectAsync(_host, _port, cts.Token).AsTask().GetAwaiter().GetResult(); }
@@ -261,6 +268,7 @@ public sealed class OpenRgbBackend : ILightBackend
 
         WriteUnlocked(0, ReqControllerCount, Array.Empty<byte>());
         int count = (int)BitConverter.ToUInt32(ReadType(ReqControllerCount), 0);
+        if ((uint)count > 128) throw new IOException("número excessivo de controladores no OpenRGB.");
         var list = new List<(int, string, string, int, int, int, byte[]?, List<OrgbMode>, List<(string, int, int)>)>();
         for (int i = 0; i < count; i++)
         {
@@ -323,6 +331,11 @@ public sealed class OpenRgbBackend : ILightBackend
             return 1;
         }
     }
+
+    private static bool IsAllowedOpenRgbHost(string? host) =>
+        !string.IsNullOrWhiteSpace(host)
+        && (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip)));
 
     /// <summary>Conecta e lista os aparelhos. A conversa com o servidor é síncrona com timeout: chame por Task.Run.</summary>
     public Task<(List<LightDevice> Devices, string Status)> ConnectAsync(string host, int port)
@@ -484,9 +497,26 @@ public sealed class OpenRgbBackend : ILightBackend
 // =====================================================================================================================
 public sealed class RazerChromaBackend : ILightBackend
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+    })
+    { Timeout = TimeSpan.FromSeconds(3) };
     private string? _uri;
     private int _errors;
+
+    internal static bool IsValidSessionUri(string? candidate, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? normalized)
+    {
+        normalized = null;
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var u)) return false;
+        if (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps) return false;
+        if (!string.IsNullOrEmpty(u.UserInfo)) return false;
+        if (!(u.IsLoopback || u.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))) return false;
+        if (u.Port is <= 0 or > 65535) return false;
+        normalized = candidate!.TrimEnd('/');
+        return true;
+    }
 
     private static readonly (string Key, string Name)[] Kinds =
     {
@@ -511,7 +541,8 @@ public sealed class RazerChromaBackend : ILightBackend
         });
         using var resp = await Http.PostAsync("http://localhost:54235/razer/chromasdk", new StringContent(body, Encoding.UTF8, "application/json"));
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        return doc.RootElement.TryGetProperty("uri", out var u) ? u.GetString() : null;
+        string? raw = doc.RootElement.TryGetProperty("uri", out var u) ? u.GetString() : null;
+        return IsValidSessionUri(raw, out var safe) ? safe : null;
     }
 
     public async Task<(List<LightDevice> Devices, string Status)> ConnectAsync()

@@ -55,6 +55,8 @@ public static class PresentMonTool
             }
             if (!BinaryTrust.Sha256(tmp).Equals(Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("O PresentMon baixado não confere com o original (SHA-256 diferente). Nada foi executado.");
+            if (File.Exists(ExePath) && DduCleaner.PassesThroughReparse(ExePath))
+                throw new InvalidDataException("O destino do PresentMon passa por um atalho/reparse não confiável.");
             File.Move(tmp, ExePath, overwrite: true);
         }
         finally
@@ -71,18 +73,29 @@ public static class PresentMonTool
     {
         await EnsureAsync(ct);
         int seconds = Math.Clamp((int)Math.Round(duration.TotalSeconds), 5, 600);
-        var psi = new ProcessStartInfo(ExePath)
-        {
-            Arguments = $"--process_id {pid} --output_stdout --no_console_stats --session_name {SessionName} --stop_existing_session " +
-                        $"--timed {seconds} --terminate_after_timed",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
         using var proc = VerifiedLaunch.Run(ExePath,
-            hold => VerifiedLaunch.CheckSha256(hold, Sha256, "O PresentMon salvo foi alterado (SHA-256 diferente). Ele foi apagado e nada rodou."),
-            () => Process.Start(psi) ?? throw new InvalidOperationException("O Windows não iniciou o PresentMon."));
+            (hold, _) => VerifiedLaunch.CheckSha256(hold, Sha256, "O PresentMon salvo foi alterado (SHA-256 diferente). Ele foi apagado e nada rodou."),
+            canonical =>
+            {
+                var psi = new ProcessStartInfo(canonical)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                psi.ArgumentList.Add("--process_id");
+                psi.ArgumentList.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                psi.ArgumentList.Add("--output_stdout");
+                psi.ArgumentList.Add("--no_console_stats");
+                psi.ArgumentList.Add("--session_name");
+                psi.ArgumentList.Add(SessionName);
+                psi.ArgumentList.Add("--stop_existing_session");
+                psi.ArgumentList.Add("--timed");
+                psi.ArgumentList.Add(seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                psi.ArgumentList.Add("--terminate_after_timed");
+                return Process.Start(psi) ?? throw new InvalidOperationException("O Windows não iniciou o PresentMon.");
+            });
 
         var frames = new List<PresentMonFrame>(seconds * 240);
         string app = "";

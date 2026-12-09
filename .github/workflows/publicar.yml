@@ -26,6 +26,8 @@ jobs:
       SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@v5
         with:
@@ -56,9 +58,9 @@ jobs:
       - name: Testar e compilar Rust daemon (ThgAgent.exe)
         shell: pwsh
         run: |
-          cargo test --manifest-path agent-rs/Cargo.toml
+          cargo test --locked --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --manifest-path agent-rs/Cargo.toml
+          cargo build --release --locked --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # O build.yml não roda na main: é aqui que um teste quebrado impede a release (e o auto-update) de sair.
@@ -139,6 +141,7 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DAppVersion=$env:APPVER" "/DSourceDir=..\dist-app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -241,7 +244,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/tHgOptimization-Setup.exe tHgOptimization-portatil.zip dist/tHgOptimization.exe --title "tHg Optimization $env:GITHUB_REF_NAME" --generate-notes --latest=false
+          $tagFiles = @('dist/tHgOptimization-Setup.exe', 'tHgOptimization-portatil.zip', 'dist/tHgOptimization.exe', 'SHA256SUMS.txt')
+          if (Test-Path sbom/tHgOptimization-sbom.json) { $tagFiles += 'sbom/tHgOptimization-sbom.json' }
+          gh release create $env:GITHUB_REF_NAME @tagFiles --title "tHg Optimization $env:GITHUB_REF_NAME" --generate-notes --latest=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Roda mesmo se algum passo anterior falhar: o certificado nunca fica no disco.
       - name: Apagar o certificado

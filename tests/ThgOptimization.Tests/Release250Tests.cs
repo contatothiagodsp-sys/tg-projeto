@@ -152,11 +152,10 @@ public class Release250Tests : IDisposable
         File.WriteAllBytes(jobPath, raw);
         Assert.Null(DduCleaner.LoadJob(jobPath, vault));
 
-        // Retrocompatibilidade com arquivo JSON legado em texto claro
+        // Tentativa de downgrade para arquivo JSON em texto claro deve ser recusada (sem bypass de AEAD)
         File.WriteAllText(jobPath, JsonSerializer.Serialize(job));
         var legacy = DduCleaner.LoadJob(jobPath, vault);
-        Assert.NotNull(legacy);
-        Assert.Equal(VideoVendor.Nvidia, legacy!.Vendor);
+        Assert.Null(legacy);
     }
 
     [Fact]

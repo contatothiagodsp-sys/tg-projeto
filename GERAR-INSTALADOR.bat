@@ -26,8 +26,8 @@ if not exist "%~dp0src\ThgOptimization.Avalonia\ThgOptimization.Avalonia.csproj"
     exit /b 1
 )
 
-where winget >nul 2>&1
-if errorlevel 1 (
+set "WINGET=%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe"
+if not exist "%WINGET%" (
     echo O winget nao foi encontrado. Atualize o "Instalador de Aplicativo" pela Microsoft Store e rode de novo.
     start ms-windows-store://pdp/?productid=9NBLGGH4NNS1
     pause
@@ -36,10 +36,10 @@ if errorlevel 1 (
 
 set "DOTNET=%ProgramFiles%\dotnet\dotnet.exe"
 
-"%DOTNET%" --list-sdks 2>nul | findstr /b "10." >nul
+"%DOTNET%" --list-sdks 2>nul | "%SystemRoot%\System32\findstr.exe" /b "10." >nul
 if errorlevel 1 (
     echo [1/3] Instalando o .NET 10 SDK - so na primeira vez, alguns minutos...
-    winget install --id Microsoft.DotNet.SDK.10 -e --accept-package-agreements --accept-source-agreements
+    "%WINGET%" install --id Microsoft.DotNet.SDK.10 --source winget -e --accept-package-agreements --accept-source-agreements
 ) else (
     echo [1/3] .NET 10 SDK ja instalado.
 )
@@ -49,7 +49,7 @@ set "ISCC="
 call :findiscc
 if not defined ISCC (
     echo [2/3] Instalando o Inno Setup 6 - so na primeira vez...
-    winget install --id JRSoftware.InnoSetup -e --accept-package-agreements --accept-source-agreements
+    "%WINGET%" install --id JRSoftware.InnoSetup --source winget -e --accept-package-agreements --accept-source-agreements
     call :findiscc
 ) else (
     echo [2/3] Inno Setup ja instalado.
@@ -64,10 +64,10 @@ if not exist "%DOTNET%" (
 set "PATH=%ProgramFiles%\dotnet;%PATH%"
 
 echo [3/3] Compilando e montando o instalador...
-taskkill /f /im tHgOptimization.exe >nul 2>&1
-taskkill /f /im ThgAgent.exe >nul 2>&1
-where cargo >nul 2>nul && (
-    cargo build --release --manifest-path "%~dp0agent-rs\Cargo.toml" || exit /b 1
+"%SystemRoot%\System32\taskkill.exe" /f /im tHgOptimization.exe >nul 2>&1
+"%SystemRoot%\System32\taskkill.exe" /f /im ThgAgent.exe >nul 2>&1
+"%SystemRoot%\System32\where.exe" /q cargo && (
+    cargo build --release --locked --manifest-path "%~dp0agent-rs\Cargo.toml" || exit /b 1
 )
 "%DOTNET%" publish "%~dp0src\ThgOptimization.Avalonia\ThgOptimization.Avalonia.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist -nologo -v q
 if errorlevel 1 (
@@ -96,7 +96,7 @@ if exist "%~dp0agent-rs\target\release\ThgAgent.exe" copy /y "%~dp0agent-rs\targ
 echo Montando o instalador com: %ISCC%
 rem Versao do instalador = Version de Directory.Build.props (fica sempre igual a do app)
 set "APPVER="
-for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "([xml](Get-Content 'Directory.Build.props')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"`) do set "APPVER=%%v"
+for /f "usebackq delims=" %%v in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "([xml](Get-Content 'Directory.Build.props')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"`) do set "APPVER=%%v"
 set "VERARG="
 if defined APPVER set "VERARG=/DAppVersion=%APPVER%"
 "%ISCC%" /Q installer\tHgOptimization.iss /DSourceDir=..\dist-app %VERARG%
@@ -119,5 +119,4 @@ exit /b 0
 for %%P in ("%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" "%ProgramFiles%\Inno Setup 6\ISCC.exe" "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe") do (
     if not defined ISCC if exist "%%~P" set "ISCC=%%~P"
 )
-if not defined ISCC for /f "delims=" %%P in ('where ISCC.exe 2^>nul') do if not defined ISCC set "ISCC=%%P"
 exit /b 0

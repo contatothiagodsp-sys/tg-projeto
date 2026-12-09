@@ -112,17 +112,18 @@ public static class OpenRgbInstaller
                 }
             }
 
+            progress("Verificando integridade do pacote…");
+            await VerifyOptionalReleaseSha256Async(url, zipPath, name, ct);
+
             progress("Instalando o OpenRGB…");
             // Extrai dentro da pasta protegida pelo ACL do sistema (SecureFolder).
             string staging = TargetDir + ".novo";
             if (Directory.Exists(staging) && !DduCleaner.PassesThroughReparse(staging)) Directory.Delete(staging, true);
             Extract(zipPath, staging);
             string exe = Path.Combine(staging, "OpenRGB.exe");
-            if (!File.Exists(exe)) throw new InvalidOperationException("O pacote baixado não tem o OpenRGB.exe.");
-            progress("Verificando integridade do pacote…");
+            if (!File.Exists(exe) || DduCleaner.PassesThroughReparse(exe)) throw new InvalidOperationException("O pacote baixado não tem um OpenRGB.exe válido.");
             using (var fs = File.OpenRead(exe))
                 if (fs.Length < 1_000_000 || fs.ReadByte() != 'M' || fs.ReadByte() != 'Z') throw new InvalidOperationException("O OpenRGB.exe baixado não é um programa válido.");
-            await VerifyOptionalReleaseSha256Async(url, zipPath, name, ct);
 
             if (Directory.Exists(TargetDir) && !DduCleaner.PassesThroughReparse(TargetDir)) Directory.Delete(TargetDir, true);
             Directory.Move(staging, TargetDir);
@@ -141,10 +142,13 @@ public static class OpenRgbInstaller
         {
             string shaUrl = zipUrl + ".sha256";
             using var resp = await Http.GetAsync(shaUrl, ct);
-            if (!resp.IsSuccessStatusCode) return;
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return;
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidDataException($"Falha ao consultar SHA-256 de {assetName} (HTTP {(int)resp.StatusCode}).");
             string body = (await resp.Content.ReadAsStringAsync(ct)).Trim();
             string expected = body.Split(' ', '\t', '\r', '\n')[0];
-            if (expected.Length != 64) return;
+            if (!Infrastructure.BinaryTrust.IsSha256Hex(expected))
+                throw new InvalidDataException($"Formato de SHA-256 inválido para {assetName}: arquivo rejeitado por segurança.");
             string actual = Infrastructure.BinaryTrust.Sha256(zipPath);
             if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Falha na verificação SHA-256 de {assetName}: arquivo rejeitado por segurança.");
@@ -156,20 +160,48 @@ public static class OpenRgbInstaller
     /// <summary>Extrai tirando a pasta raiz do pacote ("OpenRGB Windows 64-bit\"), sem deixar nada sair do destino.</summary>
     private static void Extract(string zipPath, string dest)
     {
+        const int maxEntries = 2048;
+        const long maxEntryBytes = 64L * 1024 * 1024;
+        const long maxTotalBytes = 256L * 1024 * 1024;
+
         using var zip = ZipFile.OpenRead(zipPath);
         var files = zip.Entries.Where(e => e.Name.Length > 0).ToList();
+        if (files.Count > maxEntries)
+            throw new InvalidDataException("Pacote do OpenRGB contém entradas em excesso.");
         string prefix = "";
         var exeEntry = files.FirstOrDefault(e => e.Name.Equals("OpenRGB.exe", StringComparison.OrdinalIgnoreCase));
         if (exeEntry != null) prefix = exeEntry.FullName[..^exeEntry.Name.Length];
 
         string root = Path.GetFullPath(dest) + Path.DirectorySeparatorChar;
+        long totalWritten = 0;
+        byte[] buf = new byte[81920];
         foreach (var e in files)
         {
             if (!e.FullName.StartsWith(prefix, StringComparison.Ordinal)) continue;
-            string outPath = Path.GetFullPath(Path.Combine(dest, e.FullName[prefix.Length..]));
-            if (!outPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
-            Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
-            e.ExtractToFile(outPath, true);
+            string rel = e.FullName[prefix.Length..];
+            if (Path.IsPathRooted(rel))
+                throw new InvalidDataException("Entrada do ZIP com caminho absoluto recusada.");
+            string outPath = Path.GetFullPath(Path.Combine(dest, rel));
+            if (!outPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Entrada do ZIP fora da pasta de destino (Zip Slip) recusada.");
+            if (e.Length > maxEntryBytes)
+                throw new InvalidDataException("Entrada do ZIP excede o limite individual de tamanho.");
+            string parentDir = Path.GetDirectoryName(outPath)!;
+            Directory.CreateDirectory(parentDir);
+            if (DduCleaner.PassesThroughReparse(parentDir))
+                throw new InvalidDataException("Pasta de extração atravessa um reparse point.");
+            using var src = e.Open();
+            using var dst = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            long entryWritten = 0;
+            int n;
+            while ((n = src.Read(buf, 0, buf.Length)) > 0)
+            {
+                entryWritten += n;
+                totalWritten += n;
+                if (entryWritten > maxEntryBytes || totalWritten > maxTotalBytes)
+                    throw new InvalidDataException("Conteúdo descompactado do OpenRGB excede o limite de segurança.");
+                dst.Write(buf, 0, n);
+            }
         }
     }
 }

@@ -100,6 +100,8 @@ public sealed class CryptoVault : IDisposable
 
             Directory.CreateDirectory(_directory);
             string keyPath = Path.Combine(_directory, "vault.key");
+            if (File.Exists(keyPath) && new FileInfo(keyPath).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new CryptographicException("A chave do cofre (vault.key) é um atalho/reparse point e foi recusada.");
             byte[] entropy = Encoding.UTF8.GetBytes("tHgOptimization.CryptoVault.v1|" + _userSid);
 
             using var crossMutex = AcquireCrossProcessMutex(_keyMutexName);
@@ -189,6 +191,8 @@ public sealed class CryptoVault : IDisposable
 
     private ReadOnlySpan<byte> FormatAad(VaultPurpose purpose, string contextName, ReadOnlySpan<byte> header, Span<byte> scratch)
     {
+        if (contextName.IndexOfAny(['|', '\0']) >= 0)
+            throw new ArgumentException("Nome de contexto inválido para AAD do cofre.", nameof(contextName));
         if (Utf8.TryWrite(scratch, CultureInfo.InvariantCulture, $"THGV1|{purpose}|{contextName}|{_userSid}", out int len))
         {
             if (header.IsEmpty) return scratch[..len];
@@ -226,6 +230,8 @@ public sealed class CryptoVault : IDisposable
 
     private byte[] BuildAad(VaultPurpose purpose, string contextName, ReadOnlySpan<byte> header = default)
     {
+        if (contextName.IndexOfAny(['|', '\0']) >= 0)
+            throw new ArgumentException("Nome de contexto inválido para AAD do cofre.", nameof(contextName));
         byte[] prefix = Encoding.UTF8.GetBytes($"THGV1|{purpose}|{contextName}|{_userSid}");
         if (header.IsEmpty) return prefix;
         byte[] combined = new byte[prefix.Length + 1 + header.Length];
@@ -280,6 +286,8 @@ public sealed class CryptoVault : IDisposable
         {
             int headerLen = Magic.Length + 2;
             byte flags = blob[5];
+            if ((flags & ~FlagHeaderInAad) != 0)
+                throw new CryptographicException("Cabeçalho do cofre com flags inválidas.");
             Span<byte> aadScratch = stackalloc byte[256];
             ReadOnlySpan<byte> aad = FormatAad(purpose, contextName, (flags & FlagHeaderInAad) != 0 ? blob[..headerLen] : default, aadScratch);
             ReadOnlySpan<byte> nonce = blob.Slice(headerLen, NonceSize);
@@ -299,6 +307,8 @@ public sealed class CryptoVault : IDisposable
 
     public void WriteJsonAtomic<T>(string path, T value, VaultPurpose purpose, JsonSerializerOptions options, bool keepBackup = false, string? contextName = null)
     {
+        if (File.Exists(path) && new FileInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new UnauthorizedAccessException($"O arquivo {Path.GetFileName(path)} é um atalho/reparse point e foi recusado.");
         string dir = Path.GetDirectoryName(path) ?? _directory;
         Directory.CreateDirectory(dir);
         string aadName = string.IsNullOrWhiteSpace(contextName) ? Path.GetFileName(path) : contextName;
@@ -307,11 +317,18 @@ public sealed class CryptoVault : IDisposable
         CryptographicOperations.ZeroMemory(jsonBytes);
 
         string tmp = path + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-        WriteAllBytesThrough(tmp, encrypted);
-        if (keepBackup && File.Exists(path))
-            File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
-        else
-            File.Move(tmp, path, overwrite: true);
+        try
+        {
+            WriteAllBytesThrough(tmp, encrypted);
+            if (keepBackup && File.Exists(path))
+                File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
+            else
+                File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { }
+        }
     }
 
     public VaultReadResult<T> ReadJsonCompat<T>(string path, VaultPurpose purpose, JsonSerializerOptions options, string? contextName = null, bool allowLegacyPlaintext = true)

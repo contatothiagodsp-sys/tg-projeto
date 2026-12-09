@@ -72,7 +72,7 @@ public sealed class Milestone5AgentIpcTests
             var status = await AgentClient.GetStatusAsync(pipe);
             Assert.NotNull(status);
             Assert.True(status!.Ok);
-            Assert.Equal("3.0.0", status.Status?.Version);
+            Assert.Equal(AppUpdater.Current.ToString(3), status.Status?.Version);
 
             var showOv = await AgentClient.SetOverlayVisibleAsync(true, pipe);
             Assert.NotNull(showOv);

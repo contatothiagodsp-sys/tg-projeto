@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
@@ -22,13 +23,13 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
 };
 
 pub const DEFAULT_PIPE_NAME: &str = "tHgOptimization.Agent.v2";
@@ -90,10 +91,20 @@ impl AgentResponse {
     }
 }
 
+fn is_valid_sid(sid: &str) -> bool {
+    sid.starts_with("S-1-")
+        && sid.len() >= 6
+        && sid.len() <= 128
+        && sid[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+}
+
 pub fn build_sddl_for_current_user(user_sid: Option<&str>) -> String {
     match user_sid {
-        Some(sid) if !sid.is_empty() => format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"),
-        _ => "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)".to_string(),
+        Some(sid) if is_valid_sid(sid) => {
+            // Least privilege for the user client: Read/Write/Sync without WRITE_DAC/WRITE_OWNER/FILE_CREATE_PIPE_INSTANCE.
+            format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019b;;;{sid})")
+        }
+        _ => "D:P(A;;GA;;;SY)(A;;GA;;;BA)".to_string(),
     }
 }
 
@@ -135,6 +146,12 @@ fn current_user_sid_string() -> Option<String> {
 }
 
 pub fn serve(pipe_name: &str, state: &Arc<AppState>) -> std::io::Result<()> {
+    if !crate::is_valid_pipe_name(pipe_name) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Nome de pipe inválido.",
+        ));
+    }
     let full_pipe = format!(r"\\.\pipe\{pipe_name}");
     let pipe_wide: Vec<u16> = full_pipe.encode_utf16().chain(std::iter::once(0)).collect();
     let sddl = build_sddl_for_current_user(current_user_sid_string().as_deref());
@@ -157,39 +174,42 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>) -> std::io::Result<()> {
         bInheritHandle: false.into(),
     };
 
-    while !state.shutdown.load(Ordering::Relaxed) {
-        let pipe = unsafe {
-            CreateNamedPipeW(
-                PCWSTR(pipe_wide.as_ptr()),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                MAX_MESSAGE_BYTES as u32,
-                MAX_MESSAGE_BYTES as u32,
-                PIPE_IO_TIMEOUT_MS,
-                Some(&sa),
-            )
-        };
-        if pipe.is_invalid() {
-            break;
-        }
-
-        let connected = wait_connect(pipe, PIPE_IO_TIMEOUT_MS, state);
-        if connected {
-            handle_connection(pipe, state);
-        }
-
-        unsafe {
-            let _ = FlushFileBuffers(pipe);
-            let _ = DisconnectNamedPipe(pipe);
-            let _ = CloseHandle(pipe);
-        }
-    }
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(pipe_wide.as_ptr()),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            MAX_MESSAGE_BYTES as u32,
+            MAX_MESSAGE_BYTES as u32,
+            PIPE_IO_TIMEOUT_MS,
+            Some(&sa),
+        )
+    };
 
     unsafe {
         if !sd.0.is_null() {
             let _ = LocalFree(HLOCAL(sd.0));
         }
+    }
+
+    if pipe.is_invalid() {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    while !state.shutdown.load(Ordering::Relaxed) {
+        let connected = wait_connect(pipe, PIPE_IO_TIMEOUT_MS, state);
+        if connected {
+            handle_connection(pipe, state);
+            unsafe {
+                let _ = FlushFileBuffers(pipe);
+                let _ = DisconnectNamedPipe(pipe);
+            }
+        }
+    }
+
+    unsafe {
+        let _ = CloseHandle(pipe);
     }
     Ok(())
 }
@@ -220,6 +240,8 @@ fn wait_connect(pipe: HANDLE, poll_ms: u32, state: &Arc<AppState>) -> bool {
         loop {
             if state.shutdown.load(Ordering::Relaxed) {
                 let _ = CancelIoEx(pipe, Some(&ov));
+                let mut dummy = 0u32;
+                let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
                 let _ = CloseHandle(ev);
                 return false;
             }
@@ -236,6 +258,7 @@ fn wait_connect(pipe: HANDLE, poll_ms: u32, state: &Arc<AppState>) -> bool {
 fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
     let mut buf = [0u8; MAX_MESSAGE_BYTES + 1];
     let mut filled = 0usize;
+    let deadline = Instant::now() + Duration::from_millis(PIPE_IO_TIMEOUT_MS as u64);
     unsafe {
         let Ok(ev) = CreateEventW(None, true, false, None) else {
             return Err("Falha de evento no pipe.");
@@ -244,6 +267,12 @@ fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
             if filled >= MAX_MESSAGE_BYTES {
                 break Err("Requisição excedeu 16 KB.");
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err("Timeout lendo do pipe.");
+            }
+            let wait_ms = remaining.as_millis().min(PIPE_IO_TIMEOUT_MS as u128) as u32;
+            let _ = ResetEvent(ev);
             let mut ov = OVERLAPPED {
                 hEvent: ev,
                 ..Default::default()
@@ -255,8 +284,10 @@ fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
             if call.is_err() {
                 let err = GetLastError();
                 if err == ERROR_IO_PENDING {
-                    if WaitForSingleObject(ev, PIPE_IO_TIMEOUT_MS) != WAIT_OBJECT_0 {
+                    if WaitForSingleObject(ev, wait_ms) != WAIT_OBJECT_0 {
                         let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
                         break Err("Timeout lendo do pipe.");
                     }
                     if GetOverlappedResult(pipe, &ov, &mut n, false).is_err() {
@@ -287,22 +318,45 @@ fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
 }
 
 fn write_all_overlapped(pipe: HANDLE, bytes: &[u8]) {
+    let deadline = Instant::now() + Duration::from_millis(PIPE_IO_TIMEOUT_MS as u64);
     unsafe {
         let Ok(ev) = CreateEventW(None, true, false, None) else {
             return;
         };
-        let mut ov = OVERLAPPED {
-            hEvent: ev,
-            ..Default::default()
-        };
-        let mut written = 0u32;
-        let res = WriteFile(pipe, Some(bytes), Some(&mut written), Some(&mut ov));
-        if res.is_err() && GetLastError() == ERROR_IO_PENDING {
-            if WaitForSingleObject(ev, PIPE_IO_TIMEOUT_MS) == WAIT_OBJECT_0 {
-                let _ = GetOverlappedResult(pipe, &ov, &mut written, false);
-            } else {
-                let _ = CancelIoEx(pipe, Some(&ov));
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
             }
+            let wait_ms = remaining.as_millis().min(PIPE_IO_TIMEOUT_MS as u128) as u32;
+            let _ = ResetEvent(ev);
+            let mut ov = OVERLAPPED {
+                hEvent: ev,
+                ..Default::default()
+            };
+            let mut written = 0u32;
+            let res = WriteFile(pipe, Some(&bytes[offset..]), Some(&mut written), Some(&mut ov));
+            if res.is_err() {
+                if GetLastError() == ERROR_IO_PENDING {
+                    if WaitForSingleObject(ev, wait_ms) == WAIT_OBJECT_0 {
+                        if GetOverlappedResult(pipe, &ov, &mut written, false).is_err() {
+                            break;
+                        }
+                    } else {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if written == 0 {
+                break;
+            }
+            offset += written as usize;
         }
         let _ = CloseHandle(ev);
     }
@@ -486,6 +540,21 @@ mod tests {
     }
 
     #[test]
+    fn sddl_never_grants_iu_or_ga_to_user() {
+        let none_sddl = build_sddl_for_current_user(None);
+        assert!(!none_sddl.contains("IU"));
+        assert!(!none_sddl.contains("WD"));
+        assert_eq!(none_sddl, "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+
+        let bad_sddl = build_sddl_for_current_user(Some("S-1-5-21)(A;;GA;;;WD"));
+        assert_eq!(bad_sddl, "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+
+        let user_sddl = build_sddl_for_current_user(Some("S-1-5-21-1000"));
+        assert!(user_sddl.contains("(A;;0x0012019b;;;S-1-5-21-1000)"));
+        assert!(!user_sddl.contains("(A;;GA;;;S-1-5-21-1000)"));
+    }
+
+    #[test]
     fn ping_and_status_succeed() {
         let state = AppState::new();
         let ping = parse_and_dispatch(br#"{"command":"ping"}"#, &state).unwrap();
@@ -494,6 +563,6 @@ mod tests {
 
         let status = parse_and_dispatch(br#"{"command":"status"}"#, &state).unwrap();
         assert!(status.ok);
-        assert_eq!(status.status.unwrap().version, "3.0.0");
+        assert_eq!(status.status.unwrap().version, env!("CARGO_PKG_VERSION"));
     }
 }

@@ -1,8 +1,10 @@
 use serde::Serialize;
 use std::ffi::{c_char, c_void};
 use windows::core::{s, w};
-use windows::Win32::Foundation::FreeLibrary;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::Foundation::{FreeLibrary, HANDLE};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +35,7 @@ unsafe fn proc_fn(h: windows::Win32::Foundation::HMODULE, name: *const c_char) -
 
 pub fn sample_gpu() -> Option<NvmlGpuSample> {
     unsafe {
-        let lib = LoadLibraryW(w!("nvml.dll")).ok()?;
+        let lib = LoadLibraryExW(w!("nvml.dll"), HANDLE::default(), LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let res = (|| {
             let init: FnInit = std::mem::transmute(proc_fn(lib, s!("nvmlInit_v2").as_ptr() as *const c_char)?);
             let shutdown: FnShutdown = std::mem::transmute(proc_fn(lib, s!("nvmlShutdown").as_ptr() as *const c_char)?);

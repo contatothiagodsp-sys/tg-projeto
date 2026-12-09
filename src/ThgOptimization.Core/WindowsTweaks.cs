@@ -434,8 +434,18 @@ public static partial class WindowsTweaks
                              "if ($p) { Add-AppxPackage -Register (Join-Path $p.InstallLocation 'AppXManifest.xml') -DisableDevelopmentMode }", 180_000);
             string winget = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe");
             if (!WidgetsAppInstalled() && System.IO.File.Exists(winget))
-                SecurityAudit.Run(winget,
-                                  "install --id 9MSSGKG348SP -s msstore --silent --accept-package-agreements --accept-source-agreements", 300_000);
+            {
+                try
+                {
+                    AppInstaller.VerifyWingetBinary(winget);
+                    const string wingetArgs = "install --id 9MSSGKG348SP -s msstore --silent --accept-package-agreements --accept-source-agreements";
+                    if (SecureFolder.IsElevated)
+                        Unelevated.TryStart(winget, wingetArgs, null).Process?.Dispose();
+                    else
+                        SecurityAudit.Run(winget, wingetArgs, 300_000);
+                }
+                catch { }
+            }
         }
     }
 

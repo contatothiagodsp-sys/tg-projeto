@@ -68,7 +68,7 @@ pub fn read_nvme_drive(drive_index: u32) -> Option<NvmeSmartInfo> {
     unsafe {
         let h = CreateFileW(
             PCWSTR(wide.as_ptr()),
-            0x8000_0000, // GENERIC_READ
+            0, // IOCTL_STORAGE_QUERY_PROPERTY requires no read/write access
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
             OPEN_EXISTING,
@@ -79,24 +79,28 @@ pub fn read_nvme_drive(drive_index: u32) -> Option<NvmeSmartInfo> {
 
         const HEADER: usize = 48;
         const LOG_LEN: usize = 512;
-        let mut buf = [0u8; HEADER + LOG_LEN];
-        buf[0..4].copy_from_slice(&49u32.to_le_bytes()); // StorageDeviceProtocolSpecificProperty
-        buf[4..8].copy_from_slice(&0u32.to_le_bytes());  // PropertyStandardQuery
-        buf[8..12].copy_from_slice(&3u32.to_le_bytes()); // ProtocolTypeNvme
-        buf[12..16].copy_from_slice(&2u32.to_le_bytes()); // NVMeDataTypeLogPage
-        buf[16..20].copy_from_slice(&2u32.to_le_bytes()); // SMART Log Page 0x02
-        buf[20..24].copy_from_slice(&0u32.to_le_bytes());
-        buf[24..28].copy_from_slice(&40u32.to_le_bytes()); // ProtocolDataOffset
-        buf[28..32].copy_from_slice(&(LOG_LEN as u32).to_le_bytes());
+        #[repr(C, align(8))]
+        struct AlignedBuf([u8; HEADER + LOG_LEN]);
+        let mut buf = AlignedBuf([0u8; HEADER + LOG_LEN]);
+        buf.0[0..4].copy_from_slice(&49u32.to_le_bytes()); // StorageDeviceProtocolSpecificProperty
+        buf.0[4..8].copy_from_slice(&0u32.to_le_bytes());  // PropertyStandardQuery
+        buf.0[8..12].copy_from_slice(&3u32.to_le_bytes()); // ProtocolTypeNvme
+        buf.0[12..16].copy_from_slice(&2u32.to_le_bytes()); // NVMeDataTypeLogPage
+        buf.0[16..20].copy_from_slice(&2u32.to_le_bytes()); // SMART Log Page 0x02
+        buf.0[20..24].copy_from_slice(&0u32.to_le_bytes());
+        buf.0[24..28].copy_from_slice(&40u32.to_le_bytes()); // ProtocolDataOffset
+        buf.0[28..32].copy_from_slice(&(LOG_LEN as u32).to_le_bytes());
 
         let mut returned = 0u32;
+        let buf_len = buf.0.len() as u32;
+        let ptr = buf.0.as_mut_ptr() as *mut c_void;
         let ok = DeviceIoControl(
             h,
             IOCTL_STORAGE_QUERY_PROPERTY,
-            Some(buf.as_ptr() as *const c_void),
-            buf.len() as u32,
-            Some(buf.as_mut_ptr() as *mut c_void),
-            buf.len() as u32,
+            Some(ptr as *const c_void),
+            buf_len,
+            Some(ptr),
+            buf_len,
             Some(&mut returned),
             None,
         )
@@ -105,13 +109,14 @@ pub fn read_nvme_drive(drive_index: u32) -> Option<NvmeSmartInfo> {
         if !ok || (returned as usize) < HEADER + 176 {
             return None;
         }
-        let off = u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]) as usize;
-        let len = u32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]) as usize;
+        let off = u32::from_le_bytes([buf.0[24], buf.0[25], buf.0[26], buf.0[27]]) as usize;
+        let len = u32::from_le_bytes([buf.0[28], buf.0[29], buf.0[30], buf.0[31]]) as usize;
         let start = 8usize.saturating_add(off);
-        if len < 176 || start.saturating_add(len) > buf.len() {
+        let valid_end = (returned as usize).min(buf.0.len());
+        if len < 176 || start.saturating_add(len) > valid_end {
             return None;
         }
-        parse_nvme_health_log(drive_index, &buf[start..start + len])
+        parse_nvme_health_log(drive_index, &buf.0[start..start + len])
     }
 }
 

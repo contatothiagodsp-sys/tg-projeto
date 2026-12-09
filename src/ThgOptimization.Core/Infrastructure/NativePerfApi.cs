@@ -58,6 +58,10 @@ public static class NativePerfApi
             return status == 0;
         }
         catch (Exception ex) { error = ex.Message; return false; }
+        finally
+        {
+            try { DisablePrivilege("SeProfileSingleProcessPrivilege"); } catch { }
+        }
     }
 
     private static readonly ConcurrentDictionary<string, bool> EnabledPrivileges = new(StringComparer.Ordinal);
@@ -83,6 +87,20 @@ public static class NativePerfApi
             if (!AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
             ThrowIfNotAssigned(Marshal.GetLastWin32Error(), name); // devolver true não quer dizer que o privilégio veio
             EnabledPrivileges[name] = true;
+        }
+    }
+
+    internal static void DisablePrivilege(string name)
+    {
+        using var self = Process.GetCurrentProcess();
+        if (!OpenProcessToken(self.Handle, 0x0020 | 0x0008, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token))
+            return;
+        using (token)
+        {
+            if (!LookupPrivilegeValue(null, name, out long luid)) return;
+            var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = 0 }; // desabilita privilégio no token
+            _ = AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+            EnabledPrivileges.TryRemove(name, out _);
         }
     }
 

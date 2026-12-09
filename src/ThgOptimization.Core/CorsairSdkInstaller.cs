@@ -107,14 +107,30 @@ public static class CorsairSdkInstaller
 
     private static string? ExtractDll(string zipPath, string tmpDir)
     {
+        const long maxDllBytes = 32L * 1024 * 1024;
         using var zip = ZipFile.OpenRead(zipPath);
         var entry = zip.Entries
             .Where(e => string.Equals(e.Name, DllName, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(e => e.FullName.Contains("x64", StringComparison.OrdinalIgnoreCase) && e.FullName.Contains("redist", StringComparison.OrdinalIgnoreCase))
             .FirstOrDefault();
         if (entry == null) return null;
+        if (entry.Length > maxDllBytes)
+            throw new InvalidDataException($"A DLL {DllName} dentro do pacote excede o limite de segurança ({maxDllBytes / (1024 * 1024)} MB).");
+        if (DduCleaner.PassesThroughReparse(tmpDir))
+            throw new InvalidDataException("Diretório temporário do SDK Corsair atravessa um reparse point.");
         string outPath = Path.Combine(tmpDir, DllName);
-        entry.ExtractToFile(outPath, true); // só esta DLL é extraída; nenhum outro arquivo do pacote toca o disco
+        using var src = entry.Open();
+        using var dst = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        byte[] buf = new byte[81920];
+        long written = 0;
+        int n;
+        while ((n = src.Read(buf, 0, buf.Length)) > 0)
+        {
+            written += n;
+            if (written > maxDllBytes)
+                throw new InvalidDataException($"A DLL {DllName} descompactada excede o limite de segurança.");
+            dst.Write(buf, 0, n);
+        }
         return outPath;
     }
 

@@ -222,6 +222,12 @@ public static class WindowsCleanup
         return list.OrderBy(b => b.Selected ? 0 : 1).ThenBy(b => b.Name).ToList();
     }
 
+    private static readonly System.Text.RegularExpressions.Regex SafeAppxPackageName =
+        new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    internal static bool IsValidAppxPackageName(string? name) =>
+        !string.IsNullOrEmpty(name) && SafeAppxPackageName.IsMatch(name);
+
     /// <summary>Remove da conta atual. Devolve os pacotes removidos (guardados para "Reinstalar").</summary>
     public static List<string> Remove(IEnumerable<BloatApp> apps, Action<string> log)
     {
@@ -229,9 +235,8 @@ public static class WindowsCleanup
         foreach (var a in apps)
         {
             if (Keep.Any(k => a.Package.StartsWith(k, StringComparison.OrdinalIgnoreCase))) continue;
-            string pkg = a.Package.Replace("'", "''");
-            if (pkg.Contains('*') || pkg.Contains('?')) { log($"Ignorado (curinga inválido): {a.Name}"); continue; }
-            string r = SecurityAudit.Ps($"Get-AppxPackage -Name '{pkg}' | Remove-AppxPackage -ErrorAction Stop; if ($?) {{ '__THG_OK__' }}", 120_000, returnOutput: true);
+            if (!IsValidAppxPackageName(a.Package)) { log($"Ignorado (nome de pacote inválido): {a.Name}"); continue; }
+            string r = SecurityAudit.Ps($"Get-AppxPackage -Name '{a.Package}' | Remove-AppxPackage -ErrorAction Stop; if ($?) {{ '__THG_OK__' }}", 120_000, returnOutput: true);
             bool ok = r.Contains("__THG_OK__", StringComparison.Ordinal);
             log(ok ? $"Removido: {a.Name}" : $"Não removido: {a.Name}. {r.Trim()}");
             if (ok) done.Add(a.Package);
@@ -245,10 +250,9 @@ public static class WindowsCleanup
         var back = new List<string>();
         foreach (var p in packages)
         {
-            string pkg = p.Replace("'", "''");
-            if (pkg.Contains('*') || pkg.Contains('?')) continue;
+            if (!IsValidAppxPackageName(p)) continue;
             string r = SecurityAudit.Ps(
-                $"$p = Get-AppxPackage -AllUsers -Name '{pkg}' | Where-Object InstallLocation | Select-Object -First 1; " +
+                $"$p = Get-AppxPackage -AllUsers -Name '{p}' | Where-Object InstallLocation | Select-Object -First 1; " +
                 "if (-not $p) { 'none' } else { Add-AppxPackage -Register (Join-Path $p.InstallLocation 'AppXManifest.xml') -DisableDevelopmentMode -ErrorAction Stop; if ($?) { '__THG_OK__' } }",
                 180_000, returnOutput: true);
             bool ok = r.Contains("__THG_OK__", StringComparison.Ordinal);

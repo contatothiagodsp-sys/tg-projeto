@@ -72,13 +72,15 @@ public sealed class SilentDriverInstaller
 
     internal static bool IsTrustedPublisher(string subject) => DriverManager.PublisherMatches(subject, TrustedPublishers);
 
-    /// <summary>Quem precisa ter assinado o instalador deste fabricante. Fabricante fora da lista: qualquer um dos confiáveis.</summary>
+    /// <summary>Quem precisa ter assinado o instalador deste fabricante. Fabricante fora da lista é recusado (fail-closed).</summary>
     internal static bool IsPublisherOf(string subject, string vendor) => vendor switch
     {
         "NVIDIA" => DriverManager.PublisherMatches(subject, "NVIDIA Corporation"),
         "AMD" => DriverManager.PublisherMatches(subject, "Advanced Micro Devices", "Advanced Micro Devices, Inc.", "Advanced Micro Devices Inc.", "AMD", "AMD Inc."),
         "Intel" => DriverManager.PublisherMatches(subject, "Intel Corporation"),
-        _ => IsTrustedPublisher(subject),
+        "Realtek" => DriverManager.PublisherMatches(subject, "Realtek Semiconductor", "Realtek Semiconductor Corp.", "Realtek Semiconductor Corp"),
+        "Microsoft" => DriverManager.PublisherMatches(subject, "Microsoft Corporation"),
+        _ => false,
     };
 
     /// <summary>WinVerifyTrust (WINTRUST_ACTION_GENERIC_VERIFY_V2) mais o emissor do certificado. Não apaga nada: quem decide é quem chamou.</summary>
@@ -177,12 +179,13 @@ public sealed class SilentDriverInstaller
         }
         await using (hold)
         {
+            string canonical = Infrastructure.VerifiedLaunch.CanonicalPath(hold.SafeFileHandle, file);
             progress?.Report(new DriverInstallProgress("Validando assinatura", -1));
-            refused = _verify(file, vendor);
+            refused = _verify(canonical, vendor);
             if (refused == null)
             {
                 progress?.Report(new DriverInstallProgress("Instalando", -1));
-                return await _run(file, args, ct);
+                return await _run(canonical, args, ct);
             }
         }
         try { File.Delete(file); }
@@ -279,7 +282,10 @@ public static class DriverInstallers
     {
         try
         {
-            Infrastructure.VerifiedLaunch.Run(p.Path, hold => VerifyHeld(p, hold), () => { Starter(p.Path); return true; });
+            Infrastructure.VerifiedLaunch.Run(
+                p.Path,
+                (hold, canonical) => VerifyHeld(p, hold, canonical),
+                canonical => { Starter(canonical); return true; });
             return ("", false);
         }
         catch (Infrastructure.LaunchRefusedException ex) when (ex.Locked)
@@ -301,12 +307,12 @@ public static class DriverInstallers
         _ => "NVIDIA",
     };
 
-    private static void VerifyHeld(PendingDriver p, FileStream hold)
+    private static void VerifyHeld(PendingDriver p, FileStream hold, string path)
     {
         // Baixado por uma versão anterior (sem SHA-256 guardado): vale só a assinatura do fabricante.
         if (p.Sha256.Length > 0)
             Infrastructure.VerifiedLaunch.CheckSha256(hold, p.Sha256, "O instalador mudou depois de baixado (SHA-256 diferente).");
-        PublisherCheck(p.Path, Publisher(p));
+        PublisherCheck(path, Publisher(p));
     }
 
     /// <summary>
@@ -365,7 +371,11 @@ public static class DriverInstallers
             {
                 if (found || CompetitiveProfiles.IsVanguardProtected(p.ProcessName)) continue;
                 string? path = Infrastructure.ProcessUtil.ImagePath(p);
-                found = path != null && roots.Any(r => path.StartsWith(r, StringComparison.OrdinalIgnoreCase));
+                found = path != null && roots.Any(r =>
+                {
+                    string prefix = r.TrimEnd('\\') + @"\";
+                    return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+                });
             }
             catch { }
             finally { p.Dispose(); }

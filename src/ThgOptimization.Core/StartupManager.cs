@@ -146,6 +146,8 @@ public static class StartupManager
         if (e.Kind == "Folder")
         {
             Directory.CreateDirectory(BackupFolder);
+            if (DduCleaner.PassesThroughReparse(BackupFolder))
+                throw new UnauthorizedAccessException($"A pasta de backup {BackupFolder} passa por um atalho/reparse point.");
             string fileName = Path.GetFileName(e.FilePath!);
             string copy = Path.Combine(BackupFolder, $"{DateTime.Now:yyyyMMdd-HHmmss}-{fileName}");
             if (File.Exists(copy))
@@ -171,15 +173,29 @@ public static class StartupManager
         return b;
     }
 
+    private static bool IsDirectChildOf(string filePath, string parentDir)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(parentDir)) return false;
+        string fullFile = Path.GetFullPath(filePath);
+        string fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parentDir));
+        return string.Equals(Path.GetDirectoryName(fullFile), fullDir, StringComparison.OrdinalIgnoreCase);
+    }
+
     public static void Restore(StartupBackup b)
     {
         if (b.Kind == "Folder")
         {
             if (b.Backup == null || b.Original == null || !File.Exists(b.Backup)) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(b.Original)!);
-            File.Move(b.Backup, b.Original, overwrite: true);
+            string expectedStartupDir = Environment.GetFolderPath(b.Machine ? Environment.SpecialFolder.CommonStartup : Environment.SpecialFolder.Startup);
+            if (!IsDirectChildOf(b.Backup, BackupFolder) || !IsDirectChildOf(b.Original, expectedStartupDir))
+                throw new UnauthorizedAccessException("Caminho de restauração de inicialização fora da pasta permitida.");
+            if (DduCleaner.PassesThroughReparse(b.Backup) || DduCleaner.PassesThroughReparse(expectedStartupDir))
+                throw new UnauthorizedAccessException("Restauração recusada: o caminho contém atalho/reparse point.");
+            Directory.CreateDirectory(expectedStartupDir);
+            File.Move(Path.GetFullPath(b.Backup), Path.GetFullPath(b.Original), overwrite: true);
             return;
         }
+        if (b.Kind is not ("Run" or "Run32") || string.IsNullOrWhiteSpace(b.Name)) return;
         using var baseKey = RegistryKey.OpenBaseKey(b.Machine ? RegistryHive.LocalMachine : RegistryHive.CurrentUser,
                                                     b.Kind == "Run32" ? RegistryView.Registry32 : b.Machine ? RegistryView.Registry64 : RegistryView.Default);
         using var key = baseKey.CreateSubKey(RunPath);

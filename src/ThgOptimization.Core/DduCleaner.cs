@@ -290,9 +290,16 @@ public static class DduCleaner
             {
                 string dir = Path.Combine(BackupRoot, $"{Name(v)}-{DateTime.Now:yyyyMMdd-HHmm}");
                 Directory.CreateDirectory(dir);
+                if (PassesThroughReparse(dir))
+                    throw new UnauthorizedAccessException($"A pasta de backup {dir} passa por um atalho/reparse point.");
                 L($"  … Copiando {pkgs.Count} pacote(s) para {dir}");
                 foreach (var p in pkgs)
                 {
+                    if (!IsValidOemInf(p.Oem))
+                    {
+                        L($"  ✗ Pacote ignorado (nome inválido): {p.Oem}");
+                        continue;
+                    }
                     var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/export-driver {p.Oem} \"{dir}\"", 120_000);
                     L(code == 0 ? $"  ✓ Backup de {p.Oem} ({p.Original})" : $"  ✗ Backup de {p.Oem} falhou (código {code}) {Short(output)}");
                 }
@@ -338,6 +345,11 @@ public static class DduCleaner
         foreach (var (id, name) in devs)
             Step($"remover {name}", () =>
             {
+                if (!IsValidPnpId(id))
+                {
+                    L($"  ✗ {name}: ID de dispositivo inválido recusado.");
+                    return;
+                }
                 var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/remove-device \"{id}\"", 60_000);
                 if (code is 0 or 3010) { removed++; L($"  ✓ {name}"); }
                 else L($"  ✗ {name}: código {code}. {Short(output)}");
@@ -351,6 +363,11 @@ public static class DduCleaner
         foreach (var p in pkgs)
             Step($"apagar {p.Oem}", () =>
             {
+                if (!IsValidOemInf(p.Oem))
+                {
+                    L($"  ✗ Pacote ignorado (nome inválido): {p.Oem}");
+                    return;
+                }
                 var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/delete-driver {p.Oem} /uninstall /force", 120_000);
                 if (code is 0 or 3010) { removed++; L($"  ✓ {p.Oem} ({p.Original}, {p.Class}){(code == 3010 ? " · termina de sair ao reiniciar" : "")}"); }
                 else L($"  ✗ {p.Oem} ({p.Original}): código {code}. {Short(output)}");
@@ -436,6 +453,7 @@ public static class DduCleaner
                 foreach (var (id, name, ok) in parsed)
                 {
                     if (keepSingleActive && ok) { L($"  – Monitor interno preservado: {name}"); continue; }
+                    if (!IsValidPnpId(id)) { L($"  ✗ Monitor {name}: ID inválido recusado."); continue; }
                     string state = ok ? "conectado" : "antigo";
                     var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/remove-device \"{id}\"", 30_000);
                     L(code is 0 or 3010 ? $"  ✓ Monitor ({state}): {name}" : $"  ✗ Monitor {name}: código {code}");
@@ -467,6 +485,12 @@ public static class DduCleaner
         st.Save();
         return removed;
     }
+
+    private static bool IsValidOemInf(string? oem) =>
+        !string.IsNullOrEmpty(oem) && System.Text.RegularExpressions.Regex.IsMatch(oem, @"^oem\d+\.inf\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static bool IsValidPnpId(string? id) =>
+        !string.IsNullOrEmpty(id) && id.Length <= 260 && System.Text.RegularExpressions.Regex.IsMatch(id, @"^[A-Za-z0-9\\&_\-\{\}\.]+\z");
 
     private static string Yes(bool b) => b ? "sim" : "não";
 
@@ -621,7 +645,7 @@ public static class DduCleaner
     {
         try
         {
-            var read = (vault ?? Infrastructure.CryptoVault.Default).ReadJsonCompat<DduJob>(path, Infrastructure.VaultPurpose.Guardian, JobJsonOptions);
+            var read = (vault ?? Infrastructure.CryptoVault.Default).ReadJsonCompat<DduJob>(path, Infrastructure.VaultPurpose.Guardian, JobJsonOptions, allowLegacyPlaintext: false);
             if (read.Tampered)
             {
                 Infrastructure.AppLog.Error("seguranca", $"Adulteração detectada ao ler {Path.GetFileName(path)}: {read.Error}");

@@ -50,6 +50,18 @@ public static class AgentIpc
     internal const int MaxMessageBytes = 16 * 1024;
     internal const int ConnectionTimeoutMs = 3000;
 
+    public static bool IsValidPipeName(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 64) return false;
+        if (name.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (char c in name)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                return false;
+        }
+        return true;
+    }
+
     public static PipeSecurity BuildPipeSecurity()
     {
         var sec = new PipeSecurity();
@@ -60,7 +72,7 @@ public static class AgentIpc
         try
         {
             if (WindowsIdentity.GetCurrent().User is { } user)
-                sec.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.ReadWrite, AccessControlType.Allow));
         }
         catch (Exception ex) { AppLog.Debug("agent-ipc", ex); }
         return sec;
@@ -81,40 +93,51 @@ public static class AgentIpc
         int? parentPid = null,
         CancellationToken ct = default)
     {
+        if (!IsValidPipeName(pipeName)) return false;
         if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true }) return true;
         string? exe = FindAgentExe();
         if (exe == null) return false;
         try
         {
-            var argParts = new List<string>(4);
-            if (pipeName != DefaultPipeName)
-            {
-                argParts.Add("--pipe");
-                argParts.Add(pipeName);
-            }
-            if (parentPid is > 4)
-            {
-                argParts.Add("--parent-pid");
-                argParts.Add(parentPid.Value.ToString(CultureInfo.InvariantCulture));
-            }
-            string args = string.Join(' ', argParts);
-
-            var psi = elevate
-                ? new ProcessStartInfo(exe)
+            VerifiedLaunch.Run(
+                exe,
+                (_, canonical) =>
                 {
-                    Arguments = args,
-                    UseShellExecute = true,
-                    Verb = "runas",
-                    CreateNoWindow = true,
-                }
-                : new ProcessStartInfo(exe)
+                    var theirs = BinaryTrust.Inspect(canonical);
+                    if (Environment.ProcessPath is { Length: > 0 } selfPath)
+                        BinaryTrust.CheckSameSigner(BinaryTrust.Inspect(selfPath), theirs);
+                    else if (theirs.State == SignatureState.Invalid)
+                        throw new InvalidDataException($"Assinatura digital inválida em ThgAgent.exe (0x{theirs.Code:X8}).");
+                },
+                canonicalExe =>
                 {
-                    Arguments = args,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
-                };
-            using var _ = Process.Start(psi);
+                    var psi = elevate
+                        ? new ProcessStartInfo(canonicalExe)
+                        {
+                            UseShellExecute = true,
+                            Verb = "runas",
+                            CreateNoWindow = true,
+                        }
+                        : new ProcessStartInfo(canonicalExe)
+                        {
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            WorkingDirectory = Path.GetDirectoryName(canonicalExe) ?? AppContext.BaseDirectory,
+                        };
+                    if (pipeName != DefaultPipeName)
+                    {
+                        psi.ArgumentList.Add("--pipe");
+                        psi.ArgumentList.Add(pipeName);
+                    }
+                    if (parentPid is > 4)
+                    {
+                        psi.ArgumentList.Add("--parent-pid");
+                        psi.ArgumentList.Add(parentPid.Value.ToString(CultureInfo.InvariantCulture));
+                    }
+                    using var _ = Process.Start(psi);
+                    return true;
+                },
+                deleteRefused: false);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
@@ -137,6 +160,8 @@ public sealed class AgentServer
 
     public AgentServer(string pipeName, Func<AgentRequest, CancellationToken, Task<AgentResponse>> handler)
     {
+        if (!AgentIpc.IsValidPipeName(pipeName))
+            throw new ArgumentException("Nome de pipe inválido.", nameof(pipeName));
         _pipeName = pipeName;
         _handler = handler;
     }
@@ -144,21 +169,20 @@ public sealed class AgentServer
     public async Task RunAsync(CancellationToken ct)
     {
         var security = AgentIpc.BuildPipeSecurity();
+        await using var pipe = NamedPipeServerStreamAcl.Create(
+            _pipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+            AgentIpc.MaxMessageBytes,
+            AgentIpc.MaxMessageBytes,
+            security);
+
         while (!ct.IsCancellationRequested)
         {
-            NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = NamedPipeServerStreamAcl.Create(
-                    _pipeName,
-                    PipeDirection.InOut,
-                    1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
-                    AgentIpc.MaxMessageBytes,
-                    AgentIpc.MaxMessageBytes,
-                    security);
-
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 await HandleConnectionAsync(pipe, ct).ConfigureAwait(false);
             }
@@ -168,11 +192,21 @@ public sealed class AgentServer
             }
             catch (IOException)
             {
-                // Cliente desconectou antes de concluir; abre próxima instância única do pipe.
+                // Cliente desconectou antes de concluir; reutiliza a instância única do pipe.
             }
             finally
             {
-                if (pipe != null) await pipe.DisposeAsync().ConfigureAwait(false);
+                if (pipe.IsConnected)
+                {
+                    try
+                    {
+                        await Task.Run(() => { try { pipe.WaitForPipeDrain(); } catch { } })
+                            .WaitAsync(TimeSpan.FromMilliseconds(500))
+                            .ConfigureAwait(false);
+                    }
+                    catch { }
+                    try { pipe.Disconnect(); } catch { }
+                }
             }
         }
     }
@@ -248,6 +282,7 @@ public static class AgentClient
         int timeoutMs = 1500,
         CancellationToken ct = default)
     {
+        if (!AgentIpc.IsValidPipeName(pipeName)) return null;
         try
         {
             using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);

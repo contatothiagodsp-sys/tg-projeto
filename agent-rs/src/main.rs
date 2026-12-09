@@ -7,14 +7,55 @@ mod nvml;
 mod overlay;
 mod tweaks;
 
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use windows::core::w;
+use windows::core::{s, w};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, SetDefaultDllDirectories, SetDllDirectoryW,
+    LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
 };
+
+pub fn is_valid_pipe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn harden_process() {
+    unsafe {
+        let _ = SetDllDirectoryW(w!(""));
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+
+        if let Ok(k32) = GetModuleHandleW(w!("kernel32.dll")) {
+            if let Some(proc_addr) = GetProcAddress(k32, s!("SetProcessMitigationPolicy")) {
+                type FnSetMitigation = unsafe extern "system" fn(i32, *const c_void, usize) -> i32;
+                let set_policy: FnSetMitigation = std::mem::transmute(proc_addr);
+                // ProcessExtensionPointDisablePolicy = 6, DisableExtensionPoints = 1
+                let ext_flags: u32 = 1;
+                let _ = set_policy(
+                    6,
+                    &ext_flags as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>(),
+                );
+                // ProcessImageLoadPolicy = 10, NoRemoteImages | NoLowMandatoryLabelImages | PreferSystem32Images = 0b111
+                let img_flags: u32 = 0b111;
+                let _ = set_policy(
+                    10,
+                    &img_flags as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>(),
+                );
+            }
+        }
+    }
+}
 
 pub struct AppState {
     pub started_at: Instant,
@@ -50,6 +91,8 @@ fn acquire_single_instance() -> Option<HANDLE> {
 }
 
 fn main() {
+    harden_process();
+
     let args: Vec<String> = std::env::args().collect();
     let mut pipe_name = ipc::DEFAULT_PIPE_NAME.to_string();
     let mut custom_pipe = false;
@@ -74,6 +117,10 @@ fn main() {
             _ => {}
         }
         i += 1;
+    }
+
+    if !is_valid_pipe_name(&pipe_name) {
+        return;
     }
 
     let _mutex_guard = if !custom_pipe {
@@ -123,4 +170,20 @@ fn spawn_parent_watch(pid: u32, state: Arc<AppState>) {
             overlay::request_close(&state);
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_pipe_names() {
+        assert!(is_valid_pipe_name("tHgOptimization.Agent.v2"));
+        assert!(is_valid_pipe_name("thg-m5-rs-123"));
+        assert!(!is_valid_pipe_name(""));
+        assert!(!is_valid_pipe_name("../foo"));
+        assert!(!is_valid_pipe_name(r"a\b"));
+        assert!(!is_valid_pipe_name("pipe name"));
+        assert!(!is_valid_pipe_name(&"a".repeat(129)));
+    }
 }

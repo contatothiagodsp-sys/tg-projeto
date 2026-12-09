@@ -80,6 +80,8 @@ public static class DiagnosticBundle
     internal static string Write(DiagnosticInputs inputs, string userDescription, string folder)
     {
         Directory.CreateDirectory(folder);
+        if (DduCleaner.PassesThroughReparse(folder))
+            throw new InvalidOperationException("A pasta de diagnóstico atravessa um atalho/reparse não confiável.");
         string path = FreeName(folder, $"thg-diagnostico-{inputs.Now:yyyyMMdd-HHmmss}");
         var missing = new List<string>();
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
@@ -141,8 +143,10 @@ public static class DiagnosticBundle
     {
         try
         {
+            if (DduCleaner.PassesThroughReparse(path)) return null;
+            int capped = Math.Clamp(bytes, 1, 16 * 1024 * 1024);
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            long start = Math.Max(0, file.Length - bytes);
+            long start = Math.Max(0, file.Length - capped);
             file.Seek(start, SeekOrigin.Begin);
             using var reader = new StreamReader(file, Encoding.UTF8);
             if (start > 0) reader.ReadLine();
@@ -168,6 +172,7 @@ public static class DiagnosticBundle
         }
         if (userName.Length > 2) text = System.Text.RegularExpressions.Regex.Replace(text, $@"\b{System.Text.RegularExpressions.Regex.Escape(userName)}\b", "<usuario>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (machine.Length > 2) text = System.Text.RegularExpressions.Regex.Replace(text, $@"\b{System.Text.RegularExpressions.Regex.Escape(machine)}\b", "<pc>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\bS-1-5-21-\d+-\d+-\d+-\d+\b", "<sid>");
         return text;
     }
 
@@ -193,7 +198,8 @@ public static class DiagnosticBundle
     private static string CsvField(string? value)
     {
         string text = (value ?? "").Replace("\r", " ").Replace("\n", " ");
-        if (text.Length > 0 && "=+-@".Contains(text[0])) text = "'" + text;
+        string trimmed = text.TrimStart();
+        if (trimmed.Length > 0 && "=+-@\t".Contains(trimmed[0])) text = "'" + text;
         return text.IndexOfAny(new[] { ',', '"' }) >= 0 ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
     }
 

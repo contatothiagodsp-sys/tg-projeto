@@ -89,22 +89,22 @@ Name: "{autodesktop}\tHg Optimization"; Filename: "{app}\tHgOptimization.exe"
 
 [Run]
 ; PawnIO pelo winget (oficial, assinado). Sem winget ou sem internet, o app mostra o botão CORRIGIR depois.
-Filename: "{code:WingetPath}"; Parameters: "install --id namazso.PawnIO -e --silent --accept-package-agreements --accept-source-agreements"; \
+Filename: "{code:WingetPath}"; Parameters: "install --id namazso.PawnIO --source winget -e --silent --accept-package-agreements --accept-source-agreements"; \
   StatusMsg: "Instalando o driver de sensores (PawnIO)…"; Flags: runhidden waituntilterminated; Check: HasWinget and not IsUpdate
 ; Registra e inicia o daemon Rust (ThgAgent.exe) com privilégio elevado via Tarefa Agendada (sem pop-up UAC no uso diário).
-Filename: "schtasks.exe"; Parameters: "/Create /TN ""tHg Optimization Agent"" /TR ""\""{app}\ThgAgent.exe\"""" /SC ONLOGON /RL HIGHEST /F"; \
+Filename: "{sys}\schtasks.exe"; Parameters: "/Create /TN ""tHg Optimization Agent"" /TR ""\""{app}\ThgAgent.exe\"""" /SC ONLOGON /RL HIGHEST /F"; \
   Flags: runhidden waituntilterminated; Check: HasAgent
-Filename: "schtasks.exe"; Parameters: "/Run /TN ""tHg Optimization Agent"""; \
+Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN ""tHg Optimization Agent"""; \
   Flags: runhidden nowait; Check: HasAgent
-; Abre o app no fim, como os instaladores conhecidos (não em instalação silenciosa /SILENT).
-Filename: "{app}\tHgOptimization.exe"; Flags: nowait skipifsilent shellexec
+; Abre o app sem elevação no fim, como os instaladores conhecidos (não em instalação silenciosa /SILENT).
+Filename: "{app}\tHgOptimization.exe"; Flags: nowait skipifsilent shellexec runasoriginaluser
 ; Atualização pelo próprio app (/VERYSILENT /UPDATE): abre a versão nova sozinho, na bandeja se estava na bandeja.
-Filename: "{app}\tHgOptimization.exe"; Parameters: "--after-update"; Flags: nowait; Check: IsUpdate
+Filename: "{app}\tHgOptimization.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: IsUpdate
 
 [UninstallRun]
-Filename: "taskkill.exe"; Parameters: "/F /IM ThgAgent.exe"; Flags: runhidden; RunOnceId: "KillAgent"
-Filename: "schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization Agent"" /F"; Flags: runhidden; RunOnceId: "DelAgentTask"
-Filename: "schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization"" /F"; Flags: runhidden; RunOnceId: "DelStartupTask"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ThgAgent.exe"; Flags: runhidden; RunOnceId: "KillAgent"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization Agent"" /F"; Flags: runhidden; RunOnceId: "DelAgentTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization"" /F"; Flags: runhidden; RunOnceId: "DelStartupTask"
 
 ; As configurações do usuário (%AppData%\tHgOptimization) ficam ao desinstalar: guardam os valores originais
 ; dos ajustes do Windows. Para desfazer os ajustes, use "Desfazer tudo" no app ANTES de desinstalar.
@@ -186,8 +186,8 @@ var
   Code: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
-  if Exec('schtasks.exe', '/Query /TN "tHg Optimization"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
-    Exec('schtasks.exe', '/Create /TN "tHg Optimization" /TR "\"' + ExpandConstant('{app}') + '\tHgOptimization.exe\" --tray" /SC ONLOGON /RL HIGHEST /DELAY 0000:20 /F',
+  if Exec(ExpandConstant('{sys}\schtasks.exe'), '/Query /TN "tHg Optimization"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/Create /TN "tHg Optimization" /TR "\"' + ExpandConstant('{app}') + '\tHgOptimization.exe\" --tray" /SC ONLOGON /RL HIGHEST /DELAY 0000:20 /F',
       '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 

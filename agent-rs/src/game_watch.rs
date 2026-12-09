@@ -30,7 +30,7 @@ unsafe fn run_loop(state: Arc<AppState>) {
     );
 
     let mut msg = MSG::default();
-    while !state.shutdown.load(Ordering::Relaxed) && GetMessageW(&mut msg, None, 0, 0).into() {
+    while !state.shutdown.load(Ordering::Relaxed) && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

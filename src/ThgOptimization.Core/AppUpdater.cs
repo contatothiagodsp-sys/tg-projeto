@@ -190,11 +190,11 @@ public static partial class AppUpdater
         {
             using var proc = Infrastructure.VerifiedLaunch.Run(
                 file,
-                _ => Infrastructure.BinaryTrust.VerifyUpdate(file, u.Sha256),
-                () => Process.Start(new ProcessStartInfo(file, InstallerArgs(InstallLogPath(file)))
+                (_, canonical) => Infrastructure.BinaryTrust.VerifyUpdate(canonical, u.Sha256),
+                canonical => Process.Start(new ProcessStartInfo(canonical, InstallerArgs(InstallLogPath(canonical)))
                 {
                     UseShellExecute = false,
-                    WorkingDirectory = Path.GetDirectoryName(file)!,
+                    WorkingDirectory = Path.GetDirectoryName(canonical)!,
                 }));
         }
         catch (Infrastructure.LaunchRefusedException ex) when (ex.InnerException is InvalidDataException inv)

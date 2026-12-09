@@ -24,6 +24,12 @@ public sealed class ResilientHttpHandler : DelegatingHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         MaxConnectionsPerServer = 8,
+        UseCookies = false,
+        MaxAutomaticRedirections = 5,
+        SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+        {
+            EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
+        },
     };
 
     public ResilientHttpHandler() : base(SharedPrimary) { }
@@ -33,18 +39,30 @@ public sealed class ResilientHttpHandler : DelegatingHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        if (request.Method != HttpMethod.Get && request.Method != HttpMethod.Head || request.RequestUri is null)
+        if (request.RequestUri is null)
+            return await base.SendAsync(request, ct).ConfigureAwait(false);
+        if (request.RequestUri.Scheme != Uri.UriSchemeHttps && !request.RequestUri.IsLoopback)
+            throw new HttpRequestException($"Conexão não HTTPS recusada para {request.RequestUri.Host}.");
+        if (request.Method != HttpMethod.Get && request.Method != HttpMethod.Head)
             return await base.SendAsync(request, ct).ConfigureAwait(false);
         Uri originalUri = request.RequestUri;
         var pipeline = PerHost.GetOrAdd(originalUri.Host, _ => Build());
         try
         {
-            return await pipeline.ExecuteAsync(async token =>
+            var response = await pipeline.ExecuteAsync(async token =>
             {
                 // Se houve redirect antes da falha, garante que a nova tentativa parte do URI original (sem mutação acumulada).
                 if (request.RequestUri != originalUri) request.RequestUri = originalUri;
                 return await base.SendAsync(request, token).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
+            if (originalUri.Scheme == Uri.UriSchemeHttps
+                && response.RequestMessage?.RequestUri is { } finalUri
+                && finalUri.Scheme != Uri.UriSchemeHttps)
+            {
+                response.Dispose();
+                throw new HttpRequestException($"Redirecionamento para protocolo inseguro ({finalUri.Scheme}) recusado.");
+            }
+            return response;
         }
         catch (BrokenCircuitException)
         {

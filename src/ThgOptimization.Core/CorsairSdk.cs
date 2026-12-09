@@ -98,10 +98,12 @@ public sealed unsafe class CorsairSdk : IDisposable
                 if (!File.Exists(p)) continue;
                 try
                 {
-                    // Aberto sem permitir escrita: o arquivo conferido é o mesmo que será carregado.
-                    using var guard = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    CorsairSdkInstaller.Verify(p);
-                    if (NativeLibrary.TryLoad(p, out _lib)) { LoadedFrom = p; goto loaded; }
+                    string? verified = Infrastructure.VerifiedLaunch.Run(
+                        p,
+                        (_, canonical) => CorsairSdkInstaller.Verify(canonical),
+                        canonical => NativeLibrary.TryLoad(canonical, out _lib) ? canonical : null,
+                        deleteRefused: false);
+                    if (verified != null) { LoadedFrom = verified; goto loaded; }
                 }
                 catch (Exception ex) { rejected ??= $"A DLL {p} foi recusada: {ex.Message}"; }
             }

@@ -44,7 +44,11 @@ public static class GameLauncher
                 if (p.Hz > 0) a.Add($"-refresh {p.Hz} -freq {p.Hz}"); // Source 2 (CS2) usa -refresh; Source 1, -freq
                 break;
         }
-        if (!string.IsNullOrWhiteSpace(p.Extra)) a.Add(p.Extra.Trim());
+        if (!string.IsNullOrWhiteSpace(p.Extra))
+        {
+            string extra = p.Extra.Trim();
+            if (extra.IndexOfAny(['\0', '\r', '\n']) < 0) a.Add(extra);
+        }
         return string.Join(" ", a);
     }
 
@@ -158,8 +162,9 @@ public static class GameLauncher
                 try { SetDisableFso(exe, p.DisableFso); } catch { }
             }
 
-            foreach (var h in p.Helpers.Where(h => File.Exists(h.Path)))
+            foreach (var h in p.Helpers.Where(h => File.Exists(h.Path) && !DduCleaner.PassesThroughReparse(h.Path)))
             {
+                if (h.Args.IndexOfAny(['\0', '\r', '\n']) >= 0) continue;
                 status($"Abrindo {Path.GetFileName(h.Path)}…");
                 var started = Unelevated.TryStart(h.Path, h.Args, Path.GetDirectoryName(h.Path));
                 if (started.Process != null) helpers.Add((started.Process, h.CloseWithGame));
@@ -168,7 +173,8 @@ public static class GameLauncher
             if (helpers.Count > 0) await Task.Delay(1500, ct);
 
             status($"Iniciando {g.Name}…");
-            string args = (g.Args + " " + BuildArgs(p)).Trim();
+            string safeGameArgs = (g.Args ?? "").IndexOfAny(['\0', '\r', '\n']) < 0 ? (g.Args ?? "") : "";
+            string args = (safeGameArgs + " " + BuildArgs(p)).Trim();
             // Pelo Explorer do usuário: se o launcher (Steam, Epic, Ubisoft) ainda não estiver aberto, ele e o jogo nascem sem administrador.
             if (g.IsSteam || g.LaunchUri != null)
             {

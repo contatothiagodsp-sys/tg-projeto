@@ -92,7 +92,8 @@ public static class ReportBuilder
         sb.Append($"<title>tHg Optimization · Relatório · {E(d.Machine)}</title><style>{Css}</style></head><body><div class=\"wrap\">");
 
         sb.Append("<header>");
-        if (!string.IsNullOrEmpty(d.LogoBase64)) sb.Append($"<img class=\"logo\" alt=\"\" src=\"data:image/png;base64,{d.LogoBase64}\">");
+        if (!string.IsNullOrEmpty(d.LogoBase64) && System.Text.RegularExpressions.Regex.IsMatch(d.LogoBase64, "^[A-Za-z0-9+/=]+$"))
+            sb.Append($"<img class=\"logo\" alt=\"\" src=\"data:image/png;base64,{d.LogoBase64}\">");
         sb.Append($"<div><h1>tHg Optimization</h1><p class=\"sub\">Relatório de hardware · {E(d.Machine)} · {d.Date:dd/MM/yyyy HH:mm}");
         if (d.AppVersion.Length > 0) sb.Append($" · v{E(d.AppVersion)}");
         sb.Append("</p></div></header>");
@@ -146,7 +147,7 @@ public static class ReportBuilder
 
     private static void Tree(StringBuilder sb, List<ReportNode>? nodes, int depth)
     {
-        if (nodes == null || nodes.Count == 0) return;
+        if (depth > 32 || nodes == null || nodes.Count == 0) return;
         sb.Append(depth == 0 ? "<table>" : "<table class=\"nested\">");
         foreach (var n in nodes)
         {

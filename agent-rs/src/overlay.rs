@@ -87,23 +87,47 @@ pub fn set_visible(state: &Arc<AppState>, visible: bool) {
 
 pub fn update_metrics(state: &Arc<AppState>, args: &HashMap<String, String>) {
     if let Ok(mut m) = state.overlay.lock() {
-        if let Some(v) = args.get("fps").and_then(|s| s.parse::<f64>().ok()) {
-            m.fps = v;
+        if let Some(v) = args
+            .get("fps")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            m.fps = v.clamp(0.0, 10_000.0);
         }
-        if let Some(v) = args.get("low1").and_then(|s| s.parse::<f64>().ok()) {
-            m.low_1_fps = v;
+        if let Some(v) = args
+            .get("low1")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            m.low_1_fps = v.clamp(0.0, 10_000.0);
         }
-        if let Some(v) = args.get("frametime").and_then(|s| s.parse::<f64>().ok()) {
-            m.frametime_ms = v;
+        if let Some(v) = args
+            .get("frametime")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            m.frametime_ms = v.clamp(0.0, 10_000.0);
         }
-        if let Some(v) = args.get("gpuTemp").and_then(|s| s.parse::<f64>().ok()) {
-            m.gpu_temp_c = Some(v);
+        if let Some(v) = args
+            .get("gpuTemp")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            m.gpu_temp_c = Some(v.clamp(-50.0, 200.0));
         }
-        if let Some(v) = args.get("cpuTemp").and_then(|s| s.parse::<f64>().ok()) {
-            m.cpu_temp_c = Some(v);
+        if let Some(v) = args
+            .get("cpuTemp")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            m.cpu_temp_c = Some(v.clamp(-50.0, 200.0));
         }
         if let Some(v) = args.get("game") {
-            m.game_name = v.clone();
+            m.game_name = v
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect();
         }
     }
     notify_redraw(state);
@@ -153,7 +177,7 @@ impl DCompRenderer {
             None,
             None,
         )?;
-        let d3d = d3d.unwrap();
+        let d3d = d3d.ok_or_else(windows::core::Error::from_win32)?;
         let dxgi_dev: IDXGIDevice = d3d.cast()?;
         let adapter = dxgi_dev.GetAdapter()?;
         let dxgi_factory: windows::Win32::Graphics::Dxgi::IDXGIFactory2 = adapter.GetParent()?;
@@ -361,7 +385,7 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     let _ = SetTimer(hwnd, TIMER_REFRESH_ID, 1000, None);
 
     let mut msg = MSG::default();
-    while GetMessageW(&mut msg, None, 0, 0).into() {
+    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -369,6 +393,7 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
     let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
     state.overlay_hwnd.store(0, Ordering::Release);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     let _ = Box::from_raw(ctx);
     CoUninitialize();
 }
@@ -464,6 +489,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
+            let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+            if !ptr.is_null() {
+                let ctx = &*ptr;
+                ctx.state.overlay_hwnd.store(0, Ordering::Release);
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PostQuitMessage(0);
             LRESULT(0)
         }

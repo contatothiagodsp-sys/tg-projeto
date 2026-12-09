@@ -26,8 +26,9 @@ for f in filter(None, files):
     elif any(("/"+f).find("/"+d)>=0 for d in skip_dirs): reason="pasta excluída"
     elif f.startswith("Drivers/") and ext==".inf": reason="driver de terceiros (vendor)"
     elif f.startswith("Assets/Fonts/"): reason="fonte/licença de fonte"
+    elif os.path.islink(os.path.join(root,f)): reason="symlink"
     else:
-        data = open(os.path.join(root,f),"rb").read()
+        with open(os.path.join(root,f),"rb") as fh: data = fh.read()
         if b"\0" in data[:8192]: reason="binário"
     (exc if reason else inc).append((f,reason))
 sep = "="*80
@@ -39,7 +40,8 @@ with open(out,"w",encoding="utf-8",newline="\n") as o:
     for f,r in exc: o.write(f"  - {f} [{r}]\n")
     o.write("\n\n")
     for f,_ in inc:
-        t = open(os.path.join(root,f),"rb").read().decode("utf-8-sig",errors="replace").replace("\r\n","\n")
+        with open(os.path.join(root,f),"rb") as fh:
+            t = fh.read().decode("utf-8-sig",errors="replace").replace("\r\n","\n")
         o.write(f"{sep}\nARQUIVO: {f}\n{sep}\n{t}")
         if not t.endswith("\n"): o.write("\n")
         o.write(f"\n--- FIM DO ARQUIVO: {f} ---\n\n\n")

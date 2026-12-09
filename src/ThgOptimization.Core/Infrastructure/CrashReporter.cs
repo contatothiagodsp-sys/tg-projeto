@@ -20,6 +20,7 @@ public static class CrashReporter
         try
         {
             Directory.CreateDirectory(AppSettings.Folder);
+            if (DduCleaner.PassesThroughReparse(LogPath)) return;
             using var me = Process.GetCurrentProcess();
             string entry =
                 $"===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} · falha na {where} · tHg {AppUpdater.Current} · " +
@@ -27,7 +28,11 @@ public static class CrashReporter
                 $"memória {me.WorkingSet64 >> 20} MB\r\n{ex}\r\n\r\n";
             lock (LogLock)
             {
-                File.AppendAllText(LogPath, entry);
+                var fi = new FileInfo(LogPath);
+                if (fi.Exists && fi.Length > 2 * 1024 * 1024)
+                    File.WriteAllText(LogPath, entry);
+                else
+                    File.AppendAllText(LogPath, entry);
             }
         }
         catch { }
@@ -38,6 +43,7 @@ public static class CrashReporter
     {
         try
         {
+            if (DduCleaner.PassesThroughReparse(LogPath)) return null;
             string text;
             long len;
             lock (LogLock)
@@ -46,6 +52,8 @@ public static class CrashReporter
                 if (!fi.Exists) { st.CrashLogSeen = 0; return null; }
                 long from = st.CrashLogSeen <= fi.Length ? st.CrashLogSeen : 0; // arquivo apagado/recriado: lê do começo
                 if (fi.Length == from) return null;
+                long minFrom = Math.Max(0, fi.Length - 256 * 1024);
+                if (from < minFrom) from = minFrom;
                 using var f = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 f.Seek(from, SeekOrigin.Begin);
                 using var sr = new StreamReader(f, Encoding.UTF8);
@@ -78,6 +86,7 @@ public static class CrashReporter
 
     internal static Report Prepare(string repo, string version, string sanitized)
     {
+        sanitized = sanitized.Replace("```", "'''", StringComparison.Ordinal);
         if (sanitized.Length > MaxReportChars) sanitized = sanitized[..MaxReportChars] + "\n…(cortado)";
         string title = $"Falha no tHg {version}";
         const string body = "**O que eu estava fazendo:** (descreva aqui)\n\n**Relatório da falha:** (cole aqui com Ctrl+V: o tHg já copiou o texto)\n";

@@ -96,16 +96,52 @@ public static class AppInstaller
         }
     }
 
+    internal static bool IsValidWingetId(string? id) =>
+        !string.IsNullOrEmpty(id)
+        && id.Length <= 128
+        && System.Text.RegularExpressions.Regex.IsMatch(id, @"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z");
+
+    internal static void VerifyWingetBinary(string wingetPath)
+    {
+        var fi = new FileInfo(wingetPath);
+        if (!fi.Exists)
+            throw new FileNotFoundException("winget.exe não encontrado.", wingetPath);
+        if (fi.LinkTarget != null)
+            throw new InvalidDataException("winget.exe aponta para um link simbólico não confiável.");
+        // Quando NÃO for o AppExecLink gerenciado pelo Windows (ReparsePoint), exige assinatura digital da Microsoft.
+        if (!fi.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            var sig = Infrastructure.BinaryTrust.Inspect(wingetPath);
+            if (sig.State != Infrastructure.SignatureState.Valid
+                || string.IsNullOrEmpty(sig.Subject)
+                || !sig.Subject.Contains("Microsoft", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("winget.exe sem assinatura digital Microsoft válida.");
+        }
+    }
+
     /// <summary>Instala um app em silêncio. Retorna (ok, mensagem curta).</summary>
     public static async Task<(bool Ok, string Message)> InstallAsync(InstallableApp app, CancellationToken ct, bool upgrade = false)
     {
-        var psi = new ProcessStartInfo(WingetPath,
-            $"{(upgrade ? "upgrade" : "install")} --id {app.WingetId} -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity")
+        if (!IsValidWingetId(app.WingetId))
+            return (false, "Identificador de pacote winget inválido.");
+        VerifyWingetBinary(WingetPath);
+
+        var psi = new ProcessStartInfo(WingetPath)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
+        psi.ArgumentList.Add(upgrade ? "upgrade" : "install");
+        psi.ArgumentList.Add("--id");
+        psi.ArgumentList.Add(app.WingetId);
+        psi.ArgumentList.Add("--source");
+        psi.ArgumentList.Add("winget");
+        psi.ArgumentList.Add("-e");
+        psi.ArgumentList.Add("--silent");
+        psi.ArgumentList.Add("--accept-package-agreements");
+        psi.ArgumentList.Add("--accept-source-agreements");
+        psi.ArgumentList.Add("--disable-interactivity");
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("Não foi possível iniciar o winget.");
         var outTask = p.StandardOutput.ReadToEndAsync(ct);
         var errTask = p.StandardError.ReadToEndAsync(ct);

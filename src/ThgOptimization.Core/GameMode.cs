@@ -896,14 +896,17 @@ public static class PowerPlan
     }
 
     /// <summary>O plano é de desempenho (Alto ou Máximo, inclusive cópias e planos de fabricante com essa personalidade)?</summary>
+    private static string? ValidGuid(string? guid) =>
+        Guid.TryParse(guid, out var parsed) ? parsed.ToString("D") : null;
+
     public static bool IsGamingPlan(string? guid)
     {
-        if (guid == null) return false;
-        if (guid is HighPerformance or Ultimate) return true;
+        if (ValidGuid(guid) is not string valid) return false;
+        if (valid is HighPerformance or Ultimate) return true;
         var plans = List();
-        if (guid == Find(Ultimate, plans) || guid == Find(HighPerformance, plans)) return true;
-        if (Infrastructure.PowerApi.ReadAc(guid, SubNone, Personality) is int personality) return personality == 1;
-        var hex = GuidRx.Replace(SecurityAudit.Run("powercfg.exe", $"/qh {guid} {SubNone} {Personality}", 10_000).Output, "");
+        if (valid == Find(Ultimate, plans) || valid == Find(HighPerformance, plans)) return true;
+        if (Infrastructure.PowerApi.ReadAc(valid, SubNone, Personality) is int personality) return personality == 1;
+        var hex = GuidRx.Replace(SecurityAudit.Run("powercfg.exe", $"/qh {valid} {SubNone} {Personality}", 10_000).Output, "");
         var v = Regex.Matches(hex, @"0x([0-9a-fA-F]{8})");
         return v.Count >= 2 && Convert.ToInt32(v[^2].Groups[1].Value, 16) == 1;
     }
@@ -934,11 +937,12 @@ public static class PowerPlan
 
     public static bool Activate(string guid)
     {
-        if (Infrastructure.PowerApi.SetActiveScheme(guid)) return true;
-        if ((guid == Ultimate || guid == HighPerformance) && Find(guid, List()) is string found && Infrastructure.PowerApi.SetActiveScheme(found))
+        if (ValidGuid(guid) is not string valid) return false;
+        if (Infrastructure.PowerApi.SetActiveScheme(valid)) return true;
+        if ((valid == Ultimate || valid == HighPerformance) && Find(valid, List()) is string found && Infrastructure.PowerApi.SetActiveScheme(found))
             return true;
-        if (guid == Ultimate || guid == HighPerformance) return ActivateBest() == "";
-        return SecurityAudit.Run("powercfg.exe", $"/setactive {guid}", 10_000).Code == 0;
+        if (valid == Ultimate || valid == HighPerformance) return ActivateBest() == "";
+        return SecurityAudit.Run("powercfg.exe", $"/setactive {valid}", 10_000).Code == 0;
     }
 
     /// <summary>Modern Standby (S0 Low Power Idle): planos além do Equilibrado ficam escondidos ou bloqueados.</summary>
@@ -956,8 +960,11 @@ public static class PowerPlan
     /// <summary>Overlay "Equilibrado" (o padrão: nenhum overlay).</summary>
     private const string NoOverlay = "00000000-0000-0000-0000-000000000000";
 
-    public static bool SetOverlay(string guid) =>
-        Infrastructure.PowerApi.SetActiveOverlayScheme(guid) || SecurityAudit.Run("powercfg.exe", $"/overlaysetactive {guid}", 10_000).Code == 0;
+    public static bool SetOverlay(string guid)
+    {
+        if (ValidGuid(guid) is not string valid) return false;
+        return Infrastructure.PowerApi.SetActiveOverlayScheme(valid) || SecurityAudit.Run("powercfg.exe", $"/overlaysetactive {valid}", 10_000).Code == 0;
+    }
 
     /// <summary>Modern Standby lido uma vez só (não muda com o PC ligado).</summary>
     public static bool IsModernStandby => _modern ??= ModernStandby();

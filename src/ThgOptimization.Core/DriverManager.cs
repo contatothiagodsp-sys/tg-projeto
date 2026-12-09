@@ -427,19 +427,28 @@ public static class DriverManager
     /// <summary>Baixa para este arquivo, com o Referer que o site da AMD exige. Não confere nada: quem chama valida antes de executar.</summary>
     internal static async Task DownloadToFileAsync(string url, string file, string what, Action<string, double> progress, CancellationToken ct)
     {
-        using var dreq = new HttpRequestMessage(HttpMethod.Get, url);
-        if (url.Contains("amd.com", StringComparison.OrdinalIgnoreCase)) dreq.Headers.Referrer = new Uri("https://www.amd.com/");
+        const long maxDownloadBytes = 2L * 1024 * 1024 * 1024;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var reqUri) || reqUri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException("Endereço de download recusado (só HTTPS).");
+        using var dreq = new HttpRequestMessage(HttpMethod.Get, reqUri);
+        if (reqUri.Host.EndsWith("amd.com", StringComparison.OrdinalIgnoreCase)) dreq.Headers.Referrer = new Uri("https://www.amd.com/");
         using var resp = await Http.SendAsync(dreq, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
+        if (resp.RequestMessage?.RequestUri is { } finalUri && finalUri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException("Redirecionamento para endereço não HTTPS recusado.");
         long total = resp.Content.Headers.ContentLength ?? 0;
+        if (total > maxDownloadBytes)
+            throw new InvalidDataException("Arquivo do driver excede o limite de segurança (2 GB).");
         await using var src = await resp.Content.ReadAsStreamAsync(ct);
         await using var dst = File.Create(file);
         var buf = new byte[1 << 20]; long done = 0; int r;
         var sw = Stopwatch.StartNew();
         while ((r = await src.ReadAsync(buf, ct)) > 0)
         {
-            await dst.WriteAsync(buf.AsMemory(0, r), ct);
             done += r;
+            if (done > maxDownloadBytes)
+                throw new InvalidDataException("Download do driver excedeu o limite de segurança (2 GB).");
+            await dst.WriteAsync(buf.AsMemory(0, r), ct);
             double mb = done / 1048576.0, speed = mb / Math.Max(0.1, sw.Elapsed.TotalSeconds);
             progress($"Baixando {what}… {mb:F0} de {(total > 0 ? (total / 1048576.0).ToString("F0") : "?")} MB · {speed:F1} MB/s",
                      total > 0 ? (double)done / total : 0);
@@ -683,6 +692,8 @@ public static class DriverManager
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                                   "tHgOptimization-Drivers", DateTime.Now.ToString("yyyyMMdd-HHmm"));
         Directory.CreateDirectory(dir);
+        if (DduCleaner.PassesThroughReparse(dir))
+            return "Backup cancelado: a pasta de destino atravessa um atalho/reparse point.";
         var psi = new ProcessStartInfo(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/export-driver * \"{dir}\"")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
         using var p = Process.Start(psi)!;

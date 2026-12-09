@@ -162,7 +162,8 @@ public static class NetExtra
     {
         var nic = ActiveNic();
         if (nic == null) return "Nenhuma conexão ativa encontrada.";
-        if (!IPAddress.TryParse(primary, out var pIp) || !IPAddress.TryParse(secondary, out _) || nic.Name.Contains('"')) return "Endereço inválido.";
+        if (!IPAddress.TryParse(primary, out var pIp) || !IPAddress.TryParse(secondary, out var sIp) || !IsSafeNicName(nic.Name)) return "Endereço inválido.";
+        string pStr = pIp.ToString(), sStr = sIp.ToString();
         if (!st.TweakBackup.ContainsKey("net.dns"))
         {
             bool dhcpDns = IsDnsAutomatic(nic);
@@ -171,9 +172,9 @@ public static class NetExtra
         }
         string family = pIp.AddressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ipv4";
         string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
-        var (c1, o1) = SecurityAudit.Run(netsh, $"interface {family} set dnsservers name=\"{nic.Name}\" source=static address={primary} register=primary validate=no", 20_000);
+        var (c1, o1) = SecurityAudit.Run(netsh, $"interface {family} set dnsservers name=\"{nic.Name}\" source=static address={pStr} register=primary validate=no", 20_000);
         if (c1 != 0) return o1.Trim();
-        SecurityAudit.Run(netsh, $"interface {family} add dnsservers name=\"{nic.Name}\" address={secondary} index=2 validate=no", 20_000);
+        SecurityAudit.Run(netsh, $"interface {family} add dnsservers name=\"{nic.Name}\" address={sStr} index=2 validate=no", 20_000);
         if (!Infrastructure.NetworkUtil.FlushDns())
             SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
         st.Save();
@@ -185,8 +186,8 @@ public static class NetExtra
         if (st.TweakBackup.GetValueOrDefault("net.dns") is not string prev) return "O DNS não foi alterado pelo tHg.";
         var parts = prev.Split('|', 2);
         string name = parts[0], how = parts.Length > 1 ? parts[1] : "dhcp";
-        // Valores vindos do settings.json: nome de adaptador sem aspas e só endereços IP de verdade.
-        if (name.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0) return "Cópia do DNS inválida.";
+        // Valores vindos do settings.json: nome de adaptador seguro e só endereços IP de verdade.
+        if (!IsSafeNicName(name)) return "Cópia do DNS inválida.";
         if (how != "dhcp" && how.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(a => !IPAddress.TryParse(a, out _))) return "Cópia do DNS inválida.";
         string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
         if (how == "dhcp")
@@ -211,6 +212,12 @@ public static class NetExtra
         st.Save();
         return "";
     }
+
+    private static bool IsSafeNicName(string? name) =>
+        !string.IsNullOrWhiteSpace(name)
+        && name.Length <= 256
+        && name.IndexOfAny(['"', '\r', '\n', '\0']) < 0
+        && !name.EndsWith('\\');
 
     /// <summary>DNS automático (do roteador) ou fixo, pelo registro do adaptador (NameServer vazio = automático).</summary>
     private static bool IsDnsAutomatic(NetworkInterface nic)

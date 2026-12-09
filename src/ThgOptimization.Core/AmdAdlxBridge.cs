@@ -20,7 +20,7 @@ public static partial class AmdAdlxBridge
             {
                 if (_probed) return _dll != IntPtr.Zero;
                 _probed = true;
-                try { NativeLibrary.TryLoad("amdadlx64.dll", out _dll); }
+                try { NativeLibrary.TryLoad("amdadlx64.dll", typeof(AmdAdlxBridge).Assembly, DllImportSearchPath.System32, out _dll); }
                 catch { _dll = IntPtr.Zero; }
                 return _dll != IntPtr.Zero;
             }

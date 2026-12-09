@@ -2,6 +2,15 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.0.1] - 2026-12-08
+
+### Auditoria e Blindagem de Segurança (Pentest v3.0.1)
+- **Agente elevado Rust (`agent-rs/`):** inicialização blindada (`SetDllDirectoryW`, `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, `SetProcessMitigationPolicy`), carregamento estrito de `nvml.dll` via `LOAD_LIBRARY_SEARCH_SYSTEM32`, correção de ciclo `CancelIoEx`/`GetOverlappedResult`, Named Pipe único reutilizado com `PIPE_REJECT_REMOTE_CLIENTS` e SDDL mínima (`0x0012019b`, sem fallback `IU`), prazo contra Slow-Loris, validação `--pipe` e remoção automática de `SeProfileSingleProcessPrivilege` após uso.
+- **Criptografia e proteção contra downgrade (`CryptoVault`, `DduCleaner`, `AppSettings`, `SecureFolder`):** rejeição de flags desconhecidas e separadores `|`/`\0`, checagem contra reparse points/symlinks, limpeza segura em `try/finally`, sanitização ampliada na migração legada e bloqueio a downgrade para JSON em texto claro (`allowLegacyPlaintext: false`) em `ddu-job.json`.
+- **IPC C#, anti-TOCTOU e carregamentos nativos:** resolução canônica `GetFinalPathNameByHandleW` propagada via `VerifiedLaunch` (`AppUpdater`, `PresentMonTool`, `AmdChipset`, `DriverInstallers`, `CorsairSdk`), assinatura verificada em `ThgAgent.exe`, permissões `ReadWrite` no pipe C# com drenagem antes de `Disconnect()`, `DllImportSearchPath.System32` (`AmdAdlxBridge`, `NvDriverProfiles`, `Nvml`) e bloqueio de fallback elevado (`Unelevated`, `AppInstaller`, `WindowsTweaks`).
+- **HTTP, baixadores, protocolos, parsers, instalador e CI/CD:** TLS 1.2/1.3 e bloqueio de downgrade HTTPS→HTTP (`ResilientHttp`), SHA-256 pré-extração e limites anti-Zip-Slip/Zip-Bomb (`OpenRgbInstaller`, `CorsairSdkInstaller`), fail-closed em `SilentDriverInstaller.IsPublisherOf`, anti-SSRF (`RazerChromaBackend`) e limites anti-OOM (`OpenRgbBackend`), proteção contra smart-quote injection no PowerShell 5.1 (`WindowsCleanup`), profundidade máxima em `Vdf.Parse`, neutralização CSV/Markdown/SIDs em diagnósticos, e endurecimento de caminhos no `tHgOptimization.iss`, scripts `.bat`, `graphify.py` e `publicar.yml`.
+- **Relatório e testes de regressão:** adicionado relatório completo em `docs/RELATORIO-PENTEST-SEGURANCA-3.0.md` e suíte `SecurityAuditRemediationTests`.
+
 ## [3.0.0] - 2026-12-08
 
 ### Arquitetura v3.0: Avalonia 11 MVVM, Agente Rust Nativo, Segurança e Motor FPS Real

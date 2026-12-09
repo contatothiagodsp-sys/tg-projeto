@@ -140,7 +140,7 @@ public static unsafe class NvDriverProfiles
             if (_init) return _initError;
             try
             {
-                if (!NativeLibrary.TryLoad("nvapi64.dll", out var lib))
+                if (!NativeLibrary.TryLoad("nvapi64.dll", typeof(NvDriverProfiles).Assembly, DllImportSearchPath.System32, out var lib))
                     _initError = "Driver NVIDIA não encontrado (nvapi64.dll).";
                 else
                 {

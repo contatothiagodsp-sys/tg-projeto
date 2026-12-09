@@ -39,14 +39,18 @@ public sealed class VdfNode
 
 public static class Vdf
 {
+    private const int MaxDepth = 64;
+
     public static VdfNode Parse(string text)
     {
         int i = text.Length > 0 && text[0] == '\uFEFF' ? 1 : 0;
-        return Block(text, ref i);
+        return Block(text, ref i, 0);
     }
 
-    private static VdfNode Block(string s, ref int i)
+    private static VdfNode Block(string s, ref int i, int depth)
     {
+        if (depth >= MaxDepth)
+            throw new InvalidDataException("Arquivo VDF/ACF excede a profundidade máxima permitida.");
         var node = new VdfNode();
         while (true)
         {
@@ -56,7 +60,7 @@ public static class Vdf
             if (i < s.Length && s[i] == '{')
             {
                 i++;
-                node.Items.Add(new(key, Block(s, ref i)));
+                node.Items.Add(new(key, Block(s, ref i, depth + 1)));
             }
             else
             {

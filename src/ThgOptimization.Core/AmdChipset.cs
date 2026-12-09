@@ -138,5 +138,12 @@ public static class AmdChipset
     }
 
     private static Process? StartVerified(string file, ProcessStartInfo psi) =>
-        Infrastructure.VerifiedLaunch.Run(file, _ => DriverManager.VerifyPublisher(file, "Advanced Micro Devices"), () => Process.Start(psi));
+        Infrastructure.VerifiedLaunch.Run(
+            file,
+            (_, canonical) => DriverManager.VerifyPublisher(canonical, "Advanced Micro Devices"),
+            canonical =>
+            {
+                psi.FileName = canonical;
+                return Process.Start(psi);
+            });
 }

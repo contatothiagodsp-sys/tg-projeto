@@ -749,6 +749,18 @@ internal static class LegacySettingsMigration
         s.PendingDriver = null;
         s.DduPending = null;
         s.CustomGames = new();
+        s.RemovedApps = new();
+        s.GameModeSuspend = false;
+        s.GameModeSuspendList = "Overwolf, AdobeARM, CCXProcess";
+        s.OcProfiles = new() { null, null, null, null, null };
+        s.OcAutoProfile = -1;
+        s.OcRiskAccepted = false;
+        s.OcRiskHardwareId = null;
+        s.LcdImage = null;
+        s.LcdScreens = new();
+        s.BoostSessionTweaks = new();
+        s.BoostGpuPrefExes = new();
+        s.BenchLabTweakRun = null;
         foreach (var (name, p) in s.GameProfiles.ToList())
         {
             if (p == null) { s.GameProfiles.Remove(name); continue; }

@@ -43,8 +43,10 @@ public static partial class BinaryTrust
                       CryptENoRevocationCheck = unchecked((int)0x80092012);
 
     /// <summary>Costuras de teste: a chamada ao WinVerifyTrust e a leitura do certificado do arquivo.</summary>
-    internal static Func<string, int> TrustProbe = WinVerifyTrustFile;
-    internal static Func<string, SignerIdentity> SignerProbe = ReadSigner;
+    private static readonly Func<string, int> DefaultTrustProbe = WinVerifyTrustFile;
+    private static readonly Func<string, SignerIdentity> DefaultSignerProbe = ReadSigner;
+    internal static Func<string, int> TrustProbe = DefaultTrustProbe;
+    internal static Func<string, SignerIdentity> SignerProbe = DefaultSignerProbe;
 
     internal static IReadOnlySet<string> SuccessorKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -147,7 +149,7 @@ public static partial class BinaryTrust
         var provCert = Marshal.PtrToStructure<CRYPT_PROVIDER_CERT>(pProvCert);
         if (provCert.pCert == IntPtr.Zero) return null;
         var certCtx = Marshal.PtrToStructure<CERT_CONTEXT>(provCert.pCert);
-        if (certCtx.pbCertEncoded == IntPtr.Zero || certCtx.cbCertEncoded <= 0) return null;
+        if (certCtx.pbCertEncoded == IntPtr.Zero || certCtx.cbCertEncoded <= 0 || certCtx.cbCertEncoded > 1024 * 1024) return null;
         byte[] raw = new byte[certCtx.cbCertEncoded];
         Marshal.Copy(certCtx.pbCertEncoded, raw, 0, raw.Length);
         using var cert = X509CertificateLoader.LoadCertificate(raw);
@@ -182,8 +184,8 @@ public static partial class BinaryTrust
     /// <summary>Confere a assinatura sem lançar exceção: o resultado diz em qual das quatro situações o arquivo está.</summary>
     public static SignatureInfo Inspect(string path)
     {
-        bool defaultProbes = ReferenceEquals(TrustProbe, (Func<string, int>)WinVerifyTrustFile)
-                             && ReferenceEquals(SignerProbe, (Func<string, SignerIdentity>)ReadSigner);
+        bool defaultProbes = ReferenceEquals(TrustProbe, DefaultTrustProbe)
+                             && ReferenceEquals(SignerProbe, DefaultSignerProbe);
         if (defaultProbes)
         {
             try

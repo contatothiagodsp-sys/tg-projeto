@@ -412,6 +412,8 @@ public static class SteamInfo
         if (IsRunning) return "A Steam está aberta. Feche-a para gravar as opções (ela sobrescreve o arquivo ao sair).";
         string? f = LocalConfig();
         if (f == null) return "Não achei o localconfig.vdf da Steam (entre na Steam ao menos uma vez neste PC).";
+        if (DduCleaner.PassesThroughReparse(f))
+            return "Arquivo localconfig.vdf atravessa um atalho/reparse não confiável.";
         try
         {
             var root = Vdf.Parse(File.ReadAllText(f));

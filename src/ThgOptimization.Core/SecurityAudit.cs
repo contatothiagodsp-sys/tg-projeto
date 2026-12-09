@@ -41,7 +41,7 @@ public static class SecurityAudit
         SharesProbe shares = default;
         GuestProbe guest = default;
         Infrastructure.CryptoVault.VaultHealth? vaultHealth = null;
-        string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+        string sysDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\') ?? "C:";
 
         Parallel.Invoke(
             () => av = SecurityCenter("AntiVirusProduct"),
@@ -201,12 +201,35 @@ public static class SecurityAudit
                     {
                         string v = name.Trim();
                         if (v.Length == 0) continue;
-                        if (sub == "Extensions" && v.TrimStart('.') is "exe" or "dll" or "sys" or "ps1" or "bat" or "cmd" or "*")
-                            risky.Add($".{v.TrimStart('.')}");
+                        if (sub == "Extensions")
+                        {
+                            string ext = v.TrimStart('.').ToLowerInvariant();
+                            if (ext is "exe" or "dll" or "sys" or "ps1" or "bat" or "cmd" or "vbs" or "js" or "*")
+                                risky.Add(ext == "*" ? "*" : $".{ext}");
+                        }
+                        else if (sub == "Processes")
+                        {
+                            string proc = Path.GetFileName(v);
+                            if (proc.Equals("*", StringComparison.Ordinal)
+                                || proc.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("pwsh.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("wscript.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("cscript.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("mshta.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("rundll32.exe", StringComparison.OrdinalIgnoreCase)
+                                || proc.Equals("regsvr32.exe", StringComparison.OrdinalIgnoreCase))
+                                risky.Add(v);
+                        }
                         else if (sub == "Paths" && (v.Equals(@"C:\", StringComparison.OrdinalIgnoreCase)
                                                     || v.Equals("C:", StringComparison.OrdinalIgnoreCase)
+                                                    || v.Equals(Environment.GetEnvironmentVariable("SystemDrive") ?? "C:", StringComparison.OrdinalIgnoreCase)
+                                                    || v.Equals((Environment.GetEnvironmentVariable("SystemDrive") ?? "C:") + @"\", StringComparison.OrdinalIgnoreCase)
                                                     || v.Contains(@"\Users", StringComparison.OrdinalIgnoreCase)
-                                                    || v.Contains(@"\Downloads", StringComparison.OrdinalIgnoreCase)))
+                                                    || v.Contains(@"\Downloads", StringComparison.OrdinalIgnoreCase)
+                                                    || v.Contains(@"\Temp", StringComparison.OrdinalIgnoreCase)
+                                                    || v.Contains(@"\AppData", StringComparison.OrdinalIgnoreCase)
+                                                    || v.Contains(@"\ProgramData", StringComparison.OrdinalIgnoreCase)))
                             risky.Add(v);
                     }
                 }
@@ -411,7 +434,11 @@ public static class SecurityAudit
         {
             string mp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windows Defender", "MpCmdRun.exe");
             if (!File.Exists(mp)) return "Microsoft Defender não encontrado (outro antivírus em uso: verifique a pasta Downloads com ele).";
-            var (code, output) = Run(mp, $"-Scan -ScanType 3 -File \"{dir}\" -DisableRemediation", 600_000);
+            string safeDir = dir.Replace("\"", "").TrimEnd('\\');
+            if (safeDir.Length == 2 && safeDir[1] == ':') safeDir += "";
+            if (string.IsNullOrWhiteSpace(safeDir) || safeDir.IndexOfAny(['\r', '\n', '\0']) >= 0)
+                return "Caminho da pasta Downloads inválido.";
+            var (code, output) = Run(mp, $"-Scan -ScanType 3 -File \"{safeDir}\" -DisableRemediation", 600_000);
             // 0 = nada encontrado, 2 = ameaças encontradas (com -DisableRemediation nada é apagado: o usuário decide no Defender)
             return code switch
             {
@@ -783,7 +810,7 @@ public static class SecurityAudit
             Fix = off ? FixKind.Auto : FixKind.None, FixLabel = "LIGAR",
             AutoFix = s =>
             {
-                string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+                string sysDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\') ?? "C:";
                 if (!Regex.IsMatch(sysDrive, @"^[A-Za-z]:$")) sysDrive = "C:";
                 s.TweakBackup.TryAdd("sec.restore", "off");
                 return Ps($"Enable-ComputerRestore -Drive '{sysDrive}\\' -ErrorAction Stop");
@@ -903,19 +930,14 @@ public static class SecurityAudit
                     int authAlgo = System.Runtime.InteropServices.Marshal.ReadInt32(data, 616);
                     int cipherAlgo = System.Runtime.InteropServices.Marshal.ReadInt32(data, 620);
 
-                    bool open = !secEnabled || authAlgo == 1 /* OPEN */ && cipherAlgo == 0 /* NONE */;
-                    bool wep = cipherAlgo is 1 or 5 /* WEP40/WEP104 */;
-                    bool wpa3 = authAlgo is 8 or 9 or 10 /* WPA3 SAE / SUITE_B */;
-                    string label = open ? "Aberta (sem senha)" : wep ? "WEP" : wpa3 ? "WPA3" : "WPA2";
+                    var (level, label, advice) = ClassifyWifi(secEnabled, authAlgo, cipherAlgo);
 
                     return new GamerCheck
                     {
                         Id = "sec.wifi", Area = Area3, Title = "Segurança do Wi-Fi conectado", Weight = 6,
                         Found = $"{ssid} · {label}",
-                        Level = open || wep ? CheckLevel.Bad : CheckLevel.Ok,
-                        Advice = open ? "Rede aberta: qualquer pessoa próxima vê seu tráfego que não for criptografado. Evite logar em contas sem VPN."
-                               : wep ? "WEP é quebrado em minutos. Troque para WPA2 ou WPA3 nas configurações do roteador."
-                               : wpa3 ? "WPA3: o padrão mais seguro." : "Rede protegida por senha (WPA2). Se o roteador oferecer, WPA3 é ainda mais seguro.",
+                        Level = level,
+                        Advice = advice,
                     };
                 }
                 finally { WlanFreeMemory(data); }
@@ -993,11 +1015,28 @@ public static class SecurityAudit
             Fix = disabled ? FixKind.None : FixKind.Auto, FixLabel = "DESATIVAR",
             AutoFix = s =>
             {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^[\p{L}\p{N} ._-]{1,20}\z"))
+                    return "Nome de conta Convidado inválido.";
                 s.TweakBackup.TryAdd("sec.guest", name);
                 var (code, output) = Run(Infrastructure.ProcessRunner.SystemTool("net.exe"), $"user \"{name}\" /active:no", 15_000);
                 return code == 0 ? "" : Tail(output);
             },
         };
+    }
+
+    internal static (CheckLevel Level, string Label, string Advice) ClassifyWifi(bool secEnabled, int authAlgo, int cipherAlgo)
+    {
+        if (!secEnabled || (authAlgo == 1 /* OPEN */ && cipherAlgo == 0 /* NONE */))
+            return (CheckLevel.Bad, "Aberta (sem senha)", "Rede aberta: qualquer pessoa próxima vê seu tráfego que não for criptografado. Evite logar em contas sem VPN.");
+        if (authAlgo == 2 /* SHARED */ || cipherAlgo is 1 or 5 or 0x101 /* WEP/WEP40/WEP104 */)
+            return (CheckLevel.Bad, "WEP", "WEP é quebrado em minutos. Troque para WPA2 ou WPA3 nas configurações do roteador.");
+        if (authAlgo is 3 or 4 or 5 /* WPA/PSK legacy */ || cipherAlgo == 2 /* TKIP */)
+            return (CheckLevel.Warn, "WPA/TKIP", "WPA/TKIP é antigo e fraco; troque para WPA2 (AES/CCMP) ou WPA3 no roteador.");
+        if (authAlgo == 10 /* OWE */)
+            return (CheckLevel.Warn, "OWE (aberta criptografada)", "Rede aberta com OWE: tráfego criptografado no ar, mas sem senha nem autenticação de rede.");
+        if (authAlgo is 8 or 9 or 11 /* WPA3/SAE/Enterprise 192 */)
+            return (CheckLevel.Ok, "WPA3", "WPA3: o padrão mais seguro.");
+        return (CheckLevel.Ok, "WPA2", "Rede protegida por senha (WPA2). Se o roteador oferecer, WPA3 é ainda mais seguro.");
     }
 
     private static GamerCheck Check2fa() => new()
@@ -1083,7 +1122,7 @@ public static class SecurityAudit
             return NullIfEmpty(Ps("Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -All | Out-Null", 300_000));
         if (key == "sec.restore")
         {
-            string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+            string sysDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\') ?? "C:";
             if (!Regex.IsMatch(sysDrive, @"^[A-Za-z]:$")) sysDrive = "C:";
             return NullIfEmpty(Ps($"Disable-ComputerRestore -Drive '{sysDrive}\\' -ErrorAction SilentlyContinue"));
         }

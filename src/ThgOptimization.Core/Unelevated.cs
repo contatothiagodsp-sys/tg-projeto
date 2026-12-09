@@ -27,7 +27,8 @@ public static class Unelevated
     /// <summary>Abre sem administrador ou devolve a falha. Nunca cai para uma abertura elevada.</summary>
     public static UnelevatedResult TryStart(string exe, string args, string? workingDir)
     {
-        if (string.IsNullOrWhiteSpace(exe)) return UnelevatedResult.Fail("Nenhum programa informado.");
+        if (string.IsNullOrWhiteSpace(exe) || exe.IndexOfAny(['"', '\0', '\r', '\n']) >= 0)
+            return UnelevatedResult.Fail("Nenhum programa informado.");
         try
         {
             // UI Avalonia roda sem elevação (asInvoker): pode iniciar processos comuns diretamente.
@@ -74,7 +75,7 @@ public static class Unelevated
             return UnelevatedResult.Ok(null);
         }
         var res = TryStart(ExplorerPath, $"\"{target}\"", null);
-        if (!res.Started && TryShellDispatchExecute(target))
+        if (!res.Started && !SecureFolder.IsElevated && TryShellDispatchExecute(target))
             return UnelevatedResult.Ok(null);
         try { res.Process?.Dispose(); } catch { }
         return res with { Process = null };
@@ -95,10 +96,19 @@ public static class Unelevated
     };
 
     /// <summary>Aspas fechariam o argumento; barra ou hífen no começo seriam lidos pelo Explorer como opção dele.</summary>
-    internal static bool IsShellTarget(string? target) =>
-        !string.IsNullOrWhiteSpace(target) && target.Length <= MaxShellTarget && target == target.Trim()
-        && target.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) < 0 && target[0] is not ('/' or '-')
-        && (!target.EndsWith('\\') || (target.Length == 3 && target[1] == ':'));
+    internal static bool IsShellTarget(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target) || target.Length > MaxShellTarget || target != target.Trim()) return false;
+        if (target.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) >= 0 || target[0] is '/' or '-') return false;
+        if (target.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        if (target.EndsWith('\\') && !(target.Length == 3 && target[1] == ':')) return false;
+        if (Uri.TryCreate(target, UriKind.Absolute, out var u) && !u.IsFile)
+        {
+            if (u.Scheme is "http" or "https") return u.Host.Length > 0;
+            return AllowedLauncherSchemes.Contains(u.Scheme);
+        }
+        return !target.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static bool IsWebUrl(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp) && u.Host.Length > 0;
@@ -129,6 +139,7 @@ public static class Unelevated
 
     private static Process? StartWithShellToken(string exe, string args, string? workingDir)
     {
+        if (exe.IndexOfAny(['"', '\0', '\r', '\n']) >= 0) throw new ArgumentException("Caminho de executável inválido.", nameof(exe));
         IntPtr shell = GetShellWindow();
         if (shell == IntPtr.Zero) throw new ShellUnavailableException();
         GetWindowThreadProcessId(shell, out uint pid);
@@ -146,7 +157,8 @@ public static class Unelevated
             // CreateProcessW/CreateProcessWithTokenW exige buffer mutável terminado em NUL.
             char[] cmdBuf = new char[cmd.Length + 1];
             cmd.CopyTo(0, cmdBuf, 0, cmd.Length);
-            uint flags = CreateEnvironmentBlock(out envBlock, token, false) ? 0x00000400u /* CREATE_UNICODE_ENVIRONMENT */ : 0u;
+            if (!CreateEnvironmentBlock(out envBlock, token, false)) throw new Win32Exception();
+            uint flags = 0x00000400u; /* CREATE_UNICODE_ENVIRONMENT */
             if (!CreateProcessWithTokenW(token, 0, exe, cmdBuf, flags, envBlock, workingDir, ref si, out var pi)) throw new Win32Exception();
             CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
             try { return Process.GetProcessById(pi.dwProcessId); } catch { return null; }

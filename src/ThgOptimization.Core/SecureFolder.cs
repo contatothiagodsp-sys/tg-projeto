@@ -49,6 +49,8 @@ public static class SecureFolder
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "tHgOptimization", "users", sid);
                 Directory.CreateDirectory(localRoot);
+                if (DduCleaner.PassesThroughReparse(localRoot))
+                    throw new UnauthorizedAccessException($"A pasta local {localRoot} contém um atalho/reparse point.");
                 return localRoot;
             }
             return Secure(Root, Path.Combine("users", sid), EnsureTrustedPrivate, VerifyTrustedDirectory);
@@ -72,6 +74,8 @@ public static class SecureFolder
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "tHgOptimization", sub);
             Directory.CreateDirectory(localSub);
+            if (DduCleaner.PassesThroughReparse(localSub))
+                throw new UnauthorizedAccessException($"A pasta local {localSub} contém um atalho/reparse point.");
             return localSub;
         }
         return Secure(Root, sub, EnsureTrusted, VerifyTrustedDirectory);
