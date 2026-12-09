@@ -1,3 +1,9 @@
+## tHg Optimization 3.1.1
+
+**ThgAgent ligado por padrão (3.1.1)**
+- **O agente sobe sozinho como administrador:** ao abrir o app, o tHg aciona a tarefa do instalador, sem janela de UAC. NVMe, limpeza de RAM e overlay do agente funcionam sem você clicar em nada.
+- **Você vê o estado na hora:** em Configurações aparece se o agente está ativo e se está como administrador. O botão "Iniciar" só aparece quando ele está parado.
+
 ## tHg Optimization 3.1.0
 
 **Mais seguro, mais honesto e sem travar a tela (3.1.0)**

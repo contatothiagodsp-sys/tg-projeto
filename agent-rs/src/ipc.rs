@@ -14,8 +14,8 @@ use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER,
+    GetTokenInformation, TokenElevation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -56,6 +56,8 @@ pub struct AgentStatusPayload {
     pub total_ram_mb: u64,
     pub avail_ram_mb: u64,
     pub version: &'static str,
+    /// Rodando como administrador (tarefa agendada)? Sem isso NVMe e limpeza de RAM não funcionam.
+    pub elevated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +109,27 @@ pub fn build_sddl_for_current_user(user_sid: Option<&str>) -> String {
             format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019b;;;{sid})")
         }
         _ => "D:P(A;;GA;;;SY)(A;;GA;;;BA)".to_string(),
+    }
+}
+
+fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
     }
 }
 
@@ -586,6 +609,7 @@ fn collect_status(state: &Arc<AppState>) -> AgentStatusPayload {
         total_ram_mb: total_mb,
         avail_ram_mb: avail_mb,
         version: env!("CARGO_PKG_VERSION"),
+        elevated: is_elevated(),
     }
 }
 

@@ -31,6 +31,7 @@ public partial class SettingsPage : UserControl, ILazyPage
         TxtVersion.Text = $"Versão instalada: {AppUpdater.Current}";
         HighlightThemeButton(ThemeManager.Mode);
         RefreshDiagnostics();
+        RefreshAgentStatus();
         RefreshLog();
     }
 
@@ -40,7 +41,11 @@ public partial class SettingsPage : UserControl, ILazyPage
 
     public void OnTick()
     {
-        if (DateTime.UtcNow - _lastDiagnostics >= TimeSpan.FromSeconds(10)) RefreshDiagnostics();
+        if (DateTime.UtcNow - _lastDiagnostics >= TimeSpan.FromSeconds(10))
+        {
+            RefreshDiagnostics();
+            RefreshAgentStatus();
+        }
     }
 
     private void HighlightThemeButton(string mode)
@@ -122,20 +127,42 @@ public partial class SettingsPage : UserControl, ILazyPage
         _ctx?.Toast("Memória", $"Memória compactada: {before} MB → {after} MB.");
     }
 
-    private async void BtnPingAgent_Click(object? sender, RoutedEventArgs e)
+    private void BtnPingAgent_Click(object? sender, RoutedEventArgs e) => RefreshAgentStatus();
+
+    private bool _agentRefreshRunning;
+
+    /// <summary>Mostra o estado do agente sem precisar de clique. "Iniciar" só aparece quando ele não responde.</summary>
+    private async void RefreshAgentStatus()
     {
-        var st = await AgentClient.GetStatusAsync();
-        TxtAgent.Text = st is { Ok: true, Status: { } p }
-            ? $"ThgAgent Rust v{p.Version} ativo · PID {p.Pid} · {p.PrivateMb} MB privados · Uptime {p.UptimeSeconds} s"
-            : "ThgAgent não conectado no momento (modo integrado ativo).";
+        if (_agentRefreshRunning) return;
+        _agentRefreshRunning = true;
+        try
+        {
+            var st = await AgentClient.GetStatusAsync();
+            TxtAgent.Text = AgentStatusText(st?.Ok == true ? st.Status : null);
+            BtnStartAgent.IsVisible = st is not { Ok: true };
+        }
+        catch (Exception ex) { AppLog.Warn("agente", ex); }
+        finally { _agentRefreshRunning = false; }
     }
+
+    internal static string AgentStatusText(AgentStatusPayload? p) => p == null
+        ? "ThgAgent parado. O app funciona sem ele, mas sem overlay do agente, leitura de NVMe e limpeza de RAM pelo agente."
+        : $"ThgAgent v{p.Version} ativo · {(p.Elevated ? "como administrador" : "sem administrador (NVMe e limpeza de RAM indisponíveis)")} · PID {p.Pid} · {p.PrivateMb} MB · ligado há {FormatUptime(p.UptimeSeconds)}";
+
+    private static string FormatUptime(long s) => s < 60 ? $"{s} s" : s < 3600 ? $"{s / 60} min" : $"{s / 3600} h {s % 3600 / 60} min";
 
     private async void BtnStartAgent_Click(object? sender, RoutedEventArgs e)
     {
-        TxtAgent.Text = "Iniciando ThgAgent (Rust)…";
-        bool ok = await AgentIpc.EnsureAgentRunningAsync();
-        if (ok) BtnPingAgent_Click(null, new RoutedEventArgs());
-        else TxtAgent.Text = "ThgAgent.exe não encontrado ao lado do app ou elevação recusada.";
+        BtnStartAgent.IsEnabled = false;
+        TxtAgent.Text = "Iniciando o ThgAgent…";
+        try
+        {
+            bool ok = await AgentIpc.EnsureAgentRunningAsync();
+            if (!ok) TxtAgent.Text = "Não foi possível iniciar o ThgAgent (arquivo ausente ou elevação recusada).";
+            else RefreshAgentStatus();
+        }
+        finally { BtnStartAgent.IsEnabled = true; }
     }
 
     private void BtnRefreshLog_Click(object? sender, RoutedEventArgs e) => RefreshLog();

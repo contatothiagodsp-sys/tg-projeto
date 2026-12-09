@@ -349,4 +349,14 @@ public sealed class AvaloniaUiTests
         Assert.False(win.IsVisible);
         Assert.False(settings.AutoGameMode);
     }
+
+    [Fact]
+    public void Agent_status_says_whether_it_runs_as_administrator()
+    {
+        Assert.Contains("parado", SettingsPage.AgentStatusText(null));
+        var elevated = new ThgOptimization.Infrastructure.AgentStatusPayload(7, 1, 29, 4000, 1, 1, "3.1.1", Elevated: true);
+        Assert.Contains("como administrador", SettingsPage.AgentStatusText(elevated));
+        Assert.Contains("1 h 6 min", SettingsPage.AgentStatusText(elevated));
+        Assert.Contains("sem administrador", SettingsPage.AgentStatusText(elevated with { Elevated = false }));
+    }
 }

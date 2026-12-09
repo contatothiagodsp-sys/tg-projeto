@@ -49,11 +49,11 @@
                     <TextBlock Text="COFRE CRIPTOGRÁFICO, AGENTE E MEMÓRIA" Classes="SectionTitle" />
                     <TextBlock x:Name="TxtVault" Text="" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtMem" Text="" Classes="Muted" TextWrapping="Wrap" />
-                    <TextBlock x:Name="TxtAgent" Text="" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtAgent" Text="Verificando o ThgAgent…" Classes="Muted" TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
                         <Button Classes="Subtle" Content="Compactar memória" Click="BtnTrimHeap_Click" />
                         <Button Classes="Subtle" Content="Verificar agente" Click="BtnPingAgent_Click" />
-                        <Button Classes="Primary" Content="Iniciar ThgAgent (Rust)" Click="BtnStartAgent_Click" />
+                        <Button x:Name="BtnStartAgent" Classes="Primary" Content="Iniciar ThgAgent" IsVisible="False" Click="BtnStartAgent_Click" />
                     </StackPanel>
                 </StackPanel>
             </Border>

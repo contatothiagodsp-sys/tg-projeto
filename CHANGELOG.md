@@ -2,6 +2,13 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.1.1] - 2026-12-08
+
+### ThgAgent ativo por padrão e visível
+- **O app sobe o agente elevado sozinho:** ao abrir, se o ThgAgent não responde, o tHg roda primeiro a tarefa agendada do instalador (agente como administrador, sem UAC) e só então, como última opção, inicia um agente sem administrador. Antes ele ia direto para o agente sem administrador, sem NVMe e sem limpeza de RAM.
+- **Estado do agente sem clique:** em Configurações, a linha do agente aparece sozinha e atualiza a cada 10 s, dizendo se ele roda como administrador. O botão "Iniciar ThgAgent" só aparece quando o agente está parado.
+- **Agente informa se está elevado** (campo `elevated` no status; agentes antigos continuam aceitos).
+
 ## [3.1.0] - 2026-12-08
 
 ### Segurança, correções que mudam o resultado e honestidade sobre o que funciona

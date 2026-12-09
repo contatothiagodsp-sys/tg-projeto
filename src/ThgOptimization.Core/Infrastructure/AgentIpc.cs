@@ -22,7 +22,8 @@ public sealed record AgentStatusPayload(
     long UptimeSeconds,
     long TotalRamMb,
     long AvailRamMb,
-    string Version);
+    string Version,
+    bool Elevated = false);
 
 public sealed record AgentResponse(
     bool Ok,
@@ -69,6 +70,8 @@ public static class AgentIpc
     }
 
     public const string DefaultPipeName = "tHgOptimization.Agent.v2";
+    /// <summary>Tarefa criada pelo instalador: sobe o agente como administrador no logon, sem UAC.</summary>
+    public const string AgentTaskName = "tHg Optimization Agent";
     public const string AgentMutexName = @"Local\ThgOptimization.Agent.v2";
     internal const int MaxMessageBytes = 16 * 1024;
 
@@ -104,6 +107,37 @@ public static class AgentIpc
         return sec;
     }
 
+    /// <summary>Roda a tarefa agendada do agente se ela existir e apontar para <paramref name="agentExe"/>. True se o Windows aceitou.</summary>
+    internal static bool TryRunAgentTask(string agentExe)
+    {
+        try
+        {
+            string schtasks = ProcessRunner.SystemTool("schtasks.exe");
+            var (qc, xml) = SecurityAudit.Run(schtasks, $"/Query /TN \"{AgentTaskName}\" /XML", 10_000);
+            if (qc != 0 || !TaskRunsAgent(xml, agentExe)) return false;
+            var (rc, output) = SecurityAudit.Run(schtasks, $"/Run /TN \"{AgentTaskName}\"", 10_000);
+            if (rc != 0) AppLog.Warn("agent-ipc", $"schtasks /Run recusou ({rc}): {output.Trim()}");
+            return rc == 0;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("agent-ipc", ex);
+            return false;
+        }
+    }
+
+    /// <summary>O XML da tarefa executa exatamente este ThgAgent.exe (com ou sem aspas, sem diferenciar maiúsculas)?</summary>
+    internal static bool TaskRunsAgent(string taskXml, string agentExe)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(taskXml ?? "", @"<Command>\s*""?([^<""]+?)""?\s*</Command>");
+        if (!m.Success) return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(Environment.ExpandEnvironmentVariables(m.Groups[1].Value)), Path.GetFullPath(agentExe), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
     /// <summary>Localiza <c>ThgAgent.exe</c> ao lado do executável atual (ou na build Rust local em desenvolvimento).</summary>
     public static string? FindAgentExe()
     {
@@ -123,6 +157,23 @@ public static class AgentIpc
         if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true }) return true;
         string? exe = FindAgentExe();
         if (exe == null) return false;
+
+        // Primeiro a tarefa agendada do instalador: ela sobe o agente elevado (NVMe, limpeza de RAM) sem pedir UAC.
+        // Só serve se a tarefa aponta para o ThgAgent.exe desta instalação (uma cópia de desenvolvimento não usa a instalada).
+        if (pipeName == DefaultPipeName && await Task.Run(() => TryRunAgentTask(exe), ct).ConfigureAwait(false))
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                await Task.Delay(200, ct).ConfigureAwait(false);
+                if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true })
+                {
+                    AppLog.Info("agent-ipc", "Agente iniciado pela tarefa agendada.");
+                    return true;
+                }
+            }
+            AppLog.Warn("agent-ipc", "A tarefa agendada rodou, mas o agente não respondeu em 4 s; iniciando direto.");
+        }
+
         try
         {
             VerifiedLaunch.Run(
