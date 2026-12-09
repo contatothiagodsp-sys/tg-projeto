@@ -62,9 +62,6 @@ public class Release300Tests : IDisposable
     }
 
     [Fact]
-    public void GpuCapabilities_arc_uses_128_cores_per_xecore_test_placeholder() { }
-
-    [Fact]
     public void FanCurves_resets_hysteresis_peak_after_ramp_down()
     {
         var v = new FanChannelView(

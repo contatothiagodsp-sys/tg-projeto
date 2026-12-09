@@ -45,6 +45,29 @@ internal sealed partial class AgentJsonContext : JsonSerializerContext { }
 /// </summary>
 public static class AgentIpc
 {
+    /// <summary>Lê até a primeira quebra de linha respeitando maxBytes ANTES de alocar string.</summary>
+    internal static async Task<string?> ReadBoundedLineAsync(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        byte[] buf = new byte[maxBytes + 1];
+        int total = 0;
+        while (total < buf.Length)
+        {
+            int n = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct).ConfigureAwait(false);
+            if (n == 0) break;
+            int end = total + n;
+            int nl = Array.IndexOf(buf, (byte)'\n', total, n);
+            if (nl >= 0)
+            {
+                if (nl > maxBytes) return null;
+                int trimCr = nl > 0 && buf[nl - 1] == '\r' ? nl - 1 : nl;
+                return Encoding.UTF8.GetString(buf, 0, trimCr);
+            }
+            total = end;
+            if (total > maxBytes) return null;
+        }
+        return total > 0 && total <= maxBytes ? Encoding.UTF8.GetString(buf, 0, total).TrimEnd('\r', '\n') : null;
+    }
+
     public const string DefaultPipeName = "tHgOptimization.Agent.v2";
     public const string AgentMutexName = @"Local\ThgOptimization.Agent.v2";
     internal const int MaxMessageBytes = 16 * 1024;
@@ -156,119 +179,6 @@ public static class AgentIpc
     }
 }
 
-public sealed class AgentServer
-{
-    private readonly string _pipeName;
-    private readonly Func<AgentRequest, CancellationToken, Task<AgentResponse>> _handler;
-
-    public AgentServer(string pipeName, Func<AgentRequest, CancellationToken, Task<AgentResponse>> handler)
-    {
-        if (!AgentIpc.IsValidPipeName(pipeName))
-            throw new ArgumentException("Nome de pipe inválido.", nameof(pipeName));
-        _pipeName = pipeName;
-        _handler = handler;
-    }
-
-    public async Task RunAsync(CancellationToken ct)
-    {
-        var security = AgentIpc.BuildPipeSecurity();
-        await using var pipe = NamedPipeServerStreamAcl.Create(
-            _pipeName,
-            PipeDirection.InOut,
-            1,
-            PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
-            AgentIpc.MaxMessageBytes,
-            AgentIpc.MaxMessageBytes,
-            security);
-
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                await HandleConnectionAsync(pipe, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (IOException)
-            {
-                // Cliente desconectou antes de concluir; reutiliza a instância única do pipe.
-            }
-            finally
-            {
-                if (pipe.IsConnected)
-                {
-                    try
-                    {
-                        await Task.Run(() => { try { pipe.WaitForPipeDrain(); } catch { } })
-                            .WaitAsync(TimeSpan.FromMilliseconds(500))
-                            .ConfigureAwait(false);
-                    }
-                    catch { }
-                    try { pipe.Disconnect(); } catch { }
-                }
-            }
-        }
-    }
-
-    private async Task HandleConnectionAsync(NamedPipeServerStream pipe, CancellationToken ct)
-    {
-        using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        connCts.CancelAfter(AgentIpc.ConnectionTimeoutMs);
-
-        using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-        string? line = await ReadBoundedLineAsync(pipe, AgentIpc.MaxMessageBytes, connCts.Token).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(line))
-        {
-            string bad = JsonSerializer.Serialize(new AgentResponse(false, "Requisição inválida ou acima de 16 KB."), AgentJsonContext.Default.AgentResponse);
-            await writer.WriteLineAsync(bad.AsMemory(), connCts.Token).ConfigureAwait(false);
-            return;
-        }
-
-        AgentResponse resp;
-        try
-        {
-            var req = JsonSerializer.Deserialize(line, AgentJsonContext.Default.AgentRequest);
-            resp = req != null
-                ? await _handler(req, connCts.Token).ConfigureAwait(false)
-                : new AgentResponse(false, "Comando ausente.");
-        }
-        catch (JsonException)
-        {
-            resp = new AgentResponse(false, "JSON inválido.");
-        }
-
-        string respJson = JsonSerializer.Serialize(resp, AgentJsonContext.Default.AgentResponse);
-        await writer.WriteLineAsync(respJson.AsMemory(), connCts.Token).ConfigureAwait(false);
-    }
-
-    /// <summary>Lê até a primeira quebra de linha respeitando maxBytes ANTES de alocar string.</summary>
-    internal static async Task<string?> ReadBoundedLineAsync(Stream stream, int maxBytes, CancellationToken ct)
-    {
-        byte[] buf = new byte[maxBytes + 1];
-        int total = 0;
-        while (total < buf.Length)
-        {
-            int n = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct).ConfigureAwait(false);
-            if (n == 0) break;
-            int end = total + n;
-            int nl = Array.IndexOf(buf, (byte)'\n', total, n);
-            if (nl >= 0)
-            {
-                if (nl > maxBytes) return null;
-                int trimCr = nl > 0 && buf[nl - 1] == '\r' ? nl - 1 : nl;
-                return Encoding.UTF8.GetString(buf, 0, trimCr);
-            }
-            total = end;
-            if (total > maxBytes) return null;
-        }
-        return total > 0 && total <= maxBytes ? Encoding.UTF8.GetString(buf, 0, total).TrimEnd('\r', '\n') : null;
-    }
-}
-
 public static class AgentClient
 {
     public static Task<AgentResponse?> SendAsync(
@@ -306,7 +216,7 @@ public static class AgentClient
             await client.WriteAsync(payload, cts.Token).ConfigureAwait(false);
             await client.FlushAsync(cts.Token).ConfigureAwait(false);
 
-            string? line = await AgentServer.ReadBoundedLineAsync(client, AgentIpc.MaxMessageBytes, cts.Token).ConfigureAwait(false);
+            string? line = await AgentIpc.ReadBoundedLineAsync(client, AgentIpc.MaxMessageBytes, cts.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(line)) return null;
 
             return JsonSerializer.Deserialize(line, AgentJsonContext.Default.AgentResponse);
@@ -402,9 +312,6 @@ public static class AgentClient
 
     public static Task<AgentResponse?> SetGameBoostAsync(bool active, string pipeName = AgentIpc.DefaultPipeName, int timeoutMs = 800, CancellationToken ct = default) =>
         SendAsync(active ? "game-boost-start" : "game-boost-stop", pipeName, timeoutMs, ct);
-
-    public static Task<AgentResponse?> ApplyTweakAsync(string id, string pipeName = AgentIpc.DefaultPipeName, int timeoutMs = 2500, CancellationToken ct = default) =>
-        SendAsync("apply-tweak", new Dictionary<string, string>(1) { ["id"] = id }, pipeName, timeoutMs, ct);
 
     public static Task<AgentResponse?> ReadNvmeHealthAsync(string pipeName = AgentIpc.DefaultPipeName, int timeoutMs = 1200, CancellationToken ct = default) =>
         SendAsync("nvme-health", pipeName, timeoutMs, ct);

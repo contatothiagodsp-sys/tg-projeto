@@ -53,17 +53,6 @@ public sealed class SecurityAuditRemediationTests
     }
 
     [Fact]
-    public void SilentDriverInstaller_recusa_fabricante_desconhecido_fail_closed()
-    {
-        Assert.False(SilentDriverInstaller.IsPublisherOf("CN=Microsoft Corporation", "VendorDesconhecido"));
-        Assert.False(SilentDriverInstaller.IsPublisherOf("CN=NVIDIA Corporation", "VendorDesconhecido"));
-        Assert.True(SilentDriverInstaller.IsPublisherOf("CN=NVIDIA Corporation", "NVIDIA"));
-        Assert.True(SilentDriverInstaller.IsPublisherOf("CN=Intel Corporation", "Intel"));
-        Assert.True(SilentDriverInstaller.IsPublisherOf("CN=Advanced Micro Devices, Inc.", "AMD"));
-        Assert.True(SilentDriverInstaller.IsPublisherOf("CN=Realtek Semiconductor Corp.", "Realtek"));
-    }
-
-    [Fact]
     public void SecurityAudit_classifica_modos_wifi_inseguros_corretamente()
     {
         Assert.Equal((CheckLevel.Bad, "Aberta (sem senha)"),

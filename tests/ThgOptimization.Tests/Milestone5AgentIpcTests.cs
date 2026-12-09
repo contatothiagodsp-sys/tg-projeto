@@ -100,7 +100,7 @@ public sealed class Milestone5AgentIpcTests
             Assert.True(nvme!.Ok);
             Assert.False(string.IsNullOrWhiteSpace(nvme.Data));
 
-            var disallowed = await AgentClient.ApplyTweakAsync("arbitrary_cmd", pipe);
+            var disallowed = await AgentClient.SendAsync("apply-tweak", new Dictionary<string, string> { ["id"] = "arbitrary_cmd" }, pipe, 2500);
             Assert.NotNull(disallowed);
             Assert.False(disallowed!.Ok);
 

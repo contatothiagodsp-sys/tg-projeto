@@ -18,30 +18,36 @@ Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 11 + Skia 
 
 ---
 
-## Principais recursos (v3.0.0)
+## Principais recursos (v3.1)
 
-### 1. Arquitetura em 2 Processos (Avalonia 11 MVVM + Rust `ThgAgent.exe`)
-- **UI sem elevação (`src/ThgOptimization.Avalonia/`):** Avalonia 11 + `CommunityToolkit.Mvvm` + `Microsoft.Extensions.DependencyInjection`, bindings compilados, carregamento preguiçoso das 7 áreas (`Dash`, `Games`, `Optimize`, `Hardware`, `Bench`, `Peripherals`, `Settings`) e temas reativos (`Escuro`, `Obsidian OLED`, `Claro`, `Sistema`) via `DynamicResource`.
-- **Daemon & Overlay nativo em Rust (`agent-rs/`):** `ThgAgent.exe` leve (~0,35 MB), sem GC, com overlay click-through em Direct2D/DirectComposition, monitoramento de jogo em primeiro plano e comunicação via Named Pipe `\\.\pipe\tHgOptimization.Agent.v2` com `FirstPipeInstance`, SDDL DACL e validação de leitura.
+Esta lista traz só o que a interface oferece hoje. O que já tem código no núcleo mas ainda não está ligado a um botão fica em **Em desenvolvimento**, mais abaixo.
 
-### 2. Otimização Unificada: Ajustes Permanentes × Sessão GAME BOOST
-- **Ajustes Permanentes do PC:** auditoria TURBO, ajustes reversíveis de Windows/energia/latência, limpeza e drivers/BIOS/XMP/Hz/ReBAR com backup transacional protegido em cofre `AES-256-GCM`.
-- **Sessão de Jogo (`GAME BOOST`):** ativa ao abrir o jogo e desfaz 100% ao encerrar (EPP=0, `WlanBoost`, ProBalance, perfis de driver e EcoQoS em navegadores sem afetar Discord/Spotify ou softwares RGB/LCD pela lista unificada `ProcessPolicyDb`).
-- **Biblioteca Unificada de Jogos (7 lojas):** autodetecção para Steam, Epic Games, GOG, Ubisoft Connect, EA App, Battle.net, Xbox/Game Pass e Riot Client + perfis individuais.
+### 1. Dois processos: interface Avalonia 11 + agente Rust (`ThgAgent.exe`)
+- **Interface (`src/ThgOptimization.Avalonia/`):** Avalonia 11, 7 áreas (`Início`, `Jogos`, `Otimizar`, `Meu PC`, `Testes`, `Periféricos`, `Configurações`) carregadas sob demanda e temas `Escuro`, `Obsidian OLED`, `Claro` e `Igual ao Windows`.
+- **Agente residente (`agent-rs/`):** `ThgAgent.exe` elevado pela tarefa agendada do instalador. Desenha o overlay click-through em Direct2D/DirectComposition, limpa a memória em espera e lê a saúde dos NVMe quando a interface roda sem administrador. Conversa só com o `tHgOptimization.exe` da mesma pasta, pelo pipe `\\.\pipe\tHgOptimization.Agent.v2` (somente leitura e escrita para o seu usuário, sem clientes remotos, identidade conferida nos dois lados).
 
-### 3. Hardware, Sensores, Fans & Discos NVMe S.M.A.R.T.
-- **Sensores virtualizados (`HardwareViewModel` + `VirtualizingStackPanel`):** zero alocação redundante por frame e filtros instantâneos por tipo/pesquisa.
-- **Controle de Ventoinhas (`FanEngine`):** cache único de 800 ms sem double-polling, GPU Core + Hotspot corrigidos, proteção térmica (95 °C CPU / 88 °C GPU), editor visual de curva em Skia (`FanCurveEditorControl`) e restauração de MB PWM Sync em Lian Li TL.
-- **Armazenamento & GPU:** leitura direta NVMe S.M.A.R.T. Log Page `0x02` (`IOCTL_STORAGE_QUERY_PROPERTY`), além de inventário detalhado estilo GPU-Z (NVML, DXGI, spec DB para RTX Blackwell, Radeon RDNA, Strix Halo e Intel Arrow Lake).
+### 2. Ajustes permanentes × sessão GAME BOOST
+- **Ajustes permanentes:** auditoria TURBO e ajustes reversíveis de Windows, energia e latência, com cópia do valor de antes guardada no cofre `AES-256-GCM`.
+- **GAME BOOST:** liga ao abrir o jogo e desfaz ao fechar (EPP, Wi-Fi sem varredura, ProBalance, perfis de driver e EcoQoS em navegadores, sem mexer em Discord, Spotify ou softwares de RGB/LCD).
+- **Biblioteca de jogos:** Steam, Epic Games, GOG, Ubisoft Connect, EA App, Battle.net, Xbox/Game Pass, Riot Client e os jogos adicionados à mão.
 
-### 4. Lab A/B PresentMon & Benchmarks
-- **Laboratório A/B PresentMon:** estatística consistente (`Avg FPS`, `1% Low`, `P99`, `GPU Busy` e `Display Latency`) com mínimo de 5 execuções (`MinRuns = 5`), buffer de memória/SIMD seguro para processadores X3D (256 MB) e gráficos em Skia (`FrametimeChartControl`, `SessionTimelineControl`).
-- **Diagnósticos complementares:** stress térmico com desligamento automático, disco (`FILE_FLAG_NO_BUFFERING`), latência DPC/ISR por ETW (`LatencyTest`) e rede.
+### 3. Meu PC: sensores e discos
+- **Sensores:** lista virtualizada com filtro por tipo e busca.
+- **Discos e bateria:** saúde dos NVMe (S.M.A.R.T., Log Page `0x02`) e inventário de GPU (NVML, DXGI).
 
-### 5. Periféricos (RGB + LCD Studio) & DDU Cirúrgico
-- **RGB & LCD Studio (`SkiaSharp`):** efeitos integrados via OpenRGB, Razer Chroma e periféricos suportados + envio de imagens/sensores para displays LCD USB.
-- **SHIELD Gamer:** verificação prática de segurança e cofre criptografado `AES-256-GCM` sem bloat.
-- **DDU Cirúrgico (`--ddu`):** remoção limpa de drivers NVIDIA/AMD/Intel em Modo de Segurança (renderização por software) preservando CUDA/Broadcast/PhysX/Nsight, monitores e DACs USB, com verificação de PIN do Windows Hello.
+### 4. Testes
+- **Validador Antes × Depois:** mede CPU, jitter do agendador, banda e latência de RAM e resolução do timer, e compara as duas medições.
+- **Também:** RAM (latência e banda), stress de CPU+RAM com corte térmico, disco do sistema e engasgos de drivers (DPC/ISR por ETW).
+
+### 5. Periféricos, SHIELD e DDU
+- **RGB via OpenRGB** e **LCD Studio** para telas TURZX e Lian Li TL; dispositivos USB fantasmas e portas COM.
+- **SHIELD Gamer:** verificação prática de segurança.
+- **DDU:** remove drivers NVIDIA/AMD/Intel/Realtek no Windows normal ou em Modo de Segurança, com backup dos pacotes e ponto de restauração. Se a proteção pedida falhar, nada é removido.
+
+### Em desenvolvimento (ainda sem botão na interface)
+- Controle de ventoinhas por curva: o editor de curva aparece em `Meu PC`, mas a curva ainda não é aplicada às fans.
+- Laboratório A/B com PresentMon (5 ou mais execuções por lado).
+- Razer Chroma, Corsair iCUE e overclock.
 
 ---
 

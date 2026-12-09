@@ -12,7 +12,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="tHgOptimization" />
-    <InternalsVisibleTo Include="ThgOptimization.Avalonia" />
     <InternalsVisibleTo Include="ThgOptimization.Tests" />
     <InternalsVisibleTo Include="ThgOptimization.Avalonia.Tests" />
   </ItemGroup>
