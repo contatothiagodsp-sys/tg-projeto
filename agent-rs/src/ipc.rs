@@ -1,4 +1,4 @@
-use crate::{nvme, nvml, overlay, tweaks, AppState};
+use crate::{nvme, overlay, tweaks, AppState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -35,6 +35,8 @@ use windows::Win32::System::Threading::{
 pub const DEFAULT_PIPE_NAME: &str = "tHgOptimization.Agent.v2";
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const PIPE_IO_TIMEOUT_MS: u32 = 3000;
+/// Instâncias do pipe atendidas ao mesmo tempo (a UI faz no máximo umas poucas chamadas simultâneas).
+const PIPE_INSTANCES: u32 = 4;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,26 +217,43 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>, verify_client: bool) -> std
     };
 
     // Uma instância anterior pode estar fechando (o nome ainda existe por um instante): tenta por até ~10 s antes de desistir.
-    let mut attempt = 0;
-    let pipe = loop {
-        let p = unsafe {
-            CreateNamedPipeW(
-                PCWSTR(pipe_wide.as_ptr()),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                MAX_MESSAGE_BYTES as u32,
-                MAX_MESSAGE_BYTES as u32,
-                PIPE_IO_TIMEOUT_MS,
-                Some(&sa),
-            )
+    // A primeira instância leva FILE_FLAG_FIRST_PIPE_INSTANCE (ninguém mais pode ter criado o nome antes); as outras, não.
+    let create = |first: bool| unsafe {
+        let open_mode = if first {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED
+        } else {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
         };
+        CreateNamedPipeW(
+            PCWSTR(pipe_wide.as_ptr()),
+            open_mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_INSTANCES,
+            MAX_MESSAGE_BYTES as u32,
+            MAX_MESSAGE_BYTES as u32,
+            PIPE_IO_TIMEOUT_MS,
+            Some(&sa),
+        )
+    };
+    let mut attempt = 0;
+    let first = loop {
+        let p = create(true);
         attempt += 1;
         if !p.is_invalid() || state.shutdown.load(Ordering::Relaxed) || attempt >= 20 {
             break p;
         }
         std::thread::sleep(Duration::from_millis(500));
     };
+    let mut pipes = Vec::with_capacity(PIPE_INSTANCES as usize);
+    if !first.is_invalid() {
+        pipes.push(first);
+        for _ in 1..PIPE_INSTANCES {
+            let p = create(false);
+            if !p.is_invalid() {
+                pipes.push(p);
+            }
+        }
+    }
 
     unsafe {
         if !sd.0.is_null() {
@@ -242,10 +261,28 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>, verify_client: bool) -> std
         }
     }
 
-    if pipe.is_invalid() {
+    if pipes.is_empty() {
         return Err(std::io::Error::last_os_error());
     }
 
+    // Uma thread por instância: um comando lento (nvme-health, purge-ram) ocupa só a dele, e a UI continua sendo atendida
+    // pelas outras em vez de estourar o prazo e tentar subir um segundo agente.
+    std::thread::scope(|scope| {
+        for pipe in &pipes {
+            let raw = pipe.0 as usize; // HANDLE não é Send; o valor cru é, e cada thread usa só o seu.
+            scope.spawn(move || serve_instance(HANDLE(raw as *mut c_void), state, verify_client));
+        }
+    });
+
+    for pipe in pipes {
+        unsafe {
+            let _ = CloseHandle(pipe);
+        }
+    }
+    Ok(())
+}
+
+fn serve_instance(pipe: HANDLE, state: &Arc<AppState>, verify_client: bool) {
     while !state.shutdown.load(Ordering::Relaxed) {
         let connected = wait_connect(pipe, PIPE_IO_TIMEOUT_MS, state);
         if connected {
@@ -262,159 +299,6 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>, verify_client: bool) -> std
                 let _ = DisconnectNamedPipe(pipe);
             }
         }
-    }
-
-    unsafe {
-        let _ = CloseHandle(pipe);
-    }
-    Ok(())
-}
-
-fn wait_connect(pipe: HANDLE, poll_ms: u32, state: &Arc<AppState>) -> bool {
-    unsafe {
-        let Ok(ev) = CreateEventW(None, true, false, None) else {
-            return false;
-        };
-        let mut ov = OVERLAPPED {
-            hEvent: ev,
-            ..Default::default()
-        };
-        let res = ConnectNamedPipe(pipe, Some(&mut ov));
-        if res.is_ok() {
-            let _ = CloseHandle(ev);
-            return true;
-        }
-        let err = GetLastError();
-        if err == ERROR_PIPE_CONNECTED {
-            let _ = CloseHandle(ev);
-            return true;
-        }
-        if err != ERROR_IO_PENDING {
-            let _ = CloseHandle(ev);
-            return false;
-        }
-        loop {
-            if state.shutdown.load(Ordering::Relaxed) {
-                let _ = CancelIoEx(pipe, Some(&ov));
-                let mut dummy = 0u32;
-                let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
-                let _ = CloseHandle(ev);
-                return false;
-            }
-            if WaitForSingleObject(ev, poll_ms.min(250)) == WAIT_OBJECT_0 {
-                let mut dummy = 0u32;
-                let ok = GetOverlappedResult(pipe, &ov, &mut dummy, false).is_ok();
-                let _ = CloseHandle(ev);
-                return ok;
-            }
-        }
-    }
-}
-
-fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
-    let mut buf = [0u8; MAX_MESSAGE_BYTES + 1];
-    let mut filled = 0usize;
-    let deadline = Instant::now() + Duration::from_millis(PIPE_IO_TIMEOUT_MS as u64);
-    unsafe {
-        let Ok(ev) = CreateEventW(None, true, false, None) else {
-            return Err("Falha de evento no pipe.");
-        };
-        let result = loop {
-            if filled >= MAX_MESSAGE_BYTES {
-                break Err("Requisição excedeu 16 KB.");
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break Err("Timeout lendo do pipe.");
-            }
-            let wait_ms = remaining.as_millis().min(PIPE_IO_TIMEOUT_MS as u128) as u32;
-            let _ = ResetEvent(ev);
-            let mut ov = OVERLAPPED {
-                hEvent: ev,
-                ..Default::default()
-            };
-            let mut n = 0u32;
-            let chunk_start = filled;
-            let slice = &mut buf[chunk_start..=MAX_MESSAGE_BYTES];
-            let call = ReadFile(pipe, Some(slice), Some(&mut n), Some(&mut ov));
-            if call.is_err() {
-                let err = GetLastError();
-                if err == ERROR_IO_PENDING {
-                    if WaitForSingleObject(ev, wait_ms) != WAIT_OBJECT_0 {
-                        let _ = CancelIoEx(pipe, Some(&ov));
-                        let mut dummy = 0u32;
-                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
-                        break Err("Timeout lendo do pipe.");
-                    }
-                    if GetOverlappedResult(pipe, &ov, &mut n, false).is_err() {
-                        break Err("Cliente desconectou.");
-                    }
-                } else if err == ERROR_BROKEN_PIPE {
-                    break Err("Cliente desconectou.");
-                } else {
-                    break Err("Erro de leitura no pipe.");
-                }
-            }
-            if n == 0 {
-                break Err("Requisição vazia.");
-            }
-            let end = filled + n as usize;
-            if let Some(rel) = buf[filled..end].iter().position(|&b| b == b'\n') {
-                let line_end = filled + rel;
-                if line_end > MAX_MESSAGE_BYTES {
-                    break Err("Requisição excedeu 16 KB.");
-                }
-                break Ok(buf[..line_end].to_vec());
-            }
-            filled = end;
-        };
-        let _ = CloseHandle(ev);
-        result
-    }
-}
-
-fn write_all_overlapped(pipe: HANDLE, bytes: &[u8]) {
-    let deadline = Instant::now() + Duration::from_millis(PIPE_IO_TIMEOUT_MS as u64);
-    unsafe {
-        let Ok(ev) = CreateEventW(None, true, false, None) else {
-            return;
-        };
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let wait_ms = remaining.as_millis().min(PIPE_IO_TIMEOUT_MS as u128) as u32;
-            let _ = ResetEvent(ev);
-            let mut ov = OVERLAPPED {
-                hEvent: ev,
-                ..Default::default()
-            };
-            let mut written = 0u32;
-            let res = WriteFile(pipe, Some(&bytes[offset..]), Some(&mut written), Some(&mut ov));
-            if res.is_err() {
-                if GetLastError() == ERROR_IO_PENDING {
-                    if WaitForSingleObject(ev, wait_ms) == WAIT_OBJECT_0 {
-                        if GetOverlappedResult(pipe, &ov, &mut written, false).is_err() {
-                            break;
-                        }
-                    } else {
-                        let _ = CancelIoEx(pipe, Some(&ov));
-                        let mut dummy = 0u32;
-                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-            if written == 0 {
-                break;
-            }
-            offset += written as usize;
-        }
-        let _ = CloseHandle(ev);
     }
 }
 
@@ -462,6 +346,10 @@ fn dispatch(req: AgentRequest, state: &Arc<AppState>) -> AgentResponse {
             }
         }
         "overlay-show" => {
+            // Sem renderizador (overlay desligado, Direct2D indisponível) a resposta é erro: a UI mostra o overlay dela.
+            if !overlay::is_ready() {
+                return AgentResponse::err("Overlay do agente indisponível.");
+            }
             overlay::set_visible(state, true);
             AgentResponse::ok("overlay-visible")
         }
@@ -476,13 +364,12 @@ fn dispatch(req: AgentRequest, state: &Arc<AppState>) -> AgentResponse {
             AgentResponse::ok("overlay-updated")
         }
         "game-boost-start" => {
+            // Sem timer de 0,5 ms aqui: NtSetTimerResolution vale para o processo que pede (o agente), não para o jogo.
             state.game_boost_active.store(true, Ordering::SeqCst);
-            let _ = tweaks::apply_allowlisted("timer_half_ms");
             AgentResponse::ok("game-boost-active")
         }
         "game-boost-stop" => {
             state.game_boost_active.store(false, Ordering::SeqCst);
-            let _ = tweaks::apply_allowlisted("timer_restore");
             AgentResponse::ok("game-boost-stopped")
         }
         "nvme-health" => {
@@ -491,17 +378,6 @@ fn dispatch(req: AgentRequest, state: &Arc<AppState>) -> AgentResponse {
             AgentResponse {
                 ok: true,
                 message: format!("{} unidade(s) NVMe lida(s).", logs.len()),
-                status: None,
-                freed_bytes: 0,
-                data: Some(json),
-            }
-        }
-        "nvml-sample" => {
-            let sample = nvml::sample_gpu();
-            let json = serde_json::to_string(&sample).unwrap_or_else(|_| "null".to_string());
-            AgentResponse {
-                ok: sample.is_some(),
-                message: if sample.is_some() { "ok" } else { "NVML indisponível" }.to_string(),
                 status: None,
                 freed_bytes: 0,
                 data: Some(json),

@@ -35,7 +35,9 @@
                         <TextBox Grid.Column="1" x:Name="TxtSensorSearch" Text="{CompiledBinding SearchText, Mode=TwoWay}" Margin="12,0,10,0" Watermark="Filtrar sensor ou componente…" />
                         <TextBlock Grid.Column="2" Text="{CompiledBinding SensorCountText}" Classes="Muted" VerticalAlignment="Center" />
                     </Grid>
-                    <ItemsControl x:Name="SensorsItems" ItemsSource="{CompiledBinding FilteredSensors}" MaxHeight="560">
+                    <!-- Rolagem própria: com MaxHeight e sem ScrollViewer, os sensores além de 560 px ficavam cortados. -->
+                    <ScrollViewer x:Name="SensorsScroll" MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="SensorsItems" ItemsSource="{CompiledBinding FilteredSensors}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <VirtualizingStackPanel />
@@ -60,6 +62,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    </ScrollViewer>
                 </StackPanel>
             </Border>
 

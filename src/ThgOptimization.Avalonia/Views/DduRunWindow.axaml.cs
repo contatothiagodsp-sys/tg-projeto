@@ -24,11 +24,23 @@ public partial class DduRunWindow : Window
         Opened += async (_, _) => await RunPendingAsync();
     }
 
+    private bool _renderQueued;
+
+    /// <summary>
+    /// Acrescenta uma linha. A tela é redesenhada uma vez por rajada (a limpeza manda centenas de linhas seguidas):
+    /// antes, cada linha remontava o texto inteiro, e a janela travava no fim de uma limpeza grande.
+    /// </summary>
     internal void AppendLine(string line)
     {
         _sb.AppendLine(line);
-        TxtLog.Text = _sb.ToString();
-        LogScroll.ScrollToEnd();
+        if (_renderQueued) return;
+        _renderQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _renderQueued = false;
+            TxtLog.Text = _sb.ToString();
+            LogScroll.ScrollToEnd();
+        }, DispatcherPriority.Background);
     }
 
     private async Task RunPendingAsync()

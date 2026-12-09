@@ -124,8 +124,13 @@ public static class ThemeManager
         _ => "Igual ao Windows",
     };
 
+    private static (bool Light, string Mode)? _applied;
+
     private static void Apply(bool light)
     {
+        // Ao focar a janela no modo "Igual ao Windows" isto roda de novo: sem mudança real, nada de recriar pincéis.
+        if (_applied == (light, Mode) && Application.Current != null) return;
+        if (Application.Current != null) _applied = (light, Mode);
         IsLight = light;
         var app = Application.Current;
         if (app != null)

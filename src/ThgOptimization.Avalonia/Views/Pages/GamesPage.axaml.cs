@@ -126,12 +126,13 @@ public partial class GamesPage : UserControl, ILazyPage
         RefreshBoostVisual();
     }
 
-    private void BtnScanGames_Click(object? sender, RoutedEventArgs e) => LoadLibrary();
+    private void BtnScanGames_Click(object? sender, RoutedEventArgs e) => LoadLibrary(force: true);
 
-    private void LoadLibrary()
+    private void LoadLibrary(bool force = false)
     {
         if (_ctx == null) return;
-        _ = Task.Run(() => GameLibrary.Scan(_ctx.Settings.CopyList(x => x.CustomGames)))
+        var custom = _ctx.Settings.CopyList(x => x.CustomGames);
+        _ = Task.Run(() => GameLibrary.ScanCached(custom, force))
             .ContinueWith(t => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 if (t.IsFaulted) return;

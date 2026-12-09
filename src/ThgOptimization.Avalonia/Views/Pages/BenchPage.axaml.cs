@@ -7,7 +7,7 @@ using ThgOptimization.Services;
 
 namespace ThgOptimization.Views.Pages;
 
-public partial class BenchPage : UserControl, ILazyPage
+public partial class BenchPage : UserControl, ILazyPage, IDisposable
 {
     private readonly AppSessionContext? _ctx;
     private readonly StressTester _stress = new();
@@ -19,8 +19,11 @@ public partial class BenchPage : UserControl, ILazyPage
     {
         _ctx = ctx;
         InitializeComponent();
-        Unloaded += (_, _) => _stress.Dispose();
+        // A página fica guardada entre as trocas de aba: o teste de estresse continua ao sair dela. Quem encerra é o
+        // botão Parar, o limite de temperatura ou o fechamento do app (MainWindow descarta as páginas).
     }
+
+    public void Dispose() => _stress.Dispose();
 
     public void OnActivated() { }
     public void OnTick()

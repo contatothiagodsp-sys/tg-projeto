@@ -23,6 +23,27 @@ public sealed class LibGame
 /// <summary>Procura jogos instalados: Steam, Epic Games, GOG, Ubisoft Connect e os adicionados manualmente. Só lê arquivos e registro.</summary>
 public static class GameLibrary
 {
+    private static readonly Lock CacheGate = new();
+    private static (string Key, DateTime AtUtc, List<LibGame> Games)? _cache;
+    internal static readonly TimeSpan CacheAge = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// A mesma varredura, guardada por 5 minutos (ou até mudar a lista de jogos adicionados à mão). Trocar de página e
+    /// ligar o boost não leem de novo todas as lojas; o botão "procurar jogos" passa <paramref name="force"/>.
+    /// </summary>
+    public static List<LibGame> ScanCached(IEnumerable<CustomGame> custom, bool force = false)
+    {
+        var list = custom.ToList();
+        string key = string.Join("\n", list.Select(c => c.Name + "\t" + c.Exe));
+        lock (CacheGate)
+        {
+            if (!force && _cache is { } c && c.Key == key && DateTime.UtcNow - c.AtUtc < CacheAge) return new List<LibGame>(c.Games);
+        }
+        var games = Scan(list);
+        lock (CacheGate) _cache = (key, DateTime.UtcNow, games);
+        return new List<LibGame>(games);
+    }
+
     public static List<LibGame> Scan(IEnumerable<CustomGame> custom)
     {
         var all = new List<LibGame>();

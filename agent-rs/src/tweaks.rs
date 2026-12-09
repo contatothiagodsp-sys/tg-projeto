@@ -17,10 +17,6 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AllowlistedTweak {
     StandbyPurge,
-    TimerHalfMs,
-    TimerRestore,
-    PowerHighPerf,
-    PowerBalanced,
     FlushDns,
 }
 
@@ -28,10 +24,6 @@ impl AllowlistedTweak {
     pub fn parse(id: &str) -> Option<Self> {
         match id {
             "standby_purge" => Some(Self::StandbyPurge),
-            "timer_half_ms" => Some(Self::TimerHalfMs),
-            "timer_restore" => Some(Self::TimerRestore),
-            "power_high_perf" => Some(Self::PowerHighPerf),
-            "power_balanced" => Some(Self::PowerBalanced),
             "flush_dns" => Some(Self::FlushDns),
             _ => None,
         }
@@ -44,18 +36,6 @@ pub fn apply_allowlisted(id: &str) -> (bool, String) {
             let (ok, freed, msg) = purge_standby_ram();
             (ok, format!("{msg} ({} MB liberados)", freed >> 20))
         }
-        Some(AllowlistedTweak::TimerHalfMs) => set_timer_resolution(5_000, true),
-        Some(AllowlistedTweak::TimerRestore) => set_timer_resolution(0, false),
-        Some(AllowlistedTweak::PowerHighPerf) => run_system_tool(
-            "powercfg.exe",
-            &["/setactive", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"],
-            "Plano Alto Desempenho ativado.",
-        ),
-        Some(AllowlistedTweak::PowerBalanced) => run_system_tool(
-            "powercfg.exe",
-            &["/setactive", "381b4222-f694-41f0-9685-ff5bb260df2e"],
-            "Plano Equilibrado restaurado.",
-        ),
         Some(AllowlistedTweak::FlushDns) => {
             run_system_tool("ipconfig.exe", &["/flushdns"], "Cache DNS limpo.")
         }
@@ -175,35 +155,6 @@ pub fn purge_standby_ram() -> (bool, u64, String) {
     }
 }
 
-fn set_timer_resolution(hundred_ns: u32, set: bool) -> (bool, String) {
-    unsafe {
-        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else {
-            return (false, "ntdll.dll indisponível.".to_string());
-        };
-        let ok = match GetProcAddress(ntdll, s!("NtSetTimerResolution")) {
-            Some(proc_addr) => {
-                type FnNtSetTimer = unsafe extern "system" fn(u32, u8, *mut u32) -> i32;
-                let func: FnNtSetTimer = std::mem::transmute(proc_addr);
-                let mut current = 0u32;
-                func(hundred_ns, u8::from(set), &mut current) == 0
-            }
-            None => false,
-        };
-        if ok {
-            (
-                true,
-                if set {
-                    "Timer em 0,5 ms ativo.".to_string()
-                } else {
-                    "Timer padrão restaurado.".to_string()
-                },
-            )
-        } else {
-            (false, "Falha ao ajustar resolução do timer.".to_string())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,10 +162,9 @@ mod tests {
     #[test]
     fn allowlist_blocks_arbitrary_ids() {
         assert_eq!(AllowlistedTweak::parse("standby_purge"), Some(AllowlistedTweak::StandbyPurge));
-        assert_eq!(AllowlistedTweak::parse("timer_half_ms"), Some(AllowlistedTweak::TimerHalfMs));
-        assert_eq!(AllowlistedTweak::parse("timer_restore"), Some(AllowlistedTweak::TimerRestore));
-        assert_eq!(AllowlistedTweak::parse("power_high_perf"), Some(AllowlistedTweak::PowerHighPerf));
-        assert_eq!(AllowlistedTweak::parse("power_balanced"), Some(AllowlistedTweak::PowerBalanced));
+        // Removidos na 3.1: o timer não valia para o jogo e os planos de energia não voltavam ao plano de antes.
+        assert_eq!(AllowlistedTweak::parse("timer_half_ms"), None);
+        assert_eq!(AllowlistedTweak::parse("power_balanced"), None);
         assert_eq!(AllowlistedTweak::parse("flush_dns"), Some(AllowlistedTweak::FlushDns));
         assert_eq!(AllowlistedTweak::parse("cmd_exec"), None);
         assert_eq!(AllowlistedTweak::parse("flush_dns && calc"), None);

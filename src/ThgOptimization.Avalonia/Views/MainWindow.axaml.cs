@@ -46,6 +46,8 @@ public partial class MainWindow : Window
     private readonly MainViewModel _vm;
     private readonly Dictionary<string, Control> _pageCache = new();
     private readonly DispatcherTimer _tickTimer;
+    private readonly TickGuard _tickGuard = new("janela");
+    private bool _tickRunning;
 
     private TrayIcon? _tray;
     private ToastWindow? _toast;
@@ -104,7 +106,14 @@ public partial class MainWindow : Window
         RefreshTopBoostPill();
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _tickTimer.Tick += async (_, _) => await MainTickAsync();
+        _tickTimer.Tick += async (_, _) =>
+        {
+            // Um tique por vez: com sensores lentos (ou o PC carregado) o próximo chegava antes do anterior terminar.
+            if (_tickRunning || _exiting) return;
+            _tickRunning = true;
+            try { await _tickGuard.StepAsync("tique", MainTickAsync); }
+            finally { _tickRunning = false; }
+        };
         _tickTimer.Start();
 
         ThemeManager.Changed += ApplyDwmThemeAttributes;
@@ -345,7 +354,7 @@ public partial class MainWindow : Window
         {
             _ctx.Intelligence = new IntelligenceService(_settings);
             if (_settings.AutoGameMode)
-                StartGameModeEngine();
+                await StartGameModeEngineAsync();
         }
         catch (Exception ex) { AppLog.Warn("intelligence", ex); }
 
@@ -356,14 +365,21 @@ public partial class MainWindow : Window
         if (PageHost.Content is ILazyPage lp) lp.OnActivated();
     }
 
-    private void StartGameModeEngine()
+    private async Task StartGameModeEngineAsync()
     {
         if (_ctx.GameMode != null) return;
         var gm = new GameModeEngine(_settings);
         gm.CpuName = _ctx.CpuName;
-        gm.SetLibrary(GameLibrary.Scan(_settings.CopyList(x => x.CustomGames)));
         gm.Notify += (title, msg) => _ctx.Toast(title, msg);
         _ctx.GameMode = gm;
+        // A varredura das lojas lê disco e registro: fora da thread da janela. O motor já vale com a lista de perfis do driver.
+        var custom = _settings.CopyList(x => x.CustomGames);
+        try
+        {
+            var library = await Task.Run(() => GameLibrary.ScanCached(custom));
+            if (ReferenceEquals(_ctx.GameMode, gm)) gm.SetLibrary(library);
+        }
+        catch (Exception ex) { AppLog.Warn("modo jogo", ex); }
     }
 
     public async Task ToggleBoostAsync()
@@ -384,7 +400,7 @@ public partial class MainWindow : Window
             var report = await Task.Run(() => GamerBoostOrchestrator.Execute(
                 _settings, _ctx.Tweaks, _ctx.CpuName, laptop, hasNv, SensorMonitor.IsElevated));
             _settings.Save();
-            StartGameModeEngine();
+            await StartGameModeEngineAsync();
             ShowToast("GAME BOOST ligado", report.Summary);
         }
         if (AgentClient.IsPipePresent())
@@ -531,9 +547,11 @@ public partial class MainWindow : Window
         try { await _monitor.RefreshAsync(light: hidden || busy); }
         catch (Exception ex) { AppLog.Debug("sensores", ex); }
 
-        if (_ctx.GameMode != null)
+        // Cópia local: o boost pode ser desligado (GameMode = null) enquanto o Tick roda em segundo plano.
+        var gameMode = _ctx.GameMode;
+        if (gameMode != null)
         {
-            try { await Task.Run(() => _ctx.GameMode.Tick(_frames)); }
+            try { await Task.Run(() => gameMode.Tick(_frames)); }
             catch (Exception ex) { AppLog.Debug("modo jogo", ex); }
         }
         _ctx.Intelligence?.Observe(_ctx.GameMode, capturing: false);
@@ -733,6 +751,9 @@ public partial class MainWindow : Window
         }
         try { _settings.Save(); } catch { }
         try { _ctx.Rgb?.Dispose(); } catch { }
+        foreach (var cached in _pageCache.Values)
+            if (cached is IDisposable disposable)
+                try { disposable.Dispose(); } catch (Exception ex) { AppLog.Warn("saida", ex); }
         try { _overlay?.Close(); } catch { }
         try { _toast?.Close(); } catch { }
         try { _frames.Dispose(); } catch { }

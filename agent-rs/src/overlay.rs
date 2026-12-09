@@ -1,10 +1,10 @@
 use crate::{nvml, AppState};
 use std::collections::HashMap;
 use std::ptr::null_mut;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows::core::{w, Interface};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -44,10 +44,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, GWLP_USERDATA, LWA_ALPHA,
     HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
     WM_APP, WM_DESTROY, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_APP_UPDATE: u32 = WM_APP + 1;
@@ -69,6 +70,24 @@ pub struct OverlayMetrics {
 }
 
 static GLOBAL_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
+
+/// Há janela e renderizador Direct2D funcionando? Sem isso o overlay-show responde erro e a UI usa o overlay dela.
+static RENDERER_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn is_ready() -> bool {
+    RENDERER_READY.load(Ordering::Acquire)
+}
+
+/// Valor de temperatura vindo da UI: número válido, ou vazio para limpar (a UI manda vazio quando o sensor sumiu).
+fn temp_arg(args: &HashMap<String, String>, key: &str, slot: &mut Option<f64>) {
+    if let Some(raw) = args.get(key) {
+        *slot = raw
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-50.0, 200.0));
+    }
+}
 
 pub fn spawn(state: Arc<AppState>) {
     let _ = GLOBAL_STATE.set(Arc::clone(&state));
@@ -108,20 +127,8 @@ pub fn update_metrics(state: &Arc<AppState>, args: &HashMap<String, String>) {
         {
             m.frametime_ms = v.clamp(0.0, 10_000.0);
         }
-        if let Some(v) = args
-            .get("gpuTemp")
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite())
-        {
-            m.gpu_temp_c = Some(v.clamp(-50.0, 200.0));
-        }
-        if let Some(v) = args
-            .get("cpuTemp")
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite())
-        {
-            m.cpu_temp_c = Some(v.clamp(-50.0, 200.0));
-        }
+        temp_arg(args, "gpuTemp", &mut m.gpu_temp_c);
+        temp_arg(args, "cpuTemp", &mut m.cpu_temp_c);
         if let Some(v) = args.get("game") {
             m.game_name = v
                 .chars()
@@ -248,7 +255,8 @@ impl DCompRenderer {
         })
     }
 
-    unsafe fn render(&self, m: &OverlayMetrics) {
+    /// Desenha e apresenta. False quando o Direct2D ou a cadeia de troca falharam (dispositivo perdido, driver reiniciado).
+    unsafe fn render(&self, m: &OverlayMetrics) -> bool {
         self.d2d_ctx.BeginDraw();
         self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
             r: 0.0,
@@ -322,14 +330,28 @@ impl DCompRenderer {
             );
         }
 
-        let _ = self.d2d_ctx.EndDraw(None, None);
-        let _ = self.swap_chain.Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
+        let drawn = self.d2d_ctx.EndDraw(None, None).is_ok();
+        let presented = self
+            .swap_chain
+            .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
+            .is_ok();
+        drawn && presented
     }
 }
 
 struct WindowCtx {
     state: Arc<AppState>,
     renderer: Option<DCompRenderer>,
+}
+
+/// Desenha; se o dispositivo se perdeu, recria o renderizador uma vez e tenta de novo.
+unsafe fn draw(hwnd: HWND, ctx: &mut WindowCtx, m: &OverlayMetrics) {
+    let ok = ctx.renderer.as_ref().map(|r| r.render(m)).unwrap_or(false);
+    if !ok {
+        ctx.renderer = DCompRenderer::init(hwnd).ok();
+        let ready = ctx.renderer.as_ref().map(|r| r.render(m)).unwrap_or(false);
+        RENDERER_READY.store(ready, Ordering::Release);
+    }
 }
 
 unsafe fn run_overlay_thread(state: Arc<AppState>) {
@@ -347,8 +369,14 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     };
     RegisterClassExW(&wc);
 
-    let ex_style =
-        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    // NOREDIRECTIONBITMAP: o conteúdo vem só da DirectComposition. LAYERED + TRANSPARENT deixam o clique passar para o jogo;
+    // uma janela LAYERED só aparece depois de SetLayeredWindowAttributes (antes ela ficava invisível).
+    let ex_style = WS_EX_NOREDIRECTIONBITMAP
+        | WS_EX_LAYERED
+        | WS_EX_TRANSPARENT
+        | WS_EX_TOPMOST
+        | WS_EX_TOOLWINDOW
+        | WS_EX_NOACTIVATE;
     let Ok(hwnd) = CreateWindowExW(
         ex_style,
         cls_name,
@@ -367,8 +395,10 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
         return;
     };
 
+    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
     position_on_active_monitor(hwnd);
     let renderer = DCompRenderer::init(hwnd).ok();
+    RENDERER_READY.store(renderer.is_some(), Ordering::Release);
     let ctx = Box::into_raw(Box::new(WindowCtx {
         state: Arc::clone(&state),
         renderer,
@@ -393,6 +423,7 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
     let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
     state.overlay_hwnd.store(0, Ordering::Release);
+    RENDERER_READY.store(false, Ordering::Release);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     let _ = Box::from_raw(ctx);
     CoUninitialize();
@@ -439,7 +470,7 @@ unsafe extern "system" fn wnd_proc(
         WM_APP_UPDATE => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
             if !ptr.is_null() {
-                let ctx = &*ptr;
+                let ctx = &mut *ptr;
                 if let Ok(m) = ctx.state.overlay.lock().map(|g| g.clone()) {
                     if m.visible {
                         let _ = SetWindowPos(
@@ -452,9 +483,7 @@ unsafe extern "system" fn wnd_proc(
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                         );
                         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                        if let Some(r) = &ctx.renderer {
-                            r.render(&m);
-                        }
+                        draw(hwnd, ctx, &m);
                     } else {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
@@ -465,7 +494,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER if wparam.0 == TIMER_REFRESH_ID => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
             if !ptr.is_null() {
-                let ctx = &*ptr;
+                let ctx = &mut *ptr;
                 let visible = ctx.state.overlay.lock().map(|g| g.visible).unwrap_or(false);
                 if visible {
                     if let Some(sample) = nvml::sample_gpu() {
@@ -474,9 +503,7 @@ unsafe extern "system" fn wnd_proc(
                                 m.gpu_temp_c = Some(temp as f64);
                             }
                             if let Ok(m) = ctx.state.overlay.lock().map(|g| g.clone()) {
-                                if let Some(r) = &ctx.renderer {
-                                    r.render(&m);
-                                }
+                                draw(hwnd, ctx, &m);
                             }
                         }
                     }
@@ -501,5 +528,29 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_temperature_clears_the_previous_value() {
+        let mut slot = Some(70.0);
+        let mut args = HashMap::new();
+        temp_arg(&args, "gpuTemp", &mut slot);
+        assert_eq!(slot, Some(70.0), "sem a chave, o valor fica");
+        args.insert("gpuTemp".to_string(), String::new());
+        temp_arg(&args, "gpuTemp", &mut slot);
+        assert_eq!(slot, None, "vazio limpa");
+        args.insert("gpuTemp".to_string(), "999".to_string());
+        temp_arg(&args, "gpuTemp", &mut slot);
+        assert_eq!(slot, Some(200.0));
+    }
+
+    #[test]
+    fn show_is_refused_without_a_renderer() {
+        assert!(!is_ready());
     }
 }

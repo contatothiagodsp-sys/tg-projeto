@@ -393,9 +393,10 @@ public static class AgentClient
             ["low1"] = low1.ToString("0.##", CultureInfo.InvariantCulture),
             ["frametime"] = frametimeMs.ToString("0.##", CultureInfo.InvariantCulture),
         };
-        if (gpuTempC is float gt) args["gpuTemp"] = gt.ToString("0.#", CultureInfo.InvariantCulture);
-        if (cpuTempC is float ctVal) args["cpuTemp"] = ctVal.ToString("0.#", CultureInfo.InvariantCulture);
-        if (!string.IsNullOrWhiteSpace(gameName)) args["game"] = gameName;
+        // Vazio = "sem valor agora": o agente apaga a temperatura ou o jogo antigo em vez de mantê-los na tela.
+        args["gpuTemp"] = gpuTempC is float gt ? gt.ToString("0.#", CultureInfo.InvariantCulture) : "";
+        args["cpuTemp"] = cpuTempC is float ctVal ? ctVal.ToString("0.#", CultureInfo.InvariantCulture) : "";
+        args["game"] = string.IsNullOrWhiteSpace(gameName) ? "" : gameName;
         return SendAsync("overlay-update", args, pipeName, timeoutMs, ct);
     }
 

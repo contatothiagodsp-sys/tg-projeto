@@ -74,9 +74,10 @@ public sealed class Milestone5AgentIpcTests
             Assert.True(status!.Ok);
             Assert.Equal(AppUpdater.Current.ToString(3), status.Status?.Version);
 
+            // Com --no-overlay não há renderizador: o agente recusa em vez de dizer "ok" e a UI fica com o overlay dela (3.1).
             var showOv = await AgentClient.SetOverlayVisibleAsync(true, pipe);
             Assert.NotNull(showOv);
-            Assert.True(showOv!.Ok);
+            Assert.False(showOv!.Ok);
 
             var updOv = await AgentClient.UpdateOverlayMetricsAsync(144.5, 118.2, 6.9, 62f, 58f, "cs2", pipe);
             Assert.NotNull(updOv);

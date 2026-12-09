@@ -34,7 +34,14 @@ public partial class SettingsPage : UserControl, ILazyPage
         RefreshLog();
     }
 
-    public void OnTick() => RefreshDiagnostics();
+    // O cofre é lido do disco: a cada 10 s basta (antes era a cada segundo, na thread da janela).
+    private DateTime _lastDiagnostics;
+    private bool _diagnosticsRunning;
+
+    public void OnTick()
+    {
+        if (DateTime.UtcNow - _lastDiagnostics >= TimeSpan.FromSeconds(10)) RefreshDiagnostics();
+    }
 
     private void HighlightThemeButton(string mode)
     {
@@ -78,18 +85,32 @@ public partial class SettingsPage : UserControl, ILazyPage
         if (_ctx != null) await _ctx.CheckUpdateManualAsync();
     }
 
-    private void RefreshDiagnostics()
+    private async void RefreshDiagnostics()
     {
+        if (_diagnosticsRunning) return;
+        _diagnosticsRunning = true;
+        _lastDiagnostics = DateTime.UtcNow;
         try
         {
-            var vh = CryptoVault.InspectHealth(AppSettings.Folder);
-            TxtVault.Text = $"Cofre: {vh.CipherSuite} · Chave mestra: {(vh.MasterKeyPresent ? "ativa" : "pendente")} · Cifrados: {vh.EncryptedFiles} · Texto claro: {vh.PlaintextFiles} (settings.json / backups.json / sessions.json)";
+            var (vault, mem) = await Task.Run(() =>
+            {
+                string v;
+                try
+                {
+                    var vh = CryptoVault.InspectHealth(AppSettings.Folder);
+                    v = $"Cofre: {vh.CipherSuite} · Chave mestra: {(vh.MasterKeyPresent ? "ativa" : "pendente")} · Cifrados: {vh.EncryptedFiles} · Texto claro: {vh.PlaintextFiles} (settings.json / backups.json / sessions.json)";
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    v = "Cofre: AES-256-GCM + HKDF-SHA256 + DPAPI · Pasta protegida requer elevação";
+                }
+                return (v, "Memória UI: " + MemorySnapshot.Read().Summary);
+            });
+            TxtVault.Text = vault;
+            TxtMem.Text = mem;
         }
-        catch (UnauthorizedAccessException)
-        {
-            TxtVault.Text = "Cofre: AES-256-GCM + HKDF-SHA256 + DPAPI · Pasta protegida requer elevação";
-        }
-        TxtMem.Text = "Memória UI: " + MemorySnapshot.Read().Summary;
+        catch (Exception ex) { AppLog.Warn("diagnostico", ex); }
+        finally { _diagnosticsRunning = false; }
     }
 
     private void BtnTrimHeap_Click(object? sender, RoutedEventArgs e)
