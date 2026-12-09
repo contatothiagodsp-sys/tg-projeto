@@ -690,16 +690,21 @@ public sealed class GameModeEngine : IDisposable
         {
             // Com a gravação completa: médias exatas (todos os frames), 0,1% low e engasgos. Sem ela, a média das amostras.
             var a = times.Count > 600 ? FrameAnalysis.Analyze(_gameName, _start, times, dropped, MemorySamplesFor(times)) : null;
+            // Driver de vídeo e build do Windows: alimentam o aviso de piora depois de uma atualização.
+            (string? Driver, string Os) env = (null, "");
+            try { env = Core.Intelligence.UpdateRegression.Fingerprint(); } catch (Exception ex) { Infrastructure.AppLog.Debug("regressão", ex); }
             var rec = new GameSessionRecord(_start, _gameName, Math.Round(minutes, 1),
                                             Math.Round(a?.AvgFps ?? _fpsSum / _samples, 1), Math.Round(a?.Low1Fps ?? _lowSum / _samples, 1),
                                             _s.TurboAppliedAt is DateTime t && _start >= t,
-                                            Math.Round(a?.Low01Fps ?? 0, 1), a?.Stutters ?? 0);
+                                            Math.Round(a?.Low01Fps ?? 0, 1), a?.Stutters ?? 0,
+                                            env.Driver, env.Os.Length > 0 ? env.Os : null);
             _s.Mutate(() =>
             {
                 _s.GameSessions.Insert(0, rec);
                 if (_s.GameSessions.Count > 300) _s.GameSessions.RemoveRange(300, _s.GameSessions.Count - 300);
             });
             AfterSessionForTimer(rec);
+            CheckUpdateRegression(rec);
             _s.Save();
             text += $" · {rec.AvgFps:0} FPS médio · 1% low {rec.Low1Fps:0}" + (rec.Low01Fps > 0 ? $" · 0,1% {rec.Low01Fps:0} · {rec.Stutters} engasgo(s)" : "");
             if (a?.Diagnosis is { Verdict: not StutterVerdict.None } diagnosis) text += " · " + diagnosis.Summary;
@@ -723,6 +728,21 @@ public sealed class GameModeEngine : IDisposable
 
     /// <summary>A sessão que acabou era a da medição do timer: conclui. Senão, se já há sessões para comparar, oferece medir.</summary>
     public event Action<string, string>? TimerMeasurementOffered;
+
+    /// <summary>O mesmo jogo ficou pior (ou melhor) depois de trocar o driver de vídeo ou a build do Windows: avisa uma vez, com os números.</summary>
+    private void CheckUpdateRegression(GameSessionRecord rec)
+    {
+        try
+        {
+            var all = _s.CopyList(x => x.GameSessions);
+            if (Core.Intelligence.UpdateRegression.Check(all, rec) is { } f)
+            {
+                Infrastructure.AppLog.Info("regressão", $"{f.Title}: {f.Text}");
+                Notify?.Invoke(f.Title, f.Text);
+            }
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("regressão", ex); }
+    }
 
     private string ProfileKey(string game) => _library.FirstOrDefault(g => g.Name == game)?.Key ?? game;
 
