@@ -249,7 +249,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Atualizar release "latest"
-        if: ${{ env.PUBLICAR == 'true' && env.CANAL == 'estavel' && startsWith(github.ref, 'refs/heads/') }}
+        if: ${{ env.PUBLICAR == 'true' && startsWith(github.ref, 'refs/heads/') && env.CANAL == 'estavel' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
