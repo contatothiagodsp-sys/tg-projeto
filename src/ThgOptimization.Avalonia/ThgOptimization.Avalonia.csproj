@@ -8,7 +8,6 @@
     <RootNamespace>ThgOptimization</RootNamespace>
     <Description>tHg Optimization: desempenho, segurança e diagnóstico para PC gamer</Description>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
   </PropertyGroup>
 
   <ItemGroup>

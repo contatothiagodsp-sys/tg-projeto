@@ -93,9 +93,9 @@ Filename: "{code:WingetPath}"; Parameters: "install --id namazso.PawnIO -e --sil
   StatusMsg: "Instalando o driver de sensores (PawnIO)…"; Flags: runhidden waituntilterminated; Check: HasWinget and not IsUpdate
 ; Registra e inicia o daemon Rust (ThgAgent.exe) com privilégio elevado via Tarefa Agendada (sem pop-up UAC no uso diário).
 Filename: "schtasks.exe"; Parameters: "/Create /TN ""tHg Optimization Agent"" /TR ""\""{app}\ThgAgent.exe\"""" /SC ONLOGON /RL HIGHEST /F"; \
-  Flags: runhidden waituntilterminated; Check: FileExists(ExpandConstant('{app}\ThgAgent.exe'))
+  Flags: runhidden waituntilterminated; Check: HasAgent
 Filename: "schtasks.exe"; Parameters: "/Run /TN ""tHg Optimization Agent"""; \
-  Flags: runhidden nowait; Check: FileExists(ExpandConstant('{app}\ThgAgent.exe'))
+  Flags: runhidden nowait; Check: HasAgent
 ; Abre o app no fim, como os instaladores conhecidos (não em instalação silenciosa /SILENT).
 Filename: "{app}\tHgOptimization.exe"; Flags: nowait skipifsilent shellexec
 ; Atualização pelo próprio app (/VERYSILENT /UPDATE): abre a versão nova sozinho, na bandeja se estava na bandeja.
@@ -118,6 +118,11 @@ end;
 function IsUpdate: Boolean;
 begin
   Result := WizardSilent and (Pos('/UPDATE', Uppercase(GetCmdTail)) > 0);
+end;
+
+function HasAgent: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\ThgAgent.exe'));
 end;
 
 const
