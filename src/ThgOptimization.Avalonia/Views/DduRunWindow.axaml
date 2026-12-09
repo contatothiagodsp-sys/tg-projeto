@@ -16,7 +16,7 @@
             </StackPanel>
 
             <Border Grid.Row="1" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14">
-                <ScrollViewer x:Name="LogScroll">
+                <ScrollViewer x:Name="LogScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                     <TextBlock x:Name="TxtLog" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Classes="Muted" TextWrapping="Wrap" />
                 </ScrollViewer>
             </Border>

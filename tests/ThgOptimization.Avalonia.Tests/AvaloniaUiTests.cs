@@ -1,10 +1,12 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using LibreHardwareMonitor.Hardware;
 using ThgOptimization.Services;
 using ThgOptimization.ViewModels;
@@ -358,5 +360,137 @@ public sealed class AvaloniaUiTests
         Assert.Contains("como administrador", SettingsPage.AgentStatusText(elevated));
         Assert.Contains("1 h 6 min", SettingsPage.AgentStatusText(elevated));
         Assert.Contains("sem administrador", SettingsPage.AgentStatusText(elevated with { Elevated = false }));
+    }
+
+    [AvaloniaFact]
+    public void All_seven_pages_move_padding_off_root_ScrollViewer_and_disable_horizontal_scroll()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+
+        Control[] pages =
+        [
+            new DashPage(ctx),
+            new GamesPage(ctx),
+            new OptimizePage(ctx),
+            new HardwarePage(ctx),
+            new BenchPage(ctx),
+            new PeripheralsPage(ctx),
+            new SettingsPage(ctx),
+        ];
+
+        foreach (var page in pages)
+        {
+            var rootScroll = Assert.IsType<ScrollViewer>(page.GetLogicalChildren().FirstOrDefault());
+            Assert.Equal(default, rootScroll.Padding);
+            Assert.Equal(ScrollBarVisibility.Disabled, rootScroll.HorizontalScrollBarVisibility);
+        }
+    }
+
+    [AvaloniaFact]
+    public void OptimizePage_tweaks_scroll_to_end_without_clipping_bottom_cards()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+
+        var page = new OptimizePage(ctx);
+        page.SelectTab("Tweaks");
+        page.SetTweakFilter("all");
+
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var pageScroll = page.FindControl<ScrollViewer>("PageScroll")!;
+            var panelTweaks = page.FindControl<Border>("PanelTweaks")!;
+            var tweaksGrid = page.FindControl<UniformGrid>("TweaksGrid")!;
+            Assert.True(tweaksGrid.Children.Count > 2);
+            Assert.True(pageScroll.Extent.Height > pageScroll.Viewport.Height);
+
+            pageScroll.ScrollToEnd();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var lastCard = tweaksGrid.Children[^1];
+            var bottomLeft = lastCard.TranslatePoint(new Point(0, lastCard.Bounds.Height), pageScroll);
+            Assert.NotNull(bottomLeft);
+            Assert.True(bottomLeft.Value.Y <= pageScroll.Bounds.Height - 16,
+                $"Bottom of last tweak card ({bottomLeft.Value.Y}) exceeds viewport height ({pageScroll.Bounds.Height}). " +
+                $"Extent={pageScroll.Extent}, Viewport={pageScroll.Viewport}, Offset={pageScroll.Offset}, " +
+                $"PanelTweaks={panelTweaks.Bounds}, TweaksGrid={tweaksGrid.Bounds}, LastCard={lastCard.Bounds}");
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(980, 640)]
+    [InlineData(1280, 820)]
+    public void All_seven_pages_have_no_horizontal_overflow_at_min_and_default_window_sizes(double width, double height)
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+
+        Control[] pages =
+        [
+            new DashPage(ctx),
+            new GamesPage(ctx),
+            new OptimizePage(ctx),
+            new HardwarePage(ctx),
+            new BenchPage(ctx),
+            new PeripheralsPage(ctx),
+            new SettingsPage(ctx),
+        ];
+
+        var host = new ContentControl { ClipToBounds = true };
+        var win = new Window { Width = width, Height = height, Content = host };
+        win.Show();
+        try
+        {
+            foreach (var page in pages)
+            {
+                host.Content = page;
+                win.UpdateLayout();
+
+                var rootScroll = Assert.IsType<ScrollViewer>(page.GetLogicalChildren().FirstOrDefault());
+                Assert.True(rootScroll.Extent.Width <= rootScroll.Viewport.Width + 1,
+                    $"{page.GetType().Name} at {width}x{height} overflowed horizontally: Extent={rootScroll.Extent.Width}, Viewport={rootScroll.Viewport.Width}");
+            }
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void DialogWindow_and_BenchPage_chart_respect_bounds()
+    {
+        var dialog = new DialogWindow();
+        var bench = new BenchPage();
+        try
+        {
+            var body = dialog.FindControl<TextBlock>("TxtBody")!;
+            var scroller = body.GetLogicalAncestors().OfType<ScrollViewer>().FirstOrDefault();
+            Assert.NotNull(scroller);
+            Assert.False(double.IsInfinity(scroller.MaxHeight));
+
+            var chart = bench.FindControl<FrametimeChartControl>("ChartFrametime")!;
+            Assert.True(chart.Height >= chart.MinHeight);
+        }
+        finally
+        {
+            dialog.Close();
+        }
     }
 }

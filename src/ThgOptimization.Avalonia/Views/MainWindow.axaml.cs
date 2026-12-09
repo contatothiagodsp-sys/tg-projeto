@@ -132,12 +132,18 @@ public partial class MainWindow : Window
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == WindowStateProperty && RootFrame != null)
+        if (RootFrame == null) return;
+        if (change.Property == WindowStateProperty || change.Property == OffScreenMarginProperty)
         {
             bool max = WindowState == WindowState.Maximized;
-            RootFrame.Padding = max ? new Thickness(7) : new Thickness(0);
-            IconWinMax.Data = max ? RestoreIconGeometry : MaxIconGeometry;
-            ToolTip.SetTip(BtnWinMax, max ? "Restaurar tamanho" : "Maximizar");
+            RootFrame.Padding = max
+                ? (OffScreenMargin != default ? OffScreenMargin : new Thickness(7))
+                : new Thickness(0);
+            if (change.Property == WindowStateProperty)
+            {
+                IconWinMax.Data = max ? RestoreIconGeometry : MaxIconGeometry;
+                ToolTip.SetTip(BtnWinMax, max ? "Restaurar tamanho" : "Maximizar");
+            }
         }
     }
 

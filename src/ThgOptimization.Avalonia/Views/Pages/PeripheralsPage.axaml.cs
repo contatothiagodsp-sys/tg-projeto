@@ -104,6 +104,7 @@ public partial class PeripheralsPage : UserControl, ILazyPage
         {
             string tone = d.Present ? "Ok" : "Warn";
             var pill = UiStyle.MakePill(d.Present ? "Ativo" : "Fantasma", tone, tone);
+            pill.Margin = new Thickness(0);
 
             UsbList.Children.Add(new Border
             {

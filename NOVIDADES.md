@@ -1,3 +1,10 @@
+## tHg Optimization 3.1.2
+
+**Interface corrigida, sem cortes no fim das listas e visual uniforme (3.1.2)**
+- **Listas sem corte embaixo:** o final dos cartões em Ajustes do Windows, Biblioteca, Meu PC, Testes, Periféricos e Configurações agora aparece inteiro ao rolar até o fim, com a barra de rolagem sempre visível quando a página passa da tela.
+- **Botões e switches no estilo do app:** os interruptores dos ajustes seguem a cor do tema (e ficam verdes nos cartões aplicados) sem puxar a cor do Windows, e passar o mouse nas abas e filtros não apaga mais o destaque.
+- **Textos, filtros e janelas ajustados:** filtros de sensores e inventário do sistema reorganizados para não esmagar a busca nem deixar espaços vazios, textos longos quebram linha em telas menores, diálogos longos têm rolagem própria e avisos (toasts) não são cortados pela barra de tarefas.
+
 ## tHg Optimization 3.1.1
 
 **ThgAgent ligado por padrão (3.1.1)**

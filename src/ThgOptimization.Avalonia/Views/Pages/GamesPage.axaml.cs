@@ -90,6 +90,7 @@ public partial class GamesPage : UserControl, ILazyPage
             b.Classes.Remove("Active");
             if (b == sender) b.Classes.Add("Active");
         }
+        PageScroll.Offset = Vector.Zero;
     }
 
     private void Option_Changed(object? sender, RoutedEventArgs e)
@@ -141,6 +142,8 @@ public partial class GamesPage : UserControl, ILazyPage
                 LibList.Children.Clear();
                 foreach (var g in games.Take(40))
                 {
+                    var storePill = UiStyle.MakePill(g.Store, "AccentPill", "AccentText");
+                    storePill.Margin = new Thickness(0);
                     LibList.Children.Add(new Border
                     {
                         Classes = { "TweakCard" },
@@ -158,10 +161,10 @@ public partial class GamesPage : UserControl, ILazyPage
                                     Children =
                                     {
                                         new TextBlock { Text = g.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-                                        new TextBlock { Text = System.IO.Path.GetFileName(g.ExePath ?? ""), Classes = { "Muted" }, FontSize = 11.5 }
+                                        new TextBlock { Text = System.IO.Path.GetFileName(g.ExePath ?? ""), Classes = { "Muted" }, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis }
                                     }
                                 },
-                                AssignCol(UiStyle.MakePill(g.Store, "AccentPill", "AccentText"), 1)
+                                AssignCol(storePill, 1)
                             }
                         }
                     });

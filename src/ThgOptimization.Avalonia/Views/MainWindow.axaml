@@ -147,7 +147,7 @@
                     </Grid>
                 </Border>
 
-                <ContentControl Grid.Row="1" x:Name="PageHost" />
+                <ContentControl Grid.Row="1" x:Name="PageHost" ClipToBounds="True" />
             </Grid>
 
             <!-- Paleta de busca rápida Ctrl+K -->
@@ -168,7 +168,7 @@
                         PointerPressed="SearchCard_PointerPressed">
                     <StackPanel Spacing="10">
                         <TextBox x:Name="TxtGlobalSearch" Watermark="Ir para função, DDU, GAME BOOST, TURBO, SHIELD, PresentMon, RGB… (Esc fecha)" TextChanged="TxtGlobalSearch_TextChanged" />
-                        <ScrollViewer MaxHeight="320">
+                        <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                             <StackPanel x:Name="SearchResults" Spacing="4" />
                         </ScrollViewer>
                     </StackPanel>

@@ -2,6 +2,14 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.1.2] - 2026-12-08
+
+### Correções gerais de interface, rolagem e recorte
+- **Rolagem sem corte inferior em todas as 7 páginas (`DashPage`, `GamesPage`, `OptimizePage`, `HardwarePage`, `BenchPage`, `PeripheralsPage`, `SettingsPage`):** o `Padding` foi movido do `<ScrollViewer>` raiz para um `<Border>` interno (evitando o corte no fim da listagem no `ScrollContentPresenter`), a barra de rolagem vertical fica visível quando há conteúdo excedente (`AllowAutoHide="False"`) e a rolagem volta ao topo ao trocar de aba.
+- **Switches e hover coerentes com o tema (`App.axaml`):** `ToggleSwitch.Compact` agora usa a cor de destaque do tema ativo e verde (`Good`) nos cartões aplicados, em vez de herdar a cor de destaque do Windows; `Button.Subtle`, `Button.TabChip` e `Button.FilterChip` ganharam estados `:pointerover` próprios.
+- **Texto, badges e colunas sem overflow:** correções de `TextWrapping`, `TextTrimming`, alinhamento de pills e substituição de `StackPanel`s horizontais sem limite de largura por `Grid` em `OptimizePage`, `GamesPage`, `HardwarePage`, `DashPage`, `BenchPage`, `PeripheralsPage` e `SettingsPage`; barra de filtros de sensores em 2 linhas e inventário do sistema em duas colunas balanceadas (`SystemColLeft`/`SystemColRight`).
+- **Janelas e gráficos:** `MainWindow` usa `OffScreenMargin` ao maximizar e `ClipToBounds="True"` no `PageHost`; `ChartFrametime` ajustado para `Height="110"`; `DialogWindow` ganhou rolagem no corpo para textos longos e `ToastWindow` calcula a altura real antes de posicionar acima da barra de tarefas.
+
 ## [3.1.1] - 2026-12-08
 
 ### ThgAgent ativo por padrão e visível

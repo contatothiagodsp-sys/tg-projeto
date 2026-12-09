@@ -5,12 +5,16 @@
              xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
              x:Class="ThgOptimization.Views.Pages.HardwarePage"
              x:DataType="vm:HardwareViewModel">
-    <ScrollViewer Padding="28,20,28,28">
-        <StackPanel Spacing="18" MaxWidth="1360">
-            <StackPanel Spacing="4">
-                <TextBlock Text="Meu PC" Classes="PageTitle" />
-                <TextBlock Text="Sensores virtualizados ao vivo, curva de fans (Skia), sistema, GPU, discos NVMe S.M.A.R.T. e rede" Classes="Muted" />
-            </StackPanel>
+    <ScrollViewer x:Name="PageScroll"
+                  HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto"
+                  AllowAutoHide="False">
+        <Border Padding="28,20,28,32">
+            <StackPanel Spacing="18" MaxWidth="1360">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Meu PC" Classes="PageTitle" />
+                    <TextBlock Text="Sensores virtualizados ao vivo, curva de fans (Skia), sistema, GPU, discos NVMe S.M.A.R.T. e rede" Classes="Muted" TextWrapping="Wrap" />
+                </StackPanel>
 
             <WrapPanel Orientation="Horizontal">
                 <Button x:Name="TabSensors" Classes="TabChip Active" Content="Sensores ao vivo" Margin="0,0,8,8" Click="Tab_Click" />
@@ -23,20 +27,22 @@
 
             <Border x:Name="PanelSensors" Classes="Card">
                 <StackPanel Spacing="12">
-                    <Grid ColumnDefinitions="Auto,*,Auto">
-                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button x:Name="ChipSenAll" Classes="FilterChip Active" Content="Tudo" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenTemp" Classes="FilterChip" Content="Temperatura" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenClock" Classes="FilterChip" Content="Clock" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenLoad" Classes="FilterChip" Content="Uso" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenPower" Classes="FilterChip" Content="Energia" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenFan" Classes="FilterChip" Content="Ventoinha" Click="SensorCat_Click" />
-                        </StackPanel>
-                        <TextBox Grid.Column="1" x:Name="TxtSensorSearch" Text="{CompiledBinding SearchText, Mode=TwoWay}" Margin="12,0,10,0" Watermark="Filtrar sensor ou componente…" />
-                        <TextBlock Grid.Column="2" Text="{CompiledBinding SensorCountText}" Classes="Muted" VerticalAlignment="Center" />
-                    </Grid>
+                    <StackPanel Spacing="8">
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="ChipSenAll" Classes="FilterChip Active" Content="Tudo" Margin="0,0,6,6" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenTemp" Classes="FilterChip" Content="Temperatura" Margin="0,0,6,6" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenClock" Classes="FilterChip" Content="Clock" Margin="0,0,6,6" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenLoad" Classes="FilterChip" Content="Uso" Margin="0,0,6,6" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenPower" Classes="FilterChip" Content="Energia" Margin="0,0,6,6" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenFan" Classes="FilterChip" Content="Ventoinha" Margin="0,0,6,6" Click="SensorCat_Click" />
+                        </WrapPanel>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBox x:Name="TxtSensorSearch" Text="{CompiledBinding SearchText, Mode=TwoWay}" Margin="0,0,12,0" Watermark="Filtrar sensor ou componente…" />
+                            <TextBlock Grid.Column="1" Text="{CompiledBinding SensorCountText}" Classes="Muted" VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
                     <!-- Rolagem própria: com MaxHeight e sem ScrollViewer, os sensores além de 560 px ficavam cortados. -->
-                    <ScrollViewer x:Name="SensorsScroll" MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="SensorsScroll" MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
                     <ItemsControl x:Name="SensorsItems" ItemsSource="{CompiledBinding FilteredSensors}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -49,14 +55,14 @@
                                         BorderBrush="{DynamicResource Line}"
                                         BorderThickness="1"
                                         CornerRadius="8"
-                                        Margin="0,0,0,5"
+                                        Margin="0,0,6,5"
                                         Padding="12,7">
                                     <Grid ColumnDefinitions="2*,2*,*,*,*">
-                                        <TextBlock Text="{CompiledBinding Hardware}" Classes="Muted" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{CompiledBinding Name}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{CompiledBinding Value}" FontFamily="Cascadia Mono, Consolas" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="3" Text="{CompiledBinding Min, StringFormat='mín {0}'}" Classes="Muted" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="4" Text="{CompiledBinding Max, StringFormat='máx {0}'}" Classes="Muted" VerticalAlignment="Center" />
+                                        <TextBlock Text="{CompiledBinding Hardware}" Classes="Muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="1" Text="{CompiledBinding Name}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="2" Text="{CompiledBinding Value}" FontFamily="Cascadia Mono, Consolas" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="3" Text="{CompiledBinding Min, StringFormat='mín {0}'}" Classes="Muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="4" Text="{CompiledBinding Max, StringFormat='máx {0}'}" Classes="Muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -69,8 +75,8 @@
             <Border x:Name="PanelFans" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="Editor Visual de Curva de Ventoinha (Skia)" Classes="SectionTitle" />
+                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                            <TextBlock Text="Editor Visual de Curva de Ventoinha (Skia)" Classes="SectionTitle" TextWrapping="Wrap" />
                             <TextBlock Text="Arraste os pontos mantendo segurança térmica (95 °C CPU / 88 °C GPU). Sincronia PWM preservada." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <TextBlock Grid.Column="1" Text="{CompiledBinding FanCurveText}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Classes="Muted" VerticalAlignment="Center" />
@@ -85,17 +91,20 @@
             <Border x:Name="PanelSystem" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Inventário do sistema (SMBIOS / Registro / Win32)" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <TextBlock Text="Inventário do sistema (SMBIOS / Registro / Win32)" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                         <Button Grid.Column="1" Classes="Subtle" Content="Atualizar" Click="BtnRefreshSystem_Click" />
                     </Grid>
-                    <UniformGrid x:Name="SystemList" Columns="2" Margin="-6,0,-6,0" />
+                    <Grid x:Name="SystemList" ColumnDefinitions="*,*">
+                        <StackPanel x:Name="SystemColLeft" Grid.Column="0" Spacing="12" Margin="0,0,6,0" />
+                        <StackPanel x:Name="SystemColRight" Grid.Column="1" Spacing="12" Margin="6,0,0,0" />
+                    </Grid>
                 </StackPanel>
             </Border>
 
             <Border x:Name="PanelGpu" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Adaptadores gráficos e drivers" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <TextBlock Text="Adaptadores gráficos e drivers" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                         <Button Grid.Column="1" Classes="Primary" Content="Limpeza cirúrgica (DDU)" Click="BtnOpenDdu_Click" />
                     </Grid>
                     <StackPanel x:Name="GpuList" Spacing="10" />
@@ -105,7 +114,7 @@
             <Border x:Name="PanelDisks" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Saúde S.M.A.R.T. direta (NVMe Log Page 0x02) e energia/bateria" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <TextBlock Text="Saúde S.M.A.R.T. direta (NVMe Log Page 0x02) e energia/bateria" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                         <Button Grid.Column="1" Classes="Subtle" Content="Ler agora" Click="BtnRefreshDisks_Click" />
                     </Grid>
                     <StackPanel x:Name="DisksList" Spacing="8" />
@@ -115,12 +124,13 @@
             <Border x:Name="PanelNet" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock x:Name="TxtNetStatus" Text="Teste de ping, jitter, bufferbloat e perda de pacotes" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TxtNetStatus" Text="Teste de ping, jitter, bufferbloat e perda de pacotes" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                         <Button Grid.Column="1" x:Name="BtnRunNet" Classes="Primary" Content="Testar conexão" Click="BtnRunNet_Click" />
                     </Grid>
                     <StackPanel x:Name="NetList" Spacing="8" />
                 </StackPanel>
             </Border>
         </StackPanel>
+        </Border>
     </ScrollViewer>
 </UserControl>

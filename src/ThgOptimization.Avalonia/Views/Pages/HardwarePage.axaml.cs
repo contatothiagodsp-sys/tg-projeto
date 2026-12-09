@@ -57,6 +57,7 @@ public partial class HardwarePage : UserControl, ILazyPage
             if (b == sender) b.Classes.Add("Active");
         }
         if (sender == TabDisks && DisksList.Children.Count == 0) BtnRefreshDisks_Click(null, new RoutedEventArgs());
+        PageScroll.Offset = Vector.Zero;
     }
 
     private void SensorCat_Click(object? sender, RoutedEventArgs e)
@@ -88,7 +89,10 @@ public partial class HardwarePage : UserControl, ILazyPage
     private void RenderSystem()
     {
         if (_ctx == null) return;
-        SystemList.Children.Clear();
+        SystemColLeft.Children.Clear();
+        SystemColRight.Children.Clear();
+        int leftWeight = 0, rightWeight = 0;
+
         foreach (var cat in _ctx.SystemInfo)
         {
             var stack = new StackPanel { Spacing = 4 };
@@ -97,17 +101,36 @@ public partial class HardwarePage : UserControl, ILazyPage
                 Text = cat.Header,
                 FontWeight = FontWeight.Bold,
                 Classes = { "ToneText", "AccentText" },
-                Margin = new Thickness(0, 0, 0, 4)
+                Margin = new Thickness(0, 0, 0, 4),
+                TextWrapping = TextWrapping.Wrap,
             });
             AppendNodes(stack, cat.Children, 0);
-            SystemList.Children.Add(new Border
+            var card = new Border
             {
                 Classes = { "TweakCard" },
-                Margin = new Thickness(6),
                 Padding = new Thickness(14, 12),
                 Child = stack,
-            });
+            };
+            int weight = 2 + CountLeafLines(cat.Children);
+            if (leftWeight <= rightWeight)
+            {
+                SystemColLeft.Children.Add(card);
+                leftWeight += weight;
+            }
+            else
+            {
+                SystemColRight.Children.Add(card);
+                rightWeight += weight;
+            }
         }
+    }
+
+    private static int CountLeafLines(IEnumerable<InfoNode> nodes)
+    {
+        int count = 0;
+        foreach (var n in nodes)
+            count += n.Children.Count > 0 ? 1 + CountLeafLines(n.Children) : 1;
+        return count;
     }
 
     private static void AppendNodes(StackPanel stack, IEnumerable<InfoNode> nodes, int depth)
@@ -146,16 +169,14 @@ public partial class HardwarePage : UserControl, ILazyPage
         foreach (var g in _ctx.Gpus)
         {
             var stack = new StackPanel { Spacing = 6 };
-            stack.Children.Add(new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 10,
-                Children =
-                {
-                    new TextBlock { Text = g.Name, FontSize = 15, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center },
-                    UiStyle.MakePill(g.Vendor, "AccentPill", "AccentText")
-                }
-            });
+            var vendorPill = UiStyle.MakePill(g.Vendor, "AccentPill", "AccentText");
+            vendorPill.Margin = new Thickness(8, 0, 0, 0);
+            var title = new TextBlock { Text = g.Name, FontSize = 15, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            header.Children.Add(title);
+            header.Children.Add(vendorPill);
+            vendorPill[Grid.ColumnProperty] = 1;
+            stack.Children.Add(header);
             foreach (var sec in g.Sections)
             {
                 stack.Children.Add(new TextBlock { Text = sec.Header, Classes = { "SectionTitle" }, Margin = new Thickness(0, 6, 0, 0) });
@@ -184,6 +205,14 @@ public partial class HardwarePage : UserControl, ILazyPage
         foreach (var card in cards)
         {
             string tone = VerdictTone(card.VerdictText);
+            var pill = UiStyle.MakePill(card.VerdictText, tone, tone);
+            pill.Margin = new Thickness(0, 0, 8, 0);
+            var title = new TextBlock { Text = $"{card.Title} · {card.Meta}", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+            title[Grid.ColumnProperty] = 1;
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            header.Children.Add(pill);
+            header.Children.Add(title);
+
             DisksList.Children.Add(new Border
             {
                 Classes = { "TweakCard" },
@@ -193,16 +222,7 @@ public partial class HardwarePage : UserControl, ILazyPage
                     Spacing = 4,
                     Children =
                     {
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            Spacing = 8,
-                            Children =
-                            {
-                                UiStyle.MakePill(card.VerdictText, tone, tone),
-                                new TextBlock { Text = $"{card.Title} · {card.Meta}", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
-                            }
-                        },
+                        header,
                         new TextBlock { Text = card.Reasons, Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap },
                     }
                 }
@@ -223,6 +243,14 @@ public partial class HardwarePage : UserControl, ILazyPage
             foreach (var card in cards)
             {
                 string tone = VerdictTone(card.VerdictText);
+                var pill = UiStyle.MakePill(card.VerdictText, tone, tone);
+                pill.Margin = new Thickness(0, 0, 8, 0);
+                var title = new TextBlock { Text = card.Title, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+                title[Grid.ColumnProperty] = 1;
+                var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+                header.Children.Add(pill);
+                header.Children.Add(title);
+
                 NetList.Children.Add(new Border
                 {
                     Classes = { "TweakCard" },
@@ -232,16 +260,7 @@ public partial class HardwarePage : UserControl, ILazyPage
                         Spacing = 4,
                         Children =
                         {
-                            new StackPanel
-                            {
-                                Orientation = Orientation.Horizontal,
-                                Spacing = 8,
-                                Children =
-                                {
-                                    UiStyle.MakePill(card.VerdictText, tone, tone),
-                                    new TextBlock { Text = card.Title, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
-                                }
-                            },
+                            header,
                             new TextBlock { Text = card.Reasons, Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap },
                         }
                     }

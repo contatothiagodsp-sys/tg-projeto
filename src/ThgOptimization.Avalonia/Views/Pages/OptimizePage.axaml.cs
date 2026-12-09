@@ -77,6 +77,7 @@ public partial class OptimizePage : UserControl, ILazyPage
             DetectDefaultDduVendor();
             RefreshDduBanner();
         }
+        PageScroll.Offset = Vector.Zero;
     }
 
     // ---------------- TURBO ----------------
@@ -244,13 +245,9 @@ public partial class OptimizePage : UserControl, ILazyPage
         foreach (var (tw, state) in visible)
             TweaksGrid.Children.Add(BuildTweakCard(tw, state));
 
-        if (TweaksGrid.Children.Count == 0)
-            TweaksGrid.Children.Add(new TextBlock
-            {
-                Text = "Nenhum ajuste encontrado para este filtro.",
-                Classes = { "Muted" },
-                Margin = new Thickness(6),
-            });
+        bool hasCards = TweaksGrid.Children.Count > 0;
+        TweaksGrid.IsVisible = hasCards;
+        TxtTweaksEmpty.IsVisible = !hasCards;
     }
 
     private Border BuildTweakCard(Tweak tw, bool? state)
@@ -282,7 +279,7 @@ public partial class OptimizePage : UserControl, ILazyPage
             catch (Exception ex)
             {
                 _ctx.Toast("Ajuste", ex.Message);
-                toggle.IsEnabled = true;
+                RenderTweaks();
             }
         };
 
@@ -480,6 +477,8 @@ public partial class OptimizePage : UserControl, ILazyPage
                 : $"Nenhum pacote de terceiros encontrado para {DduCleaner.Name(_dduVendor)}.";
             foreach (var p in pkgs)
             {
+                var oemPill = MakePill(p.Oem, "AccentSoft", "Accent");
+                oemPill.Margin = new Thickness(0);
                 DduPackagesGrid.Children.Add(new Border
                 {
                     Classes = { "TweakCard" },
@@ -495,11 +494,11 @@ public partial class OptimizePage : UserControl, ILazyPage
                                 ColumnDefinitions = new ColumnDefinitions("*,Auto"),
                                 Children =
                                 {
-                                    new TextBlock { Text = p.Original, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-                                    AssignCol(MakePill(p.Oem, "AccentSoft", "Accent"), 1)
+                                    new TextBlock { Text = p.Original, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) },
+                                    AssignCol(oemPill, 1)
                                 }
                             },
-                            new TextBlock { Text = $"{p.Provider} · {p.Class} · {p.Version}", Classes = { "Muted" }, FontSize = 11.5 }
+                            new TextBlock { Text = $"{p.Provider} · {p.Class} · {p.Version}", Classes = { "Muted" }, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis }
                         }
                     }
                 });
@@ -761,13 +760,13 @@ public partial class OptimizePage : UserControl, ILazyPage
                 Spacing = 4,
                 Children =
                 {
-                    new WrapPanel
+                    new Grid
                     {
-                        Orientation = Orientation.Horizontal,
+                        ColumnDefinitions = new ColumnDefinitions("Auto,*"),
                         Children =
                         {
-                            AssignMargin(UiStyle.MakePill(label, tone, tone), new Thickness(0, 0, 8, 2)),
-                            new TextBlock { Text = c.Title, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                            AssignMargin(UiStyle.MakePill(label, tone, tone), new Thickness(0, 0, 8, 0)),
+                            AssignCol(new TextBlock { Text = c.Title, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }, 1)
                         }
                     },
                     new TextBlock
@@ -794,13 +793,20 @@ public partial class OptimizePage : UserControl, ILazyPage
 
     private static Border MakeCardRow(string title, string sub, Border? badge, Control? trailing)
     {
-        var header = new StackPanel
+        var header = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Children = { new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center } }
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children =
+            {
+                new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }
+            }
         };
-        if (badge != null) header.Children.Add(badge);
+        if (badge != null)
+        {
+            badge.Margin = new Thickness(8, 0, 0, 0);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            header.Children.Add(AssignCol(badge, 1));
+        }
 
         var left = new StackPanel
         {

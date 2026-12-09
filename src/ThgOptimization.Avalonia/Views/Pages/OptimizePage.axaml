@@ -1,8 +1,12 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="ThgOptimization.Views.Pages.OptimizePage">
-    <ScrollViewer Padding="28,20,28,28">
-        <StackPanel Spacing="18" MaxWidth="1360">
+    <ScrollViewer x:Name="PageScroll"
+                  HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto"
+                  AllowAutoHide="False">
+        <Border Padding="28,20,28,32">
+            <StackPanel Spacing="18" MaxWidth="1360">
             <StackPanel Spacing="4">
                 <TextBlock Text="Otimizar e Proteger" Classes="PageTitle" />
                 <TextBlock Text="Camada 1: Ajustes Permanentes do PC (TURBO, Tweaks com backup transacional, DDU, SHIELD) · Camada 2: Sessão de Jogo no GAME BOOST" Classes="Muted" TextWrapping="Wrap" />
@@ -23,8 +27,8 @@
                 <StackPanel Spacing="14">
                     <Grid ColumnDefinitions="*,Auto,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtTurboScore" Text="Auditoria TURBO" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="Verifica energia, BIOS, GPU, agendador e latência com correções reversíveis" Classes="Muted" />
+                            <TextBlock x:Name="TxtTurboScore" Text="Auditoria TURBO" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Verifica energia, BIOS, GPU, agendador e latência com correções reversíveis" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnRunTurbo" Classes="Primary" Content="Analisar TURBO" Margin="0,0,10,0" Click="BtnRunTurbo_Click" />
                         <Button Grid.Column="2" x:Name="BtnFixTurbo" Classes="Subtle" Content="Aplicar seguros" Click="BtnFixTurbo_Click" />
@@ -42,8 +46,8 @@
                 <StackPanel Spacing="14">
                     <Grid ColumnDefinitions="*,Auto,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
-                            <TextBlock Text="Ajustes do Windows para jogos" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock x:Name="TxtTweaksSummary" Text="Passe o mouse em qualquer cartão para ver detalhes completos" Classes="Muted" />
+                            <TextBlock Text="Ajustes do Windows para jogos" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtTweaksSummary" Text="Passe o mouse em qualquer cartão para ver detalhes completos" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnApplyRecTweaks" Classes="Primary" Content="Aplicar recomendados" Margin="0,0,10,0" Click="BtnApplyRecTweaks_Click" />
                         <Button Grid.Column="2" x:Name="BtnRestoreTweaks" Classes="Subtle" Content="Restaurar originais" Click="BtnRestoreTweaks_Click" />
@@ -61,6 +65,7 @@
                     </Grid>
 
                     <UniformGrid x:Name="TweaksGrid" Columns="2" Margin="-6,2,-6,0" />
+                    <TextBlock x:Name="TxtTweaksEmpty" Text="Nenhum ajuste encontrado para este filtro." Classes="Muted" IsVisible="False" />
                 </StackPanel>
             </Border>
 
@@ -69,7 +74,7 @@
                 <StackPanel Spacing="16">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="4" Margin="0,0,12,0">
-                            <TextBlock Text="DDU · Limpeza Profunda de Driver de Vídeo" FontSize="15" FontWeight="SemiBold" />
+                            <TextBlock Text="DDU · Limpeza Profunda de Driver de Vídeo" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Remove pacotes no Driver Store, serviços do painel, caches de shaders e sobras. Ideal antes de trocar de GPU ou corrigir travamentos após atualização." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Border Grid.Column="1" x:Name="BadgeDduMode" Classes="Pill" BorderBrush="{DynamicResource Line}" BorderThickness="1">
@@ -93,11 +98,11 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Text="SEGURANÇA &amp; BACKUP" Classes="SectionTitle" />
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="Criar ponto de restauração antes" VerticalAlignment="Center" />
+                                    <TextBlock Text="Criar ponto de restauração antes" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                                     <ToggleSwitch Grid.Column="1" x:Name="ChkDduRestorePoint" Classes="Compact" IsChecked="True" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="Fazer backup dos pacotes do driver" VerticalAlignment="Center" />
+                                    <TextBlock Text="Fazer backup dos pacotes do driver" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                                     <ToggleSwitch Grid.Column="1" x:Name="ChkDduBackup" Classes="Compact" IsChecked="False" />
                                 </Grid>
                             </StackPanel>
@@ -106,15 +111,15 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Text="LIMPEZA &amp; WINDOWS UPDATE" Classes="SectionTitle" />
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="Apagar caches de shaders" VerticalAlignment="Center" />
+                                    <TextBlock Text="Apagar caches de shaders" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                                     <ToggleSwitch Grid.Column="1" x:Name="ChkDduShader" Classes="Compact" IsChecked="True" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="Remover pastas e serviços que sobraram do driver" VerticalAlignment="Center" />
+                                    <TextBlock Text="Remover pastas e serviços que sobraram do driver" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                                     <ToggleSwitch Grid.Column="1" x:Name="ChkDduLeftovers" Classes="Compact" IsChecked="True" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="Bloquear driver automático do Windows Update" VerticalAlignment="Center" />
+                                    <TextBlock Text="Bloquear driver automático do Windows Update" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
                                     <ToggleSwitch Grid.Column="1" x:Name="ChkDduBlockWu" Classes="Compact" IsChecked="True" />
                                 </Grid>
                             </StackPanel>
@@ -138,8 +143,8 @@
                 <StackPanel Spacing="14">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtShieldScore" Text="SHIELD — Segurança para Gamer" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="Anti-cheat, antivírus, exclusões do Defender, firewall, UAC e drivers" Classes="Muted" />
+                            <TextBlock x:Name="TxtShieldScore" Text="SHIELD — Segurança para Gamer" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Anti-cheat, antivírus, exclusões do Defender, firewall, UAC e drivers" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnRunShield" Classes="Primary" Content="Auditar SHIELD" Click="BtnRunShield_Click" />
                     </Grid>
@@ -155,9 +160,9 @@
             <Border x:Name="PanelClean" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="Limpeza segura do Windows" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="Temporários, caches de shaders e relatórios sem tocar em arquivos pessoais" Classes="Muted" />
+                        <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="Limpeza segura do Windows" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Temporários, caches de shaders e relatórios sem tocar em arquivos pessoais" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnMeasureClean" Classes="Primary" Content="Medir e listar" Click="BtnMeasureClean_Click" />
                     </Grid>
@@ -169,9 +174,9 @@
             <Border x:Name="PanelStartup" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="Programas na inicialização do Windows" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="Desative itens desnecessários para acelerar a abertura do Windows" Classes="Muted" />
+                        <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="Programas na inicialização do Windows" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Desative itens desnecessários para acelerar a abertura do Windows" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" Classes="Subtle" Content="Recarregar" Click="BtnLoadStartup_Click" />
                     </Grid>
@@ -183,9 +188,9 @@
             <Border x:Name="PanelApps" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto,Auto">
-                        <StackPanel Spacing="2" Margin="0,0,12,0">
-                            <TextBlock Text="Apps essenciais e drivers instalados" FontSize="15" FontWeight="SemiBold" />
-                            <TextBlock Text="Instale utilitários pelo winget ou inspecione drivers ativos" Classes="Muted" />
+                        <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="Apps essenciais e drivers instalados" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Instale utilitários pelo winget ou inspecione drivers ativos" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" Classes="Primary" Content="Listar apps essenciais" Margin="0,0,8,0" Click="BtnLoadApps_Click" />
                         <Button Grid.Column="2" Classes="Subtle" Content="Listar drivers" Click="BtnLoadDrivers_Click" />
@@ -194,5 +199,6 @@
                 </StackPanel>
             </Border>
         </StackPanel>
+        </Border>
     </ScrollViewer>
 </UserControl>

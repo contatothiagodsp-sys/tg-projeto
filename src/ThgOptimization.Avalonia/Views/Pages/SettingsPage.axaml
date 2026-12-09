@@ -1,12 +1,15 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="ThgOptimization.Views.Pages.SettingsPage">
-    <ScrollViewer Padding="28,20,28,28">
-        <StackPanel Spacing="18" MaxWidth="1080">
-            <StackPanel Spacing="4">
-                <TextBlock Text="Configurações" Classes="PageTitle" />
-                <TextBlock Text="Aparência, comportamento, atualizações automáticas, criptografia e agente" Classes="Muted" />
-            </StackPanel>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto"
+                  AllowAutoHide="False">
+        <Border Padding="28,20,28,32">
+            <StackPanel Spacing="18" MaxWidth="1080">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Configurações" Classes="PageTitle" />
+                    <TextBlock Text="Aparência, comportamento, atualizações automáticas, criptografia e agente" Classes="Muted" TextWrapping="Wrap" />
+                </StackPanel>
 
             <Border Classes="Card">
                 <StackPanel Spacing="12">
@@ -25,22 +28,22 @@
                     <TextBlock Text="COMPORTAMENTO &amp; ATUALIZAÇÕES" Classes="SectionTitle" />
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
-                            <TextBlock Text="Fechar no X envia para a bandeja" FontWeight="SemiBold" />
-                            <TextBlock Text="Mantém monitoramento e atalhos ativos em segundo plano" Classes="Muted" />
+                            <TextBlock Text="Fechar no X envia para a bandeja" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Mantém monitoramento e atalhos ativos em segundo plano" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <ToggleSwitch Grid.Column="1" x:Name="ChkCloseToTray" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
-                            <TextBlock Text="Verificar e baixar atualizações automaticamente" FontWeight="SemiBold" />
-                            <TextBlock Text="Confere assinatura e integridade SHA-256 antes de atualizar" Classes="Muted" />
+                            <TextBlock Text="Verificar e baixar atualizações automaticamente" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Confere assinatura e integridade SHA-256 antes de atualizar" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <ToggleSwitch Grid.Column="1" x:Name="ChkAutoUpdate" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,0">
+                    <Grid ColumnDefinitions="Auto,*" Margin="0,4,0,0">
                         <Button Classes="Primary" Content="Procurar atualização agora" Click="BtnCheckUpdate_Click" />
-                        <TextBlock x:Name="TxtVersion" Text="" VerticalAlignment="Center" Classes="Muted" />
-                    </StackPanel>
+                        <TextBlock Grid.Column="1" x:Name="TxtVersion" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
+                    </Grid>
                 </StackPanel>
             </Border>
 
@@ -50,11 +53,11 @@
                     <TextBlock x:Name="TxtVault" Text="" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtMem" Text="" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtAgent" Text="Verificando o ThgAgent…" Classes="Muted" TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
-                        <Button Classes="Subtle" Content="Compactar memória" Click="BtnTrimHeap_Click" />
-                        <Button Classes="Subtle" Content="Verificar agente" Click="BtnPingAgent_Click" />
-                        <Button x:Name="BtnStartAgent" Classes="Primary" Content="Iniciar ThgAgent" IsVisible="False" Click="BtnStartAgent_Click" />
-                    </StackPanel>
+                    <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <Button Classes="Subtle" Content="Compactar memória" Margin="0,0,8,8" Click="BtnTrimHeap_Click" />
+                        <Button Classes="Subtle" Content="Verificar agente" Margin="0,0,8,8" Click="BtnPingAgent_Click" />
+                        <Button x:Name="BtnStartAgent" Classes="Primary" Content="Iniciar ThgAgent" Margin="0,0,8,8" IsVisible="False" Click="BtnStartAgent_Click" />
+                    </WrapPanel>
                 </StackPanel>
             </Border>
 
@@ -69,5 +72,6 @@
                 </Expander>
             </Border>
         </StackPanel>
+        </Border>
     </ScrollViewer>
 </UserControl>
