@@ -23,18 +23,22 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+      # Só um sim/não no job: o certificado em si entra apenas nos dois passos de assinatura, e nenhum outro passo
+      # (cargo e scripts de build, choco, ferramentas do dotnet, actions de terceiros) chega a vê-lo.
+      HAS_SIGN: ${{ secrets.SIGN_PFX_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: '10.0.x'
 
       - name: Instalar Rust (ThgAgent daemon)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Versão
         shell: pwsh
@@ -117,24 +121,26 @@ jobs:
 
       # Assinatura de código (opcional): só roda se os segredos SIGN_PFX_BASE64 (certificado .pfx em base64) e
       # SIGN_PFX_PASSWORD existirem no repositório. Com o app assinado, ele só aceita atualizações do mesmo emissor.
+      # O .pfx só existe em disco dentro de cada passo de assinatura e é apagado no fim dele (inclusive em falha).
       - name: Assinar o .exe
-        if: ${{ env.PUBLICAR == 'true' && env.SIGN_PFX_BASE64 != '' }}
+        if: ${{ env.PUBLICAR == 'true' && env.HAS_SIGN == 'true' }}
         shell: pwsh
         env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
           SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP 'assinatura.pfx'
-          # Antes de criar o arquivo: se o signtool falhar, a limpeza do fim ainda sabe o que apagar.
-          "SIGN_PFX=$pfx" >> $env:GITHUB_ENV
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          foreach ($bin in @('dist\tHgOptimization.exe', 'dist-app\tHgOptimization.exe', 'dist-app\ThgAgent.exe')) {
-            if (Test-Path $bin) {
-              & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:SIGN_PFX_PASSWORD $bin
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            foreach ($bin in @('dist\tHgOptimization.exe', 'dist-app\tHgOptimization.exe', 'dist-app\ThgAgent.exe')) {
+              if (Test-Path $bin) {
+                & $signtool.FullName sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:SIGN_PFX_PASSWORD $bin
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
             }
-          }
-          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+            "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
 
       - name: Instalador (Inno Setup)
         if: ${{ env.PUBLICAR == 'true' }}
@@ -146,16 +152,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Assinar o instalador
-        if: ${{ env.SIGN_PFX != '' }}
+        if: ${{ env.PUBLICAR == 'true' && env.HAS_SIGN == 'true' }}
         shell: pwsh
         env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
           SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
         run: |
-          Get-ChildItem dist\tHgOptimization-Setup-*.exe | ForEach-Object {
-            & $env:SIGNTOOL sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $env:SIGN_PFX /p $env:SIGN_PFX_PASSWORD $_.FullName
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          Remove-Item $env:SIGN_PFX -Force
+          $pfx = Join-Path $env:RUNNER_TEMP 'assinatura.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            Get-ChildItem dist\tHgOptimization-Setup-*.exe | ForEach-Object {
+              & $env:SIGNTOOL sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:SIGN_PFX_PASSWORD $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
 
       - name: Copiar instalador com nome fixo
         if: ${{ env.PUBLICAR == 'true' }}
@@ -212,7 +222,7 @@ jobs:
         id: atestar
         if: ${{ env.PUBLICAR == 'true' }}
         continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             dist/tHgOptimization-Setup-${{ env.APPVER }}.exe
@@ -251,6 +261,6 @@ jobs:
 
       # Roda mesmo se algum passo anterior falhar: o certificado nunca fica no disco.
       - name: Apagar o certificado
-        if: ${{ always() && env.SIGN_PFX != '' }}
+        if: ${{ always() && env.HAS_SIGN == 'true' }}
         shell: pwsh
-        run: Remove-Item $env:SIGN_PFX -Force -ErrorAction SilentlyContinue
+        run: Remove-Item (Join-Path $env:RUNNER_TEMP 'assinatura.pfx') -Force -ErrorAction SilentlyContinue

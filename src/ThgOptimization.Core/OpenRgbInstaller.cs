@@ -51,12 +51,16 @@ public static class OpenRgbInstaller
         return c;
     }
 
-    private static bool IsTrustedHost(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps
-        && (u.Host.Equals("codeberg.org", StringComparison.OrdinalIgnoreCase)
-            || u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
-            || u.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
-            || u.Host.Equals("gitlab.com", StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Só o repositório oficial no Codeberg: as releases dele e os anexos para onde o Codeberg redireciona o download.
+    /// Antes valia qualquer repositório do github.com ou do gitlab.com, o que permitiria servir um "OpenRGB" de qualquer pessoa.
+    /// </summary>
+    internal static bool IsTrustedHost(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.IsDefaultPort
+        && string.IsNullOrEmpty(u.UserInfo)
+        && u.Host.Equals("codeberg.org", StringComparison.OrdinalIgnoreCase)
+        && (u.AbsolutePath.StartsWith("/OpenRGB/OpenRGB/releases/download/", StringComparison.OrdinalIgnoreCase)
+            || u.AbsolutePath.StartsWith("/attachments/", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Baixa e instala. Devolve o caminho do OpenRGB.exe; lança exceção com a explicação se falhar.</summary>
     public static async Task<string> InstallAsync(Action<string> progress, CancellationToken ct = default)
@@ -136,15 +140,26 @@ public static class OpenRgbInstaller
         }
     }
 
+    /// <summary>
+    /// O .sha256 publicado ao lado do pacote, quando existe. Só a ausência (404) deixa seguir sem ele. Erro de rede ou de
+    /// servidor recusa: antes, uma falha de rede na consulta fazia o pacote ser instalado sem conferência nenhuma.
+    /// </summary>
     private static async Task VerifyOptionalReleaseSha256Async(string zipUrl, string zipPath, string assetName, CancellationToken ct)
     {
-        try
+        string shaUrl = zipUrl + ".sha256";
+        HttpResponseMessage resp;
+        try { resp = await Http.GetAsync(shaUrl, ct); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            string shaUrl = zipUrl + ".sha256";
-            using var resp = await Http.GetAsync(shaUrl, ct);
+            throw new InvalidDataException($"Não foi possível consultar o SHA-256 de {assetName}; a instalação foi cancelada por segurança.", ex);
+        }
+        using (resp)
+        {
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return;
             if (!resp.IsSuccessStatusCode)
                 throw new InvalidDataException($"Falha ao consultar SHA-256 de {assetName} (HTTP {(int)resp.StatusCode}).");
+            if (resp.RequestMessage?.RequestUri is { } finalUri && !IsTrustedHost(finalUri.AbsoluteUri))
+                throw new InvalidDataException($"O SHA-256 de {assetName} veio de um servidor não confiável.");
             string body = (await resp.Content.ReadAsStringAsync(ct)).Trim();
             string expected = body.Split(' ', '\t', '\r', '\n')[0];
             if (!Infrastructure.BinaryTrust.IsSha256Hex(expected))
@@ -153,8 +168,6 @@ public static class OpenRgbInstaller
             if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Falha na verificação SHA-256 de {assetName}: arquivo rejeitado por segurança.");
         }
-        catch (HttpRequestException ex) { Infrastructure.AppLog.Debug("rgb", ex); }
-        catch (TaskCanceledException ex) { Infrastructure.AppLog.Debug("rgb", ex); }
     }
 
     /// <summary>Extrai tirando a pasta raiz do pacote ("OpenRGB Windows 64-bit\"), sem deixar nada sair do destino.</summary>
