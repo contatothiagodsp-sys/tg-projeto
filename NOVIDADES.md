@@ -1,3 +1,13 @@
+## tHg Optimization 3.1.0
+
+**Mais seguro, mais honesto e sem travar a tela (3.1.0)**
+- **Limpezas seguras:** o DDU e a limpeza do Windows apagam item por item sem seguir atalhos de pasta, e o DDU não remove nada se o backup ou o ponto de restauração que você pediu falharem.
+- **Agente protegido:** o `ThgAgent.exe` só obedece ao tHg da mesma pasta, continua elevado depois que você fecha o app e atende várias chamadas ao mesmo tempo.
+- **Restaurar volta ao que era:** mouse, energia USB e timer da plataforma voltam ao valor de antes (ou ao padrão do Windows), e as configurações ilegíveis são guardadas em vez de apagadas.
+- **Tela fluida:** a busca em Otimizar e a ativação do GAME BOOST não travam mais a janela; a lista de sensores rola inteira.
+- **Overlay do agente aparece de verdade** e cede lugar ao overlay do app quando não pode desenhar.
+- **Sem promessa a mais:** controle de fans por curva, Lab A/B com PresentMon, Razer, Corsair e overclock estão marcados como "em desenvolvimento".
+
 ## tHg Optimization 3.0.1
 
 **Blindagem de segurança após auditoria e pentest completo (3.0.1)**

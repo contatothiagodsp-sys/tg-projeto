@@ -2,6 +2,21 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.1.0] - 2026-12-08
+
+### Segurança, correções que mudam o resultado e honestidade sobre o que funciona
+- **Exclusão segura pelo handle (`SafeDelete`):** limpezas feitas como administrador (DDU, limpeza do Windows) abrem cada item sem seguir links, conferem o caminho final e apagam pelo próprio handle. Trocar uma pasta por uma junction no meio da varredura não leva mais a exclusão para fora da pasta.
+- **Agente e interface se conferem:** o `ThgAgent.exe` só atende o `tHgOptimization.exe` da mesma pasta, e a interface só fala com o pipe criado por administrador ou pelo `ThgAgent.exe` dela (conexão em modo `Identification`). O agente atende 4 conexões ao mesmo tempo, então um comando lento não segura os outros.
+- **Agente sempre elevado:** a interface não desliga mais o agente ao sair; o instalador cria a tarefa para o grupo Usuários, sem limite de 72 h e rodando na bateria, e fecha o agente antes de atualizar.
+- **CI:** actions fixadas por SHA e certificado de assinatura só nos passos que assinam. O OpenRGB só é baixado do repositório oficial e, se a conferência do SHA-256 falhar por rede, a instalação para.
+- **DDU:** "sobras" ganhou controle próprio (antes seguia o de caches de shader); se o backup dos drivers ou o ponto de restauração pedidos falharem, nada é removido; a tela só diz "concluída" quando a limpeza termina de fato.
+- **Restauração sem perder o valor original:** o mouse volta ao padrão do Windows (1/6/10) quando não havia cópia; a energia USB informa falha e mantém as cópias; o timer da plataforma entende Sim/Ja/Oui… e não grava "não" quando não reconhece a palavra.
+- **Cofre:** arquivo ilegível (chave perdida, corrompido) é guardado como `*.ilegivel-<data>` em vez de ser sobrescrito.
+- **Interface mais leve:** estados dos ajustes lidos em segundo plano (a busca em Otimizar não trava), varredura de jogos fora da thread da janela e guardada por 5 minutos, tique de 1 s sem sobreposição, lista de sensores com rolagem própria, teste de estresse que continua ao trocar de aba e erro de botão que vira aviso em vez de sumir.
+- **Overlay do agente:** a janela agora aparece (antes ficava invisível), recusa o "mostrar" quando não há renderizador (a interface usa o overlay dela), limpa temperatura e jogo que saíram de cena e recria o Direct2D quando o driver reinicia.
+- **Correção sobre a 3.0:** o timer de 0,5 ms do agente foi removido (valia só para o próprio agente) e o README agora separa o que a interface oferece do que ainda está em desenvolvimento: controle de fans por curva, Lab A/B com PresentMon, Razer, Corsair e overclock não têm botão ainda.
+- **Limpeza:** removidos o instalador silencioso de drivers (sem uso), `ApplyTweakAsync`, `WindowExStyle` e `TimerRegistry`; o servidor de pipe em C# foi para os testes; testes de UI rodam com configurações, cofre e agente isolados.
+
 ## [3.0.1] - 2026-12-08
 
 ### Auditoria e Blindagem de Segurança (Pentest v3.0.1)

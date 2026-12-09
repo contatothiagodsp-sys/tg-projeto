@@ -1,5 +1,7 @@
 # Melhorias de UX/UI — plano em 3 fases
 
+> **Documento histórico.** Descreve a interface WPF da 1.4.0, substituída na 3.0 pela interface Avalonia 11 (`src/ThgOptimization.Avalonia/`). Nomes de arquivo como `MainWindow.xaml` e `MainWindow.*.cs` abaixo não existem mais. O que a interface oferece hoje está no [README](README.md).
+
 Auditoria feita sobre a versão 1.4.0 (WPF .NET 8, `MainWindow.xaml` com ~4.100 linhas e 29 arquivos parciais `MainWindow.*.cs`).
 
 ## Ponto de partida (o que já existe)
