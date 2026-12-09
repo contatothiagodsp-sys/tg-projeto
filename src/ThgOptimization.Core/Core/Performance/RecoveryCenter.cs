@@ -5,7 +5,7 @@ namespace ThgOptimization.Core.Performance;
 public sealed record RecoveryItem(string Id, string Title, string Detail, int Count);
 
 /// <summary>
-/// Central de Restauração (3.2): um lugar só para ver e desfazer o que o tHg mudou. Cada página guarda o valor de antes em
+/// Central de Restauração (3.1.3): um lugar só para ver e desfazer o que o tHg mudou. Cada página guarda o valor de antes em
 /// AppSettings.TweakBackup com um prefixo próprio; aqui eles são agrupados e cada grupo usa o desfazer que a própria página já
 /// usa. Fans e GAME BOOST vivem na interface (motor de fans e sessão do Boost) e entram pela janela, não por aqui.
 /// DDU ("ddu.") fica de fora: o desfazer dele é reinstalar o driver pelo backup, na própria tela do DDU.

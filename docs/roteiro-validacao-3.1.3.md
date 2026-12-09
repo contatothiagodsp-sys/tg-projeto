@@ -1,4 +1,4 @@
-# Roteiro de validação no PC real (3.2, ainda sem número de versão)
+# Roteiro de validação no PC real (3.1.3)
 
 Tudo o que está aqui compila e passa nos testes automáticos. **Nada disso foi aberto num PC de verdade.** Marque cada item depois de ver acontecer. Se algo falhar, abra `Configurações › Log`, ligue o modo de depuração e repita: os `catch` que antes ficavam mudos agora deixam uma linha `DEBUG` com o nome do arquivo.
 

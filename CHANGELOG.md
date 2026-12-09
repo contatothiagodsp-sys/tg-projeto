@@ -2,6 +2,21 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.1.3] - 2026-12-09
+
+### Atalhos de volta, fans e LCD funcionando, Central de Restauração
+Ainda sem conferência em PC real: o roteiro está em [docs/roteiro-validacao-3.1.3.md](docs/roteiro-validacao-3.1.3.md).
+
+- **Atalhos globais de volta (sumiram na troca para o Avalonia):** funcionam dentro do jogo e com o tHg na bandeja. Overlay `Ctrl+Shift+O`, GAME BOOST `Ctrl+Shift+F9`, limpar RAM `Ctrl+Shift+F8`, mostrar/esconder o tHg `Ctrl+Shift+F7` e, novo, medir o jogo aberto por 30 s com PresentMon `Ctrl+Shift+F10` (bipe no início e no fim; o resultado aparece em `Jogos`). Cada um pode ser trocado ou desligado em `Configurações › Atalhos globais`, vale na hora e é recusado se outro programa já usa a tecla. O menu da bandeja mostra o atalho de cada item; dentro da janela, `Ctrl+1` a `Ctrl+7` trocam de área.
+- **Curvas de fan aplicadas de verdade:** em `Meu PC › Fans`, curvas prontas ou desenhadas nas saídas da placa-mãe e da Lian Li UNI FAN TL, com teste de 10 s. As curvas seguem valendo com a aba fechada (sem ler a placa-mãe durante o jogo), a proteção vai a 100% sem leitura de temperatura, e tudo volta à BIOS ao fechar o tHg.
+- **LCD Studio envia para as telas de novo:** imagem ou GIF, sensores por cima, brilho e rotação, para TURZX, Turing (serial) e Lian Li TL LCD, com prévia, reconexão sem reiniciar e atualização contínua mais espaçada durante o jogo.
+- **Central de Restauração (`Otimizar › Restaurar`):** mostra cada grupo que o tHg mudou (ajustes do Windows, competitivos, monitores, SHIELD, perfis NVIDIA, DNS, Limpeza, OLED, GAME BOOST e fans) e desfaz por grupo ou tudo de uma vez. O que não voltar continua guardado para outra tentativa.
+- **Aviso de piora depois de atualizar:** se o mesmo jogo passa a rodar mais de 10% pior (ou melhor) depois de trocar o driver de vídeo ou a build do Windows, o tHg avisa com os números e o que fazer.
+- **Canal beta:** "Receber versões de teste (beta)" em `Configurações`. O branch `beta` publica uma pre-release `beta`; só quem liga a opção recebe.
+- **Textos honestos:** busca, README e página de Testes não citam mais Lab A/B nem Razer, que não têm botão.
+- **Segurança:** o pacote reserva do OpenRGB (usado quando a API do Codeberg não responde) só instala com SHA-256 publicado. Os 75 `catch` vazios do núcleo agora deixam uma linha no log de depuração.
+- **Testes estáveis:** a sonda de rede e o prazo dos sensores de fan não dependem mais do relógio real.
+
 ## [3.1.2] - 2026-12-08
 
 ### Correções gerais de interface, rolagem e recorte
