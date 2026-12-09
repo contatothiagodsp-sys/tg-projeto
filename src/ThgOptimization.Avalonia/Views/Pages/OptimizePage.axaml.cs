@@ -51,6 +51,7 @@ public partial class OptimizePage : UserControl, ILazyPage
             "Clean" => TabClean,
             "Startup" => TabStartup,
             "Apps" => TabApps,
+            "Recovery" => TabRecovery,
             _ => TabTurbo,
         };
         Tab_Click(target, new RoutedEventArgs());
@@ -65,8 +66,9 @@ public partial class OptimizePage : UserControl, ILazyPage
         PanelClean.IsVisible = sender == TabClean;
         PanelStartup.IsVisible = sender == TabStartup;
         PanelApps.IsVisible = sender == TabApps;
+        PanelRecovery.IsVisible = sender == TabRecovery;
 
-        foreach (var b in new[] { TabTurbo, TabTweaks, TabDdu, TabShield, TabClean, TabStartup, TabApps })
+        foreach (var b in new[] { TabTurbo, TabTweaks, TabDdu, TabShield, TabClean, TabStartup, TabApps, TabRecovery })
         {
             b.Classes.Remove("Active");
             if (b == sender) b.Classes.Add("Active");
@@ -77,6 +79,7 @@ public partial class OptimizePage : UserControl, ILazyPage
             DetectDefaultDduVendor();
             RefreshDduBanner();
         }
+        if (sender == TabRecovery) RenderRecovery();
         PageScroll.Offset = Vector.Zero;
     }
 

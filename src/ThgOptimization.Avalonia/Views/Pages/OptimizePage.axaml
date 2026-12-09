@@ -20,6 +20,7 @@
                 <Button x:Name="TabClean" Classes="TabChip" Content="Limpeza" Margin="0,0,8,8" Click="Tab_Click" />
                 <Button x:Name="TabStartup" Classes="TabChip" Content="Inicialização" Margin="0,0,8,8" Click="Tab_Click" />
                 <Button x:Name="TabApps" Classes="TabChip" Content="Drivers &amp; Apps" Margin="0,0,8,8" Click="Tab_Click" />
+                <Button x:Name="TabRecovery" Classes="TabChip" Content="Restaurar" Margin="0,0,8,8" Click="Tab_Click" />
             </WrapPanel>
 
             <!-- Aba 1: TURBO -->
@@ -185,6 +186,20 @@
             </Border>
 
             <!-- Aba 7: Drivers & Apps -->
+            <Border x:Name="PanelRecovery" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                            <TextBlock Text="CENTRAL DE RESTAURAÇÃO" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <TextBlock Text="Tudo o que o tHg mudou e sabe desfazer, num lugar só. Cada grupo volta ao valor guardado antes da primeira mudança; o que não voltar continua guardado para outra tentativa." Classes="Muted" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" x:Name="BtnRecoveryAll" Classes="Primary" Content="Desfazer tudo" VerticalAlignment="Top" Click="BtnRecoveryAll_Click" />
+                    </Grid>
+                    <TextBlock x:Name="TxtRecoveryStatus" Classes="Muted" TextWrapping="Wrap" />
+                    <StackPanel x:Name="RecoveryList" Spacing="8" />
+                </StackPanel>
+            </Border>
+
             <Border x:Name="PanelApps" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto,Auto">
