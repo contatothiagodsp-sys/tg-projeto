@@ -302,6 +302,154 @@ fn serve_instance(pipe: HANDLE, state: &Arc<AppState>, verify_client: bool) {
     }
 }
 
+fn wait_connect(pipe: HANDLE, poll_ms: u32, state: &Arc<AppState>) -> bool {
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return false;
+        };
+        let mut ov = OVERLAPPED {
+            hEvent: ev,
+            ..Default::default()
+        };
+        let res = ConnectNamedPipe(pipe, Some(&mut ov));
+        if res.is_ok() {
+            let _ = CloseHandle(ev);
+            return true;
+        }
+        let err = GetLastError();
+        if err == ERROR_PIPE_CONNECTED {
+            let _ = CloseHandle(ev);
+            return true;
+        }
+        if err != ERROR_IO_PENDING {
+            let _ = CloseHandle(ev);
+            return false;
+        }
+        loop {
+            if state.shutdown.load(Ordering::Relaxed) {
+                let _ = CancelIoEx(pipe, Some(&ov));
+                let mut dummy = 0u32;
+                let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                let _ = CloseHandle(ev);
+                return false;
+            }
+            if WaitForSingleObject(ev, poll_ms.min(250)) == WAIT_OBJECT_0 {
+                let mut dummy = 0u32;
+                let ok = GetOverlappedResult(pipe, &ov, &mut dummy, false).is_ok();
+                let _ = CloseHandle(ev);
+                return ok;
+            }
+        }
+    }
+}
+
+fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
+    let mut buf = [0u8; MAX_MESSAGE_BYTES + 1];
+    let mut filled = 0usize;
+    let deadline = Instant::now() + Duration::from_millis(PIPE_IO_TIMEOUT_MS as u64);
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return Err("Falha de evento no pipe.");
+        };
+        let result = loop {
+            if filled >= MAX_MESSAGE_BYTES {
+                break Err("Requisição excedeu 16 KB.");
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err("Timeout lendo do pipe.");
+            }
+            let wait_ms = remaining.as_millis().min(PIPE_IO_TIMEOUT_MS as u128) as u32;
+            let _ = ResetEvent(ev);
+            let mut ov = OVERLAPPED {
+                hEvent: ev,
+                ..Default::default()
+            };
+            let mut n = 0u32;
+            let chunk_start = filled;
+            let slice = &mut buf[chunk_start..=MAX_MESSAGE_BYTES];
+            let call = ReadFile(pipe, Some(slice), Some(&mut n), Some(&mut ov));
+            if call.is_err() {
+                let err = GetLastError();
+                if err == ERROR_IO_PENDING {
+                    if WaitForSingleObject(ev, wait_ms) != WAIT_OBJECT_0 {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                        break Err("Timeout lendo do pipe.");
+                    }
+                    if GetOverlappedResult(pipe, &ov, &mut n, false).is_err() {
+                        break Err("Cliente desconectou.");
+                    }
+                } else if err == ERROR_BROKEN_PIPE {
+                    break Err("Cliente desconectou.");
+                } else {
+                    break Err("Erro de leitura no pipe.");
+                }
+            }
+            if n == 0 {
+                break Err("Requisição vazia.");
+            }
+            let end = filled + n as usize;
+            if let Some(rel) = buf[filled..end].iter().position(|&b| b == b'\n') {
+                let line_end = filled + rel;
+                if line_end > MAX_MESSAGE_BYTES {
+                    break Err("Requisição excedeu 16 KB.");
+                }
+                break Ok(buf[..line_end].to_vec());
+            }
+            filled = end;
+        };
+        let _ = CloseHandle(ev);
+        result
+    }
+}
+
+fn write_all_overlapped(pipe: HANDLE, bytes: &[u8]) {
+    let deadline = Instant::now() + Duration::from_millis(PIPE_IO_TIMEOUT_MS as u64);
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return;
+        };
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let wait_ms = remaining.as_millis().min(PIPE_IO_TIMEOUT_MS as u128) as u32;
+            let _ = ResetEvent(ev);
+            let mut ov = OVERLAPPED {
+                hEvent: ev,
+                ..Default::default()
+            };
+            let mut written = 0u32;
+            let res = WriteFile(pipe, Some(&bytes[offset..]), Some(&mut written), Some(&mut ov));
+            if res.is_err() {
+                if GetLastError() == ERROR_IO_PENDING {
+                    if WaitForSingleObject(ev, wait_ms) == WAIT_OBJECT_0 {
+                        if GetOverlappedResult(pipe, &ov, &mut written, false).is_err() {
+                            break;
+                        }
+                    } else {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if written == 0 {
+                break;
+            }
+            offset += written as usize;
+        }
+        let _ = CloseHandle(ev);
+    }
+}
+
 fn handle_connection(pipe: HANDLE, state: &Arc<AppState>) {
     let resp = match read_bounded_line(pipe) {
         Err(msg) => AgentResponse::err(msg),

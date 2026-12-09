@@ -471,7 +471,9 @@ unsafe extern "system" fn wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
             if !ptr.is_null() {
                 let ctx = &mut *ptr;
-                if let Ok(m) = ctx.state.overlay.lock().map(|g| g.clone()) {
+                // Cópia solta antes de desenhar: draw() precisa do ctx mutável (pode recriar o renderizador).
+                let snapshot = ctx.state.overlay.lock().ok().map(|g| g.clone());
+                if let Some(m) = snapshot {
                     if m.visible {
                         let _ = SetWindowPos(
                             hwnd,
@@ -502,7 +504,8 @@ unsafe extern "system" fn wnd_proc(
                             if let Ok(mut m) = ctx.state.overlay.lock() {
                                 m.gpu_temp_c = Some(temp as f64);
                             }
-                            if let Ok(m) = ctx.state.overlay.lock().map(|g| g.clone()) {
+                            let snapshot = ctx.state.overlay.lock().ok().map(|g| g.clone());
+                            if let Some(m) = snapshot {
                                 draw(hwnd, ctx, &m);
                             }
                         }
