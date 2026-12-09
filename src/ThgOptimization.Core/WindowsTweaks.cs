@@ -76,6 +76,14 @@ public static partial class WindowsTweaks
 
     private const string X3DReason = "Ryzen X3D com dois CCDs: a AMD recomenda o plano Equilibrado para o driver mandar o jogo ao CCD com 3D V-Cache.";
 
+    /// <summary>Valores a gravar ao restaurar o mouse: o que havia antes, e o padrão do Windows (1/6/10) onde não havia nada.</summary>
+    internal static string[] MouseRestoreValues(IDictionary<string, string?> backup)
+    {
+        string[] names = { "MouseSpeed", "MouseThreshold1", "MouseThreshold2" };
+        string[] defaults = { "1", "6", "10" };
+        return names.Select((n, i) => backup.TryGetValue($"mouse.{n}", out var v) && !string.IsNullOrEmpty(v) ? v : defaults[i]).ToArray();
+    }
+
     public static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
 
     /// <summary>Todos os ajustes disponíveis neste Windows, na ordem em que o TURBO aplica (plano antes das opções do plano).</summary>
@@ -157,8 +165,7 @@ public static partial class WindowsTweaks
             Restore = s =>
             {
                 if (!s.TweakBackup.ContainsKey("mouse.MouseSpeed")) return;
-                ApplyMouse(new[] { "MouseSpeed", "MouseThreshold1", "MouseThreshold2" }
-                    .Select(n => s.TweakBackup.GetValueOrDefault($"mouse.{n}") ?? "0").ToArray());
+                ApplyMouse(MouseRestoreValues(s.TweakBackup));
             },
         },
         // ---------------- v0.17 · TURBO ----------------
@@ -427,7 +434,8 @@ public static partial class WindowsTweaks
     {
         foreach (var (path, name) in new[] { (DshPath, "AllowNewsAndInterests"), (FeedsPath, "EnableFeeds") })
             if (s.TweakBackup.TryGetValue($"clean.widgets.{name}", out var prev))
-                try { WriteAny(Registry.LocalMachine, path, name, DecodeAny(prev)); s.TweakBackup.Remove($"clean.widgets.{name}"); } catch { }
+                try { WriteAny(Registry.LocalMachine, path, name, DecodeAny(prev)); s.TweakBackup.Remove($"clean.widgets.{name}"); }
+                catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", $"Restaurar {name}: {ex.Message}"); }
         if (s.TweakBackup.Remove("clean.widgets.appx") && !WidgetsAppInstalled())
         {
             SecurityAudit.Ps("$p = Get-AppxPackage -AllUsers *WebExperience* | Where-Object InstallLocation | Select-Object -First 1; " +
@@ -444,7 +452,7 @@ public static partial class WindowsTweaks
                     else
                         SecurityAudit.Run(winget, wingetArgs, 300_000);
                 }
-                catch { }
+                catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", $"Reinstalar Widgets: {ex.Message}"); }
             }
         }
     }

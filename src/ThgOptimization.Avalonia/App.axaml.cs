@@ -22,12 +22,19 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        // UiGuard global: evita que exceção não tratada na UI derrube a sessão ou deixe fans/ETW presas.
+        // UiGuard global: exceção que escapou de um botão não derruba a sessão (nem deixa fans/ETW presas), mas também não
+        // some em silêncio: fica no registro e aparece um aviso com a mensagem amigável.
         Dispatcher.UIThread.UnhandledException += (_, ev) =>
         {
             CrashReporter.Log(ev.Exception, "ui-guard");
             AppLog.Error("ui-guard", ev.Exception);
             ev.Handled = true;
+            try
+            {
+                if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow mw })
+                    mw.ShowToast("Algo deu errado", FriendlyError.Of(ev.Exception));
+            }
+            catch (Exception ex) { AppLog.Debug("ui-guard", ex); }
         };
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

@@ -48,6 +48,9 @@ public static class AgentIpc
     public const string DefaultPipeName = "tHgOptimization.Agent.v2";
     public const string AgentMutexName = @"Local\ThgOptimization.Agent.v2";
     internal const int MaxMessageBytes = 16 * 1024;
+
+    /// <summary>Testes de UI: nada de iniciar, consultar ou comandar o agente real de quem roda os testes.</summary>
+    internal static bool OfflineForTests { get; set; }
     internal const int ConnectionTimeoutMs = 3000;
 
     public static bool IsValidPipeName(string? name)
@@ -93,7 +96,7 @@ public static class AgentIpc
         int? parentPid = null,
         CancellationToken ct = default)
     {
-        if (!IsValidPipeName(pipeName)) return false;
+        if (!IsValidPipeName(pipeName) || OfflineForTests) return false;
         if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true }) return true;
         string? exe = FindAgentExe();
         if (exe == null) return false;
@@ -282,7 +285,7 @@ public static class AgentClient
         int timeoutMs = 1500,
         CancellationToken ct = default)
     {
-        if (!AgentIpc.IsValidPipeName(pipeName)) return null;
+        if (!AgentIpc.IsValidPipeName(pipeName) || AgentIpc.OfflineForTests) return null;
         try
         {
             // Identification: o servidor pode saber quem é o cliente, mas não agir em nome dele (sem personificação).
@@ -350,6 +353,7 @@ public static class AgentClient
 
     public static bool IsPipePresent(string pipeName = AgentIpc.DefaultPipeName)
     {
+        if (AgentIpc.OfflineForTests) return false;
         try
         {
             return Directory.EnumerateFiles(@"\\.\pipe\", pipeName).Any();

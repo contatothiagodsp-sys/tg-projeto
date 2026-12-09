@@ -179,8 +179,11 @@ public static partial class WindowsTweaks
         Restore = RestoreHidPower,
     };
 
+    /// <summary>Volta cada valor de energia dos aparelhos USB. Aparelho desconectado é pulado; falha ao gravar vira exceção
+    /// no fim (depois de tentar todos), para a restauração ser contada como incompleta e as cópias ficarem.</summary>
     private static void RestoreHidPower(AppSettings s)
     {
+        var errors = new List<string>();
         foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.hidpm.")).ToList())
         {
             var parts = bk["comp.hidpm.".Length..].Split('@', 2);
@@ -192,8 +195,14 @@ public static partial class WindowsTweaks
                 using var k = Registry.LocalMachine.OpenSubKey(parts[1], writable: true);
                 if (k != null) PutValue(k, parts[0], prev);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("tweaks", $"Restaurar {parts[0]} em {parts[1]}: {ex.Message}");
+                errors.Add($"{parts[0]} em {parts[1]}: {ex.Message}");
+            }
         }
+        if (errors.Count > 0)
+            throw new InvalidOperationException($"{errors.Count} valor(es) de energia USB não voltaram: {string.Join("; ", errors.Take(3))}");
     }
 
     // ------------------------------------------------------------------ Módulo 2 · rede
@@ -547,8 +556,18 @@ public static partial class WindowsTweaks
         return d;
     }
 
-    private static string BcdState(Dictionary<string, string> d, string name) =>
-        d.GetValueOrDefault(name) is not string v ? "<ausente>" : v.ToLowerInvariant() is "yes" or "sim" or "on" or "true" or "1" ? "yes" : "no";
+    // O bcdedit traduz Yes/No para o idioma do Windows. Palavra fora da lista vira "desconhecido": nunca é gravada como "no".
+    private static readonly HashSet<string> BcdYes = new(StringComparer.OrdinalIgnoreCase)
+        { "yes", "on", "true", "1", "sim", "sí", "si", "ja", "oui", "да", "tak", "evet", "igen", "ano", "áno", "kyllä", "是", "はい", "예", "ναι", "так", "da", "jah", "taip", "jā", "כן", "نعم", "ใช่", "có", "ya" };
+    private static readonly HashSet<string> BcdNo = new(StringComparer.OrdinalIgnoreCase)
+        { "no", "off", "false", "0", "não", "nao", "nein", "non", "нет", "nie", "hayır", "nem", "ne", "nej", "ei", "否", "いいえ", "아니요", "όχι", "ні", "nu", "nē", "lo", "לא", "لا", "ไม่ใช่", "không", "tidak", "nee" };
+
+    /// <summary>"yes", "no", "&lt;ausente&gt;" ou null quando o valor veio numa palavra que não reconhecemos.</summary>
+    internal static string? BcdState(Dictionary<string, string> d, string name) =>
+        d.GetValueOrDefault(name) is not string v ? "<ausente>" : BcdYes.Contains(v.Trim()) ? "yes" : BcdNo.Contains(v.Trim()) ? "no" : null;
+
+    private static string BcdKnownState(Dictionary<string, string> d, string name) =>
+        BcdState(d, name) ?? throw new InvalidOperationException($"Valor de {name} na inicialização em idioma não reconhecido (\"{d.GetValueOrDefault(name)}\"). Nada foi alterado.");
 
     private static void Bcd(string args)
     {
@@ -570,12 +589,14 @@ public static partial class WindowsTweaks
                       "pular os ticks do timer para economizar energia). Feito na configuração de inicialização (bcdedit); o valor de antes fica guardado.",
         Effect = "Em alguns PCs reduz microengasgos e a latência de DPC; em outros não muda nada, então meça com o Teste de engasgos antes e depois. " +
                  "Gasta um pouco mais de energia em repouso. Se o BitLocker estiver ligado, tenha a chave de recuperação à mão. Precisa reiniciar.",
-        Read = () => BcdCurrent() is { } d ? BcdState(d, "useplatformclock") != "yes" && BcdState(d, "disabledynamictick") == "yes" : null,
+        Read = () => BcdCurrent() is { } d && BcdState(d, "useplatformclock") is { } upc && BcdState(d, "disabledynamictick") is { } ddt
+            ? upc != "yes" && ddt == "yes" : null,
         Write = (on, s) =>
         {
             var d = BcdCurrent() ?? throw new InvalidOperationException("Não foi possível ler a configuração de inicialização (bcdedit).");
+            var states = BcdNames.ToDictionary(n => n, n => BcdKnownState(d, n)); // lê tudo antes de guardar qualquer coisa
             foreach (var n in BcdNames)
-                if (!s.TweakBackup.ContainsKey($"comp.hpet.{n}")) s.TweakBackup[$"comp.hpet.{n}"] = BcdState(d, n);
+                if (!s.TweakBackup.ContainsKey($"comp.hpet.{n}")) s.TweakBackup[$"comp.hpet.{n}"] = states[n];
             s.Save();
             if (on)
             {

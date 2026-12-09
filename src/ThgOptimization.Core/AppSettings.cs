@@ -77,6 +77,9 @@ public sealed class AppSettings
     /// </summary>
     public static string Folder => _folder ??= SecureFolder.User;
     private static string? _folder; // preguiçoso: criar a pasta e travar o ACL só quando alguém precisar dela
+
+    /// <summary>Testes de UI: configurações numa pasta temporária, nunca na do usuário que roda os testes.</summary>
+    internal static void UseFolderForTests(string folder) => _folder = folder;
     /// <summary>Pasta das versões antigas (o settings.json dela é migrado, sem o que for executável, na primeira abertura).</summary>
     private static string LegacyFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "tHgOptimization");
     private static string FilePath => Path.Combine(Folder, "settings.json");
@@ -317,6 +320,7 @@ public sealed class AppSettings
 
         using var settingsLock = AcquireSettingsMutex(folder);
         bool strict = File.Exists(Path.Combine(folder, VaultStrictMarker));
+        SweepStaleTemps(folder);
 
         AppSettings? s = ReadPrimaryOrBackup<AppSettings>(vault, Path.Combine(folder, "settings.json"), "settings.json", strict, out bool legacySettings);
         if (s is null)
@@ -368,7 +372,39 @@ public sealed class AppSettings
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("settings", ex); }
         }
+        // Existe e não deu para ler (chave do cofre perdida, arquivo corrompido): põe de lado antes que a próxima
+        // gravação escreva por cima. Com a chave de volta, dá para recuperar renomeando.
+        QuarantineUnreadable(primaryPath);
         return null;
+    }
+
+    internal static void QuarantineUnreadable(string primaryPath)
+    {
+        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        foreach (var path in new[] { primaryPath, primaryPath + ".bak" })
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                string target = $"{path}.ilegivel-{stamp}";
+                File.Move(path, target);
+                Infrastructure.AppLog.Error("settings", $"{Path.GetFileName(path)} não pôde ser lido e foi guardado como {Path.GetFileName(target)}.");
+            }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("settings", $"Não foi possível pôr de lado {Path.GetFileName(path)}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Apaga sobras de gravações interrompidas (*.tmp.xxxxxxxx com mais de um dia).</summary>
+    private static void SweepStaleTemps(string folder)
+    {
+        try
+        {
+            if (!Directory.Exists(folder)) return;
+            foreach (var f in Directory.EnumerateFiles(folder, "*.tmp.*"))
+                if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-1) && !File.GetAttributes(f).HasFlag(FileAttributes.ReparsePoint))
+                    File.Delete(f);
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Warn("settings", $"Limpeza de temporários: {ex.Message}"); }
     }
 
     private sealed class MutexLease(Mutex mutex) : IDisposable

@@ -35,7 +35,8 @@ public partial class OptimizePage : UserControl, ILazyPage
         if (_ctx == null) return;
         DetectDefaultDduVendor();
         RefreshDduBanner();
-        RenderTweaks();
+        RenderTweaks();        // na hora, com o que já se sabe
+        RefreshTweakStates();  // e os estados chegam do fundo
     }
 
     public void OnTick() { }
@@ -160,8 +161,47 @@ public partial class OptimizePage : UserControl, ILazyPage
     }
 
     private void TxtTweakSearch_TextChanged(object? sender, TextChangedEventArgs e) => RenderTweaks();
-    private void BtnReloadTweaks_Click(object? sender, RoutedEventArgs e) => RenderTweaks();
+    private void BtnReloadTweaks_Click(object? sender, RoutedEventArgs e) => RefreshTweakStates();
 
+    // Estado de cada ajuste, lido em segundo plano. Ler um ajuste pode rodar bcdedit/powercfg (até 15 s); antes isso era feito
+    // na janela, para todos os ajustes, a cada tecla digitada na busca.
+    private Dictionary<Tweak, bool?> _tweakStates = new();
+    private bool _statesKnown;
+    private bool _stateReadRunning, _stateRereadPending;
+
+    /// <summary>Relê todos os estados fora da janela e redesenha. Pedido durante uma leitura: lê de novo quando ela acabar.</summary>
+    private async void RefreshTweakStates()
+    {
+        if (_ctx == null) return;
+        if (_stateReadRunning) { _stateRereadPending = true; return; }
+        _stateReadRunning = true;
+        try
+        {
+            do
+            {
+                _stateRereadPending = false;
+                var tweaks = _ctx.Tweaks.ToList();
+                _tweakStates = await Task.Run(() =>
+                {
+                    var states = new Dictionary<Tweak, bool?>(tweaks.Count);
+                    foreach (var tw in tweaks) states[tw] = ReadState(tw);
+                    return states;
+                });
+                _statesKnown = true;
+                RenderTweaks();
+            } while (_stateRereadPending);
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); }
+        finally { _stateReadRunning = false; }
+    }
+
+    private static bool? ReadState(Tweak tw)
+    {
+        try { return tw.Read(); }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("tweaks", ex); return null; }
+    }
+
+    /// <summary>Só desenha, a partir dos estados já lidos: nunca toca no Windows.</summary>
     private void RenderTweaks()
     {
         if (_ctx == null) return;
@@ -172,14 +212,15 @@ public partial class OptimizePage : UserControl, ILazyPage
         int appliedTotal = 0, recPending = 0;
         foreach (var tw in _ctx.Tweaks)
         {
-            bool? state = null;
-            try { state = tw.Read(); } catch { }
+            bool? state = _tweakStates.TryGetValue(tw, out var s) ? s : null;
             evaluated.Add((tw, state));
             if (state == true) appliedTotal++;
             else if (tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational) recPending++;
         }
 
-        TxtTweaksSummary.Text = $"{appliedTotal} ativo(s) de {_ctx.Tweaks.Count} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes";
+        TxtTweaksSummary.Text = _statesKnown
+            ? $"{appliedTotal} ativo(s) de {_ctx.Tweaks.Count} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
+            : $"Lendo o estado dos {_ctx.Tweaks.Count} ajustes…";
 
         var visible = evaluated.Where(x =>
         {
@@ -228,12 +269,14 @@ public partial class OptimizePage : UserControl, ILazyPage
             bool next = toggle.IsChecked == true;
             try
             {
-                await Task.Run(() =>
+                bool? after = await Task.Run(() =>
                 {
                     if (next) tw.Write(true, _ctx.Settings);
                     else tw.Restore(_ctx.Settings);
                     _ctx.Settings.Save();
+                    return ReadState(tw); // só este ajuste é relido
                 });
+                _tweakStates = new Dictionary<Tweak, bool?>(_tweakStates) { [tw] = after };
                 RenderTweaks();
             }
             catch (Exception ex)
@@ -302,31 +345,37 @@ public partial class OptimizePage : UserControl, ILazyPage
     private async void BtnApplyRecTweaks_Click(object? sender, RoutedEventArgs e)
     {
         if (_ctx == null) return;
-        var candidates = _ctx.Tweaks.Where(tw =>
-        {
-            if (tw.Safety != TweakSafety.Safe || tw.Impact == TweakImpact.Situational || tw.NeedsRestart) return false;
-            try { return tw.Read() != true; } catch { return false; }
-        }).ToList();
-
-        if (candidates.Count == 0)
-        {
-            _ctx.Toast("Ajustes", "Todos os ajustes recomendados já estão aplicados.");
-            return;
-        }
-        if (!await _ctx.ConfirmAsync("Aplicar ajustes recomendados?", $"Aplicar {candidates.Count} ajuste(s) seguro(s) com backup automático para restaurar quando quiser?", "Aplicar agora", "Cancelar"))
-            return;
-
         BtnApplyRecTweaks.IsEnabled = false;
         try
         {
-            await Task.Run(() =>
+            var all = _ctx.Tweaks.ToList();
+            // Lido fora da janela. Entra só o que está comprovadamente desligado: estado desconhecido não é aplicado às cegas.
+            var candidates = await Task.Run(() => all.Where(tw =>
+                tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational && !tw.NeedsRestart
+                && ReadState(tw) == false).ToList());
+
+            if (candidates.Count == 0)
             {
+                _ctx.Toast("Ajustes", "Todos os ajustes recomendados já estão aplicados.");
+                return;
+            }
+            if (!await _ctx.ConfirmAsync("Aplicar ajustes recomendados?", $"Aplicar {candidates.Count} ajuste(s) seguro(s) com backup automático para restaurar quando quiser?", "Aplicar agora", "Cancelar"))
+                return;
+
+            var failed = await Task.Run(() =>
+            {
+                var errors = new List<string>();
                 foreach (var tw in candidates)
-                    try { tw.Write(true, _ctx.Settings); } catch { }
+                    try { tw.Write(true, _ctx.Settings); }
+                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
                 _ctx.Settings.Save();
+                return errors;
             });
-            _ctx.Toast("Ajustes aplicados", $"{candidates.Count} melhoria(s) aplicada(s) com backup salvo.");
-            RenderTweaks();
+            int ok = candidates.Count - failed.Count;
+            _ctx.Toast("Ajustes aplicados", failed.Count == 0
+                ? $"{ok} melhoria(s) aplicada(s) com backup salvo."
+                : $"{ok} de {candidates.Count} aplicada(s). Não foi possível: {string.Join(", ", failed)}.");
+            RefreshTweakStates();
         }
         finally { BtnApplyRecTweaks.IsEnabled = true; }
     }
@@ -340,14 +389,20 @@ public partial class OptimizePage : UserControl, ILazyPage
         BtnRestoreTweaks.IsEnabled = false;
         try
         {
-            await Task.Run(() =>
+            var all = _ctx.Tweaks.ToList();
+            var failed = await Task.Run(() =>
             {
-                foreach (var tw in _ctx.Tweaks)
-                    try { if (tw.Read() == true) tw.Restore(_ctx.Settings); } catch { }
+                var errors = new List<string>();
+                foreach (var tw in all)
+                    try { if (tw.Read() == true) tw.Restore(_ctx.Settings); }
+                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
                 _ctx.Settings.Save();
+                return errors;
             });
-            _ctx.Toast("Ajustes restaurados", "Os ajustes revertíveis voltaram ao padrão.");
-            RenderTweaks();
+            _ctx.Toast("Ajustes restaurados", failed.Count == 0
+                ? "Os ajustes revertíveis voltaram ao padrão."
+                : $"Restaurado em parte. Não foi possível desfazer: {string.Join(", ", failed)}.");
+            RefreshTweakStates();
         }
         finally { BtnRestoreTweaks.IsEnabled = true; }
     }
@@ -405,7 +460,7 @@ public partial class OptimizePage : UserControl, ILazyPage
         Backup: ChkDduBackup.IsChecked == true,
         BlockWindowsUpdate: ChkDduBlockWu.IsChecked == true,
         ShaderCache: ChkDduShader.IsChecked == true,
-        Leftovers: ChkDduShader.IsChecked == true,
+        Leftovers: ChkDduLeftovers.IsChecked == true,
         Monitors: true,
         StoreApps: true,
         RestorePoint: ChkDduRestorePoint.IsChecked == true,
@@ -499,17 +554,30 @@ public partial class OptimizePage : UserControl, ILazyPage
         TxtDduStatus.Text = $"Iniciando remoção de {DduCleaner.What(_dduVendor)}…";
         try
         {
-            await Task.Run(() =>
+            var options = ReadDduOptions(DduFinish.None);
+            var vendor = _dduVendor;
+            // Backup, ponto de restauração e pnputil podem passar de 2 minutos: espera até 15 antes de desistir de acompanhar.
+            int? code = await Task.Run(() =>
             {
-                using var proc = DduCleaner.StartWorker(_dduVendor, ReadDduOptions(DduFinish.None), finish: false);
-                proc.WaitForExit(120_000);
+                using var proc = DduCleaner.StartWorker(vendor, options, finish: false);
+                return proc.WaitForExit(15 * 60_000) ? proc.ExitCode : (int?)null;
             });
-            TxtDduStatus.Text = $"Limpeza concluída para {DduCleaner.Name(_dduVendor)}. Veja o registro em {DduCleaner.LogPath}.";
+            TxtDduStatus.Text = DduResultText(vendor, code);
             RefreshDduBanner();
         }
         catch (Exception ex) { TxtDduStatus.Text = $"Falha ao iniciar DDU: {ex.Message}"; }
         finally { BtnDduNow.IsEnabled = true; }
     }
+
+    internal static string DduResultText(VideoVendor vendor, int? exitCode) => exitCode switch
+    {
+        null => $"A limpeza de {DduCleaner.Name(vendor)} ainda está rodando em segundo plano. Acompanhe pelo registro em {DduCleaner.LogPath}.",
+        DduCleaner.ExitAborted => $"Nada foi removido: o backup dos drivers ou o ponto de restauração pedidos falharam. Veja o registro em {DduCleaner.LogPath}.",
+        DduCleaner.ExitError => $"A limpeza de {DduCleaner.Name(vendor)} parou com erro. Veja o registro em {DduCleaner.LogPath}.",
+        0 => $"Nada de {DduCleaner.Name(vendor)} foi removido. Veja o registro em {DduCleaner.LogPath}.",
+        int n when n > 0 && n <= 250 => $"Limpeza concluída para {DduCleaner.Name(vendor)}: {n}{(n == 250 ? "+" : "")} item(ns) removido(s). Veja o registro em {DduCleaner.LogPath}.",
+        int n => $"A limpeza terminou com o código {n}. Veja o registro em {DduCleaner.LogPath}.",
+    };
 
     private void BtnDduUnblockWu_Click(object? sender, RoutedEventArgs e)
     {
@@ -612,9 +680,20 @@ public partial class OptimizePage : UserControl, ILazyPage
                 {
                     btn.IsEnabled = false;
                     btn.Content = "Instalando…";
-                    var (ok, msg) = await AppInstaller.InstallAsync(item, CancellationToken.None);
-                    btn.Content = ok ? "Instalado" : "Falhou";
-                    _ctx.Toast("Instalar App", msg);
+                    try
+                    {
+                        var (ok, msg) = await AppInstaller.InstallAsync(item, CancellationToken.None);
+                        btn.Content = ok ? "Instalado" : "Falhou";
+                        if (!ok) btn.IsEnabled = true;
+                        _ctx.Toast("Instalar App", msg);
+                    }
+                    catch (Exception ex)
+                    {
+                        Infrastructure.AppLog.Error("apps", ex);
+                        btn.Content = "Falhou";
+                        btn.IsEnabled = true;
+                        _ctx.Toast("Instalar App", Infrastructure.FriendlyError.Of(ex));
+                    }
                 };
             }
             AppsList.Children.Add(MakeCardRow(app.Name, app.Description, null, trailing));

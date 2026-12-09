@@ -76,7 +76,7 @@ public static class DduCleaner
     public static List<DriverPackage> Packages(VideoVendor v)
     {
         var all = new List<DriverPackage>();
-        try { all = PackagesFromDism(); } catch { }
+        try { all = PackagesFromDism(); } catch (Exception ex) { Infrastructure.AppLog.Warn("ddu", $"Pacotes pelo DISM: {ex.Message}"); }
         if (all.Count == 0) all = PackagesFromWmi(); // reserva: só os pacotes ligados a algum dispositivo
         return all.Where(p => Matches(v, p)).GroupBy(p => p.Oem, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
                   .OrderBy(p => p.Class).ToList();
@@ -117,7 +117,7 @@ public static class DduCleaner
                 list.Add(new DriverPackage(inf, OriginalInf(inf), o["DriverProviderName"]?.ToString() ?? "", cls, o["DriverVersion"]?.ToString() ?? ""));
             }
         }
-        catch { }
+        catch (Exception ex) { Infrastructure.AppLog.Warn("ddu", $"Pacotes pelo WMI: {ex.Message}"); }
         return list;
     }
 
@@ -236,6 +236,15 @@ public static class DduCleaner
     /// arquivo e valor do registro, com o resultado. Na tela vai um item por linha; no arquivo de registro vai também
     /// cada arquivo apagado. Cada etapa que falhar é registrada e a limpeza continua. Devolve quantos itens foram removidos.
     /// </summary>
+    /// <summary>Devolvido por <see cref="Run"/> quando a proteção pedida falhou e nada foi removido.</summary>
+    public const int Aborted = -1;
+
+    /// <summary>Código de saída do processo separado: limpeza recusada porque a proteção pedida falhou.</summary>
+    public const int ExitAborted = 251;
+
+    /// <summary>Código de saída do processo separado: erro inesperado durante a limpeza.</summary>
+    public const int ExitError = 252;
+
     public static int Run(VideoVendor v, DduOptions o, AppSettings st, Action<string> log)
     {
         Directory.CreateDirectory(AppSettings.Folder);
@@ -276,13 +285,15 @@ public static class DduCleaner
         // ---------------- 2. Segurança antes de apagar
         L("");
         L("[2/8] Antes de apagar");
+        bool restorePointOk = false, backupOk = !(o.Backup && pkgs.Count > 0);
         if (o.RestorePoint && !InSafeMode)
             Step("ponto de restauração", () =>
             {
                 L("  … Criando ponto de restauração do Windows (pode levar até 90 segundos)");
                 var t0 = System.Diagnostics.Stopwatch.StartNew();
                 string rp = GamerAudit.CreateRestorePointAsync("tHg DDU", 90).GetAwaiter().GetResult();
-                L(rp.Length == 0 ? $"  ✓ Ponto de restauração criado ({t0.Elapsed.TotalSeconds:N0} s)" : $"  – Sem ponto de restauração ({t0.Elapsed.TotalSeconds:N0} s): {rp}. Seguindo com o backup dos drivers.");
+                restorePointOk = rp.Length == 0;
+                L(restorePointOk ? $"  ✓ Ponto de restauração criado ({t0.Elapsed.TotalSeconds:N0} s)" : $"  – Sem ponto de restauração ({t0.Elapsed.TotalSeconds:N0} s): {rp}.");
             });
         else if (o.RestorePoint) L("  – Ponto de restauração: indisponível no Modo de Segurança");
         if (o.Backup && pkgs.Count > 0)
@@ -293,6 +304,7 @@ public static class DduCleaner
                 if (PassesThroughReparse(dir))
                     throw new UnauthorizedAccessException($"A pasta de backup {dir} passa por um atalho/reparse point.");
                 L($"  … Copiando {pkgs.Count} pacote(s) para {dir}");
+                int failed = 0;
                 foreach (var p in pkgs)
                 {
                     if (!IsValidOemInf(p.Oem))
@@ -301,10 +313,24 @@ public static class DduCleaner
                         continue;
                     }
                     var (code, output) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("pnputil.exe"), $"/export-driver {p.Oem} \"{dir}\"", 120_000);
+                    if (code != 0) failed++;
                     L(code == 0 ? $"  ✓ Backup de {p.Oem} ({p.Original})" : $"  ✗ Backup de {p.Oem} falhou (código {code}) {Short(output)}");
                 }
                 L($"  Pasta do backup: {dir}");
+                backupOk = failed == 0;
             });
+
+        // Proteção pedida e não obtida: não apaga nada. O backup dos drivers basta para voltar atrás; sem backup pedido,
+        // o ponto de restauração é a única volta e precisa existir.
+        bool restorePointWanted = o.RestorePoint && !InSafeMode;
+        bool safe = o.Backup && pkgs.Count > 0 ? backupOk : !restorePointWanted || restorePointOk;
+        if (!safe)
+        {
+            L("  ✗ A proteção pedida não foi criada (backup dos drivers ou ponto de restauração). Nada foi removido.");
+            L("    Desmarque a opção ou resolva o problema e tente de novo.");
+            Flush();
+            return Aborted;
+        }
 
         // ---------------- 3. Windows Update
         L("");
@@ -646,7 +672,8 @@ public static class DduCleaner
         })!;
     }
 
-    /// <summary>Entrada do processo separado. Código de saída = itens removidos (0 = nada).</summary>
+    /// <summary>Entrada do processo separado. Código de saída = itens removidos (0 = nada, até 250),
+    /// <see cref="ExitAborted"/> ou <see cref="ExitError"/>.</summary>
     public static int WorkerMain(bool finish)
     {
         var st = AppSettings.Load();
@@ -657,6 +684,7 @@ public static class DduCleaner
             return 0;
         }
         int removed = 0;
+        bool error = false;
         try
         {
             // Em Task.Run, fora da thread da janela: um .GetResult() de algo assíncrono trava para sempre.
@@ -664,6 +692,7 @@ public static class DduCleaner
         }
         catch (Exception ex)
         {
+            error = true;
             try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  Erro: {ex.Message}\r\n"); } catch { }
         }
         finally
@@ -675,7 +704,7 @@ public static class DduCleaner
             else if (InSafeMode)
                 SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), "/deletevalue {current} safeboot", 30_000);
         }
-        return Math.Min(removed, 250);
+        return error ? ExitError : removed == Aborted ? ExitAborted : Math.Min(removed, 250);
     }
 
     /// <summary>Linhas novas do registro desde a posição informada (para a janela acompanhar o processo separado).</summary>
@@ -801,7 +830,7 @@ public static class DduCleaner
                     if (Convert.ToInt32(mo["ProtectionStatus"] ?? 0) == 1)
                         blActive = true;
         }
-        catch { }
+        catch (Exception ex) { Infrastructure.AppLog.Warn("ddu", $"Estado do BitLocker não lido: {ex.Message}"); }
 
         bool hasPin = HasWindowsHelloPin();
         string pinNote = hasPin

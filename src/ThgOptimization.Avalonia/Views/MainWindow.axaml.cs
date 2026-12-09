@@ -315,15 +315,19 @@ public partial class MainWindow : Window
             try { _ctx.SystemInfo = SystemInfoCollector.Collect(); } catch (Exception ex) { AppLog.Warn("sistema", ex); }
         });
 
-        var sensorTask = Task.Run(async () =>
+        // Abrir os sensores é lento e vai para o fundo. A primeira leitura é chamada daqui, da janela: o RefreshAsync já lê
+        // o hardware em segundo plano e só aplica nas linhas (Rows, PropertyChanged) de volta na janela. Chamá-lo de dentro
+        // do Task.Run fazia a lista mudar numa thread do pool enquanto a janela a percorria.
+        var sensorTask = SensorStartupAsync();
+        async Task SensorStartupAsync()
         {
             try
             {
-                await _monitor.OpenAsync().ConfigureAwait(false);
-                await _monitor.RefreshAsync(light: false).ConfigureAwait(false);
+                await Task.Run(() => _monitor.OpenAsync());
+                await _monitor.RefreshAsync(light: false);
             }
             catch (Exception ex) { AppLog.Error("sensores", ex); }
-        });
+        }
 
         var gpuTask = Task.Run(() =>
         {
@@ -691,7 +695,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowToast(string title, string message)
+    internal void ShowToast(string title, string message)
     {
         _toast ??= new ToastWindow();
         _toast.Notify(title, message);

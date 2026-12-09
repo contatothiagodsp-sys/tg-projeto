@@ -47,6 +47,7 @@ public partial class DduRunWindow : Window
 
         TxtSub.Text = $"Alvo: {DduCleaner.Name(job.Vendor)} · {(DduCleaner.InSafeMode ? "Modo de Segurança (Software Rendering)" : "Windows normal")}";
         int removed = 0;
+        bool failed = false;
         try
         {
             removed = await Task.Run(() => DduCleaner.Run(job.Vendor, job.Options, _settings,
@@ -54,13 +55,16 @@ public partial class DduRunWindow : Window
         }
         catch (Exception ex)
         {
+            failed = true;
             AppendLine($"Erro na limpeza: {ex.Message}");
         }
         finally
         {
             await Task.Run(() => DduCleaner.Finish(job.Options, _settings,
                 msg => Dispatcher.UIThread.Post(() => AppendLine(msg))));
-            AppendLine($"Limpeza finalizada ({removed} item(ns) processado(s)).");
+            AppendLine(failed ? "A limpeza parou com erro. Veja as linhas acima."
+                : removed == DduCleaner.Aborted ? "Nada foi removido: a proteção pedida (backup ou ponto de restauração) falhou."
+                : $"Limpeza finalizada ({removed} item(ns) removido(s)).");
             BtnClose.IsEnabled = true;
         }
     }

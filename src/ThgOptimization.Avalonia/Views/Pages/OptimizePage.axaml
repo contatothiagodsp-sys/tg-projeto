@@ -106,8 +106,12 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Text="LIMPEZA &amp; WINDOWS UPDATE" Classes="SectionTitle" />
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="Apagar caches de shaders e sobras" VerticalAlignment="Center" />
+                                    <TextBlock Text="Apagar caches de shaders" VerticalAlignment="Center" />
                                     <ToggleSwitch Grid.Column="1" x:Name="ChkDduShader" Classes="Compact" IsChecked="True" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="Remover pastas e serviços que sobraram do driver" VerticalAlignment="Center" />
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduLeftovers" Classes="Compact" IsChecked="True" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Bloquear driver automático do Windows Update" VerticalAlignment="Center" />
