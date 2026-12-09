@@ -95,7 +95,7 @@ public static class WindowsCleanup
         DateTime cut = DateTime.Now - t.MinAge;
         foreach (var d in t.Folders().Where(Directory.Exists).Where(IsSafeRoot))
             try { foreach (var f in new DirectoryInfo(d).EnumerateFiles("*", Deep)) if (f.LastWriteTime <= cut) sum += f.Length; }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowscleanup", swallowed); }
         return sum;
     }
 
@@ -206,7 +206,7 @@ public static class WindowsCleanup
             if (json.StartsWith('[')) names = JsonSerializer.Deserialize<List<string>>(json) ?? new();
             else if (json.StartsWith('"')) names.Add(JsonSerializer.Deserialize<string>(json) ?? "");
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowscleanup", swallowed); }
         var list = new List<BloatApp>();
         foreach (var name in names.Distinct(StringComparer.OrdinalIgnoreCase))
         {

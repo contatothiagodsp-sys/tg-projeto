@@ -80,7 +80,7 @@ public static class AppInstaller
                     if (k?.GetValue("DisplayName") is string n && !string.IsNullOrWhiteSpace(n)) names.Add(n.Trim());
                 }
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("appinstaller", swallowed); }
         }
         return names;
     }

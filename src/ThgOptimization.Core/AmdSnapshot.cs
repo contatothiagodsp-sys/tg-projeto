@@ -207,7 +207,7 @@ public static class AmdSnapshot
             foreach (var g in games.OfType<JsonObject>())
                 if (g["profileCustomized"]?.GetValue<string>() == "TRUE" && g["title"]?.GetValue<string>() is string t) list.Add(t);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("amdsnapshot", swallowed); }
         return list;
     }
 }

@@ -38,7 +38,7 @@ public static class DiskBench
                 string label = string.IsNullOrWhiteSpace(d.VolumeLabel) ? "" : $" {d.VolumeLabel}";
                 list.Add((d.Name, $"{d.Name.TrimEnd('\\')}{label}"));
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("diskbench", swallowed); }
         }
         return list;
     }

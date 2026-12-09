@@ -874,7 +874,7 @@ public static partial class WindowsTweaks
                 if (!list.Contains(k)) list.Add(k);
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks", swallowed); }
         return list;
     }
 

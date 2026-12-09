@@ -241,7 +241,7 @@ public static class GamerAudit
                 });
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
 
         return list.OrderBy(c => c.Level switch { CheckLevel.Bad => 0, CheckLevel.Warn => 1, CheckLevel.Info => 3, _ => 2 })
                    .ThenByDescending(c => c.Weight).ToList();
@@ -632,7 +632,7 @@ public static class GamerAudit
                 return types.Any(t => t is 8 or 9 or 10 or 11 or 14 or 30 or 31 or 32);
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
         return null;
     }
 
@@ -847,7 +847,7 @@ public static class GamerAudit
                 return null;
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
         return null;
     }
 
@@ -878,7 +878,7 @@ public static class GamerAudit
         bool installed = cur != null || ppm.Name != null;
         AmdChipset.Latest? latest = null;
         try { using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)); latest = AmdChipset.LatestAsync(cpu, cts.Token).GetAwaiter().GetResult(); }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
         bool old = installed && (latest != null && cur != null ? cur < latest.Version
                                  : ppm.Date is DateTime dt && (DateTime.Now - dt).TotalDays > (x3d ? 365 : 730));
         string verText = cur is { Major: > 0 } ? cur.ToString() : ppm.Version;

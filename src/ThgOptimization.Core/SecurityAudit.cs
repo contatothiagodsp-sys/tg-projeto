@@ -122,7 +122,7 @@ public static class SecurityAudit
                 list.Add(new AvProduct(o["displayName"]?.ToString() ?? "?", on, upToDate));
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
         return list;
     }
 
@@ -140,7 +140,7 @@ public static class SecurityAudit
                 return new Defender(o["AntivirusEnabled"] is true, o["RealTimeProtectionEnabled"] is true,
                                     Convert.ToInt32(o["AntivirusSignatureAge"] ?? 0), o["IsTamperProtected"] is true);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
         return null;
     }
 
@@ -233,7 +233,7 @@ public static class SecurityAudit
                             risky.Add(v);
                     }
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
             }
         }
         bool any = risky.Count > 0;
@@ -404,7 +404,7 @@ public static class SecurityAudit
                 finally { System.Runtime.InteropServices.Marshal.FreeCoTaskMem(pPath); }
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
     }
 
@@ -799,7 +799,7 @@ public static class SecurityAudit
             using var col = s.Get();
             vssConfigured = col.Count > 0;
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
         bool off = srServiceDisabled || disabledByPolicy || rpOff || !vssConfigured;
         return new GamerCheck
         {

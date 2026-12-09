@@ -61,7 +61,7 @@ public static class OcCheck
             using (mo)
                 return (mo["Manufacturer"]?.ToString()?.Trim() ?? "", mo["Product"]?.ToString()?.Trim() ?? "");
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("occheck", swallowed); }
         return ("", "");
     }
 }

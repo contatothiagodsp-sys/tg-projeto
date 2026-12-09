@@ -46,7 +46,7 @@ public static class NetworkUtil
                     if (n.GetIPProperties().GetIPv4Properties()?.Index == targetIdx)
                         return n;
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("networkutil", swallowed); }
             }
         }
 

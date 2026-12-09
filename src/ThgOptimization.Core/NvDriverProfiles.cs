@@ -542,7 +542,7 @@ public static unsafe class NvDriverProfiles
                 foreach (var f in Directory.EnumerateFiles(g.InstallDir, "*.exe", opts))
                     if (byExe.TryGetValue(Path.GetFileName(f), out var p2)) { found.Add(p2); break; }
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("nvdriverprofiles", swallowed); }
         }
         // Riot Games não entra nas bibliotecas: pastas padrão em cada disco.
         foreach (var d in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady))

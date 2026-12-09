@@ -73,7 +73,7 @@ public static class StartupManager
                 });
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("startupmanager", swallowed); }
     }
 
     private static void ReadFolder(List<StartupEntry> list, string folder, bool machine, string source)
@@ -96,7 +96,7 @@ public static class StartupManager
                 });
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("startupmanager", swallowed); }
     }
 
     // ----- ativar / desativar (StartupApproved, como o Gerenciador de Tarefas) -----
@@ -169,7 +169,7 @@ public static class StartupManager
             using var ap = (e.Machine ? Registry.LocalMachine : Registry.CurrentUser).OpenSubKey(ApprovedPath + ApprovedKind(e), writable: true);
             ap?.DeleteValue(ApprovedName(e), throwOnMissingValue: false);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("startupmanager", swallowed); }
         return b;
     }
 

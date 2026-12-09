@@ -31,7 +31,7 @@ public static class AmdChipset
                     return new Version(0, 0);
                 }
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("amdchipset", swallowed); }
         }
         return null;
     }
@@ -132,7 +132,7 @@ public static class AmdChipset
                     if (Directory.Exists(amdChipsetDir) && !DduCleaner.PassesThroughReparse(amdChipsetDir))
                         DduCleaner.DeleteTree(amdChipsetDir, _ => { }, _ => { });
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("amdchipset", swallowed); }
             }
         }
     }

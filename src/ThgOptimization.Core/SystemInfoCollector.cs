@@ -199,7 +199,7 @@ public static partial class SystemInfoCollector
                 maxBytes += kb * 1024;
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("systeminfocollector", swallowed); }
 
         n.Add("Total instalado", Bytes(total));
 

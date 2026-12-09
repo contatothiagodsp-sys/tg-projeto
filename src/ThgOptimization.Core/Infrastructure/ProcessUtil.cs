@@ -128,7 +128,7 @@ public static class ProcessUtil
                     return ShortName(chars[..(info.ImageName.Length / sizeof(char))]);
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("processutil", swallowed); }
         foreach (var s in Snapshot())
             if (s.Pid == pid) return s.Name;
         return null;

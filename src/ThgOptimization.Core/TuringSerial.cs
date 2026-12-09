@@ -220,7 +220,7 @@ public sealed class TuringRevC : IDisposable
             foreach (var d in UsbInventory.Scan())
                 if (d.ComPort != null && ids.Any(i => i.Vid == d.Vid && i.Pid == d.Pid)) return d.ComPort;
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("turingserial", swallowed); }
         return null;
     }
 

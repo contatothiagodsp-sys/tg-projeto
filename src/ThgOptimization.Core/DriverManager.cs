@@ -144,7 +144,7 @@ public static class DriverManager
                 });
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
         return list.OrderBy(r => r.Class).ThenBy(r => r.Device).ToList();
     }
 
@@ -178,7 +178,7 @@ public static class DriverManager
                 }
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
         return null;
     }
 
@@ -238,7 +238,7 @@ public static class DriverManager
                 list.Add(g);
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
         return list;
     }
 
@@ -612,7 +612,7 @@ public static class DriverManager
             if (b.Maker.Length == 0) b.Maker = sys;
             if (b.Model.Length == 0) b.Model = sysModel;
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
         return b;
     }
 
@@ -681,7 +681,7 @@ public static class DriverManager
             if (obj != null && System.Runtime.InteropServices.Marshal.IsComObject(obj))
                 System.Runtime.InteropServices.Marshal.FinalReleaseComObject(obj);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
     }
 
     // ------------------------------------------------------------------ Backup

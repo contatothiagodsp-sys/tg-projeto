@@ -220,7 +220,7 @@ public sealed class StressTester : IDisposable
             using (mo)
                 return Convert.ToInt64(mo["FreePhysicalMemory"]) * 1024; // vem em KB
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("stresstester", swallowed); }
         return 1L << 30;
     }
 }

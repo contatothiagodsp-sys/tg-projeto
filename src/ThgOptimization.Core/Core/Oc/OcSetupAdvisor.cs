@@ -104,7 +104,7 @@ public static class OcSetupAdvisor
                 ring0 |= k != null;
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("ocsetupadvisor", swallowed); }
         return new OcBackends(SensorMonitor.IsPawnIOInstalled, ring0, Has("nvml.dll"), Has("nvapi64.dll"), Has("amdadlx64.dll"));
     }
 

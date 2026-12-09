@@ -322,7 +322,7 @@ public static class GpuInfoCollector
                 break; // o DeviceID é único: só existe um
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gpuinfocollector", swallowed); }
         return dict;
     }
 
@@ -338,7 +338,7 @@ public static class GpuInfoCollector
             foreach (var n in key.GetValueNames())
                 if (n.StartsWith("HardwareInformation.") && key.GetValue(n) is object v) dict[n] = v;
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gpuinfocollector", swallowed); }
         return dict;
     }
 
@@ -368,7 +368,7 @@ public static class GpuInfoCollector
                     ? "WHQL (Microsoft)" : $"Assinado · {signer}";
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gpuinfocollector", swallowed); }
         return "—";
     }
 

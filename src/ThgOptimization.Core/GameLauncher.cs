@@ -218,7 +218,7 @@ public static class GameLauncher
                         PowerThrottling.SetEco(game.Id, false);
                     }
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelauncher", swallowed); }
                 status($"{g.Name} em execução" + (p.Priority != "normal" ? $" · prioridade {(p.Priority == "high" ? "alta" : "acima do normal")}" : "") + ".");
                 try { await game.WaitForExitAsync(ct); } catch (OperationCanceledException) { throw; } catch { }
                 game.Dispose();

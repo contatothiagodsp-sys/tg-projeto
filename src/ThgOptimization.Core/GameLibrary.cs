@@ -99,7 +99,7 @@ public static class GameLibrary
                     if (!Directory.Exists(full)) continue;
                     g = new LibGame { Store = "Steam", Id = id, Name = name, InstallDir = full };
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
                 if (g != null) yield return g;
             }
         }
@@ -132,7 +132,7 @@ public static class GameLibrary
                     LaunchUri = ns != null && cat != null ? $"com.epicgames.launcher://apps/{ns}%3A{cat}%3A{app}?action=launch&silent=true" : null,
                 };
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
             if (g != null) yield return g;
         }
     }
@@ -158,7 +158,7 @@ public static class GameLibrary
                     Args = k?.GetValue("launchParam") as string ?? "",
                 };
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
             if (g != null) yield return g;
         }
     }
@@ -179,7 +179,7 @@ public static class GameLibrary
                 if (dir == null || !Directory.Exists(dir)) continue;
                 g = new LibGame { Store = "Ubisoft Connect", Id = sub, Name = Path.GetFileName(dir), InstallDir = dir, LaunchUri = $"uplay://launch/{sub}/0" };
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
             if (g != null) yield return g;
         }
     }
@@ -204,7 +204,7 @@ public static class GameLibrary
                     if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || !seenDirs.Add(dir)) continue;
                     g = new LibGame { Store = "EA App", Id = sub, Name = name, InstallDir = dir };
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
                 if (g != null) yield return g;
             }
         }
@@ -226,7 +226,7 @@ public static class GameLibrary
                     if (name.Contains("EA app", StringComparison.OrdinalIgnoreCase)) continue;
                     g = new LibGame { Store = "EA App", Id = sub, Name = name, InstallDir = dir };
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
                 if (g != null) yield return g;
             }
         }
@@ -254,7 +254,7 @@ public static class GameLibrary
                     if (name.Equals("Battle.net", StringComparison.OrdinalIgnoreCase)) continue;
                     g = new LibGame { Store = "Battle.net", Id = sub, Name = name, InstallDir = dir };
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
                 if (g != null) yield return g;
             }
         }
@@ -290,7 +290,7 @@ public static class GameLibrary
                         }
                     }
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
             }
         }
         foreach (string r in roots)
@@ -337,7 +337,7 @@ public static class GameLibrary
                     string productId = slug.Split('.')[0];
                     g = new LibGame { Store = "Riot Client", Id = productId, Name = title, InstallDir = dir, LaunchUri = $"riotclient://launch-product={productId}&patchline=live" };
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
                 if (g != null) yield return g;
             }
         }
@@ -362,7 +362,7 @@ public static class SteamInfo
             if (p != null) p = Path.GetFullPath(p.Replace('/', '\\'));
             if (p != null && Directory.Exists(p)) return p;
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
         string def = @"C:\Program Files (x86)\Steam";
         return Directory.Exists(def) ? def : null;
     }
@@ -388,7 +388,7 @@ public static class SteamInfo
                     }
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelibrary", swallowed); }
         return list;
     }
 

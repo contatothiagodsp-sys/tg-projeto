@@ -162,7 +162,7 @@ public static class CpuInfo
                                     : $"Ligado no plano (mínimo de {ac}% dos núcleos acordados)";
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("cpuinfo", swallowed); }
         return new CpuPowerInfo(plan, parking, ParkedNow());
     }
 

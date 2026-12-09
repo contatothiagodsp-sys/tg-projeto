@@ -613,7 +613,7 @@ public sealed class RazerChromaBackend : ILightBackend
             _ = Task.Run(async () =>
             {
                 try { using var content = new StringContent(""); using var r = await Http.PutAsync(uri + "/heartbeat", content); }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("lightbackends", swallowed); }
             });
         }
         return 0;

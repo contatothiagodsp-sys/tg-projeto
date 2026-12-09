@@ -134,7 +134,7 @@ public static class DduCleaner
                     if (m.Success) return m.Value;
                 }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("dducleaner", swallowed); }
         return oem;
     }
 
@@ -727,7 +727,7 @@ public static class DduCleaner
             }
             pos += System.Text.Encoding.UTF8.GetByteCount(all[..(cut + 1)]);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("dducleaner", swallowed); }
         return (lines, pos);
     }
 

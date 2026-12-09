@@ -37,7 +37,7 @@ public static class OpenRgbInstaller
                 if (File.Exists(exe)) return exe;
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("openrgbinstaller", swallowed); }
         return null;
     }
     private const long MaxDownloadBytes = 64L * 1024 * 1024;
@@ -117,7 +117,8 @@ public static class OpenRgbInstaller
             }
 
             progress("Verificando integridade do pacote…");
-            await VerifyOptionalReleaseSha256Async(url, zipPath, name, ct);
+            // O pacote reserva (API fora do ar) não passou por nenhuma consulta: sem o .sha256 publicado, não instala.
+            await VerifyOptionalReleaseSha256Async(url, zipPath, name, ct, required: url == FallbackUrl);
 
             progress("Instalando o OpenRGB…");
             // Extrai dentro da pasta protegida pelo ACL do sistema (SecureFolder).
@@ -144,7 +145,7 @@ public static class OpenRgbInstaller
     /// O .sha256 publicado ao lado do pacote, quando existe. Só a ausência (404) deixa seguir sem ele. Erro de rede ou de
     /// servidor recusa: antes, uma falha de rede na consulta fazia o pacote ser instalado sem conferência nenhuma.
     /// </summary>
-    private static async Task VerifyOptionalReleaseSha256Async(string zipUrl, string zipPath, string assetName, CancellationToken ct)
+    private static async Task VerifyOptionalReleaseSha256Async(string zipUrl, string zipPath, string assetName, CancellationToken ct, bool required = false)
     {
         string shaUrl = zipUrl + ".sha256";
         HttpResponseMessage resp;
@@ -155,7 +156,13 @@ public static class OpenRgbInstaller
         }
         using (resp)
         {
-            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return;
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                if (required)
+                    throw new InvalidDataException("O Codeberg não respondeu com a versão mais nova do OpenRGB e o pacote reserva não tem SHA-256 publicado: " +
+                                                   "a instalação foi cancelada por segurança. Tente de novo mais tarde ou instale pelo site do OpenRGB.");
+                return;
+            }
             if (!resp.IsSuccessStatusCode)
                 throw new InvalidDataException($"Falha ao consultar SHA-256 de {assetName} (HTTP {(int)resp.StatusCode}).");
             if (resp.RequestMessage?.RequestUri is { } finalUri && !IsTrustedHost(finalUri.AbsoluteUri))

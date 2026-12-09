@@ -88,7 +88,7 @@ public static class CompetitiveProfiles
                 changed = true;
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("competitiveprofiles", swallowed); }
         return changed;
     }
 
@@ -188,7 +188,7 @@ public static class CompetitiveProfiles
                 if (k == null || k.ValueCount > 0 || k.SubKeyCount > 0) return;
             Registry.LocalMachine.DeleteSubKey(path, false);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("competitiveprofiles", swallowed); }
     }
 
     /// <summary>Perfis com algo gravado no registro agora (para a tela mostrar "pronto").</summary>
@@ -314,7 +314,7 @@ public sealed class ClientDemoter
                     PowerThrottling.Reset(pid);
                 }
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("competitiveprofiles", swallowed); }
         }
         _applied.Clear(); _skip.Clear(); _lastSample = default; _targets.Clear();
         Recover(_s);
@@ -338,7 +338,7 @@ public sealed class ClientDemoter
                 p.PriorityClass = ProcessPriorityClass.Normal;
                 PowerThrottling.Reset(p);
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("competitiveprofiles", swallowed); }
         s.Mutate(s.ClientDemotedPids.Clear);
         try { s.Save(); } catch { }
     }

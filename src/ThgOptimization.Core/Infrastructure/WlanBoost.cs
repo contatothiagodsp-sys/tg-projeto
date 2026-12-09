@@ -106,11 +106,11 @@ public sealed class WlanBoost : IDisposable
                 {
                     var guid = g;
                     try { WlanSetInterface(handle, ref guid, WlanIntfOpcodeBackgroundScanEnabled, 4, ref on, IntPtr.Zero); }
-                    catch { }
+                    catch (Exception swallowed) { Infrastructure.AppLog.Debug("wlanboost", swallowed); }
                 }
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("wlanboost", swallowed); }
         finally
         {
             _disabled.Clear();

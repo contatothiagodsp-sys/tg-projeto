@@ -158,7 +158,7 @@ public static class NetworkTest
             dnsMs = sw.Elapsed.TotalMilliseconds;
         }
         catch (OperationCanceledException) { throw; }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("networktest", swallowed); }
 
         var bufferbloatTarget = pings[1].Answered ? IPAddress.Parse("1.1.1.1") : (pings.Length > 2 && pings[2].Answered ? IPAddress.Parse("8.8.8.8") : IPAddress.Parse("1.1.1.1"));
         double? baselineTargetMs = bufferbloatTarget.ToString() == "8.8.8.8" && pings.Length > 2 && pings[2].Answered

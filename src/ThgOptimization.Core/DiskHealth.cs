@@ -141,7 +141,7 @@ public static class DiskHealth
                         r.PredictFail = (r.PredictFail ?? false) || fail;
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("diskhealth", swallowed); }
 
         // 4) Letras das unidades de cada disco
         try { FillLetters(raws); } catch { }

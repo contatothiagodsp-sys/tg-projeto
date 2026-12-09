@@ -91,7 +91,7 @@ public static class Optimizer
                 if (!groups.TryGetValue(p.ProcessName, out var list)) groups[p.ProcessName] = list = new List<Process>();
                 list.Add(p);
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("optimizer", swallowed); }
         }
 
         var result = new List<BackgroundApp>();
@@ -111,7 +111,7 @@ public static class Optimizer
                     if (!string.IsNullOrEmpty(fvi.FileDescription)) title = fvi.FileDescription;
                 }
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("optimizer", swallowed); }
             detail = suggested ? SuggestedApps[name] : hasWindow ? "Programa aberto" : "";
             if (procs.Count > 1) detail += $" · {procs.Count} processos";
             long mem = procs.Sum(p => { try { return p.WorkingSet64; } catch { return 0L; } });
@@ -150,7 +150,7 @@ public static class Optimizer
                     if (SafeWindow(p) != IntPtr.Zero) p.CloseMainWindow();
                     else if (app.Suggested) p.Kill();
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("optimizer", swallowed); }
             }
         }
         // Dá até 4 s no total para todos fecharem em paralelo, em vez de 4 s em série por app.

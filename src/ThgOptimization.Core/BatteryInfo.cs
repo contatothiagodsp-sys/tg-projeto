@@ -24,7 +24,7 @@ public static class BatteryInfo
                 list.Add(d);
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("batteryinfo", swallowed); }
         return list;
     }
 
@@ -57,7 +57,7 @@ public static class BatteryInfo
                 if (raw < 0 || raw >= 0xFFFF_FFF0L) return null;
                 return raw;
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("batteryinfo", swallowed); }
         return null;
     }
 

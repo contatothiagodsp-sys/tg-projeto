@@ -169,7 +169,7 @@ public static class DriverInstallers
                     return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
                 });
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("driverinstallers", swallowed); }
             finally { p.Dispose(); }
         }
         return found;

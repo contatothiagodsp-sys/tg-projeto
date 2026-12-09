@@ -118,7 +118,7 @@ public static partial class WindowsTweaks
                     if (Regex.Match(o["DeviceID"]?.ToString() ?? "", @"VID_[0-9A-F]{4}&PID_[0-9A-F]{4}", RegexOptions.IgnoreCase) is { Success: true } m)
                         ids.Add(m.Value);
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         var list = new List<string>();
         if (ids.Count == 0) return list;
         try
@@ -136,7 +136,7 @@ public static partial class WindowsTweaks
                 }
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         return list;
     }
 
@@ -221,7 +221,7 @@ public static partial class WindowsTweaks
                 if (key != null) list.Add(k);
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         return list;
     }
 
@@ -292,7 +292,7 @@ public static partial class WindowsTweaks
                             list.Add(new IrqDevice(o["Name"]?.ToString() ?? id, id, kind));
                     }
             }
-            catch { }
+            catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         }
         Add("SELECT Name, PNPDeviceID FROM Win32_VideoController", "Vídeo");
         Add("SELECT Name, PNPDeviceID FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE", "Rede");
@@ -455,7 +455,7 @@ public static partial class WindowsTweaks
             if (Directory.Exists(fivem))
                 list.AddRange(Directory.EnumerateFiles(fivem, "*GTAProcess.exe"));
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -641,10 +641,10 @@ public static partial class WindowsTweaks
                     if (id.StartsWith(@"pci\ven_1002", StringComparison.OrdinalIgnoreCase) || provider.Contains("Advanced Micro Devices", StringComparison.OrdinalIgnoreCase))
                         list.Add($@"{GpuClass}\{name}");
                 }
-                catch { }
+                catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
             }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         return list;
     }
 

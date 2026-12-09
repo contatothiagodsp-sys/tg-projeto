@@ -94,7 +94,7 @@ public static class HardwareCapabilities
                     nv |= id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase);
                 }
         }
-        catch { }
+        catch (Exception swallowed) { Infrastructure.AppLog.Debug("hardwarecapabilities", swallowed); }
         return (amd, nv);
     }
 
