@@ -1,0 +1,127 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
+using Avalonia.Platform;
+using Avalonia.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using ThgOptimization.Infrastructure;
+using ThgOptimization.ViewModels;
+using ThgOptimization.Views;
+
+namespace ThgOptimization;
+
+public partial class App : Application
+{
+    public IServiceProvider? Services { get; private set; }
+
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        // UiGuard global: evita que exceção não tratada na UI derrube a sessão ou deixe fans/ETW presas.
+        Dispatcher.UIThread.UnhandledException += (_, ev) =>
+        {
+            CrashReporter.Log(ev.Exception, "ui-guard");
+            AppLog.Error("ui-guard", ev.Exception);
+            ev.Handled = true;
+        };
+
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            var sc = new ServiceCollection();
+            var settings = AppSettings.Load();
+            ThemeManager.SetMode(settings.ThemeMode);
+
+            sc.AddSingleton(settings);
+            sc.AddSingleton(desktop);
+            sc.AddSingleton<SensorMonitor>();
+            sc.AddSingleton<FrameMonitor>();
+            sc.AddSingleton<RgbEngine>();
+            Services = sc.BuildServiceProvider();
+
+            string[] args = Program.LaunchArgs;
+            if (args.Contains("--ddu"))
+            {
+                var dduWin = new DduRunWindow(settings);
+                dduWin.Closed += (_, _) => desktop.Shutdown();
+                desktop.MainWindow = dduWin;
+                dduWin.Show();
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
+            var monitor = Services.GetRequiredService<SensorMonitor>();
+            var main = new MainWindow(settings, monitor, desktop, Services);
+            desktop.MainWindow = main;
+
+            Program.ListenForShowRequests(() => Dispatcher.UIThread.Post(main.ShowFromTray));
+
+            if (args.Contains("--after-update"))
+                main.AnnounceUpdated();
+            else if (args.Contains("--tray"))
+                main.StartInTray();
+            else
+                main.Show();
+
+            InitTrayIcon(main);
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    private static void InitTrayIcon(MainWindow main)
+    {
+        try
+        {
+            using var iconStream = AssetLoader.Open(new Uri("avares://tHgOptimization/Assets/app.ico"));
+            var menu = new NativeMenu();
+
+            var open = new NativeMenuItem("Abrir tHg Optimization");
+            open.Click += (_, _) => main.ShowFromTray();
+
+            var overlay = new NativeMenuItem("Overlay de FPS");
+            overlay.Click += (_, _) => main.ToggleOverlayFromTray();
+
+            var boost = new NativeMenuItem("GAME BOOST (um clique)");
+            boost.Click += (_, _) => _ = main.ToggleBoostFromTrayAsync();
+
+            var purge = new NativeMenuItem("Limpar memória RAM agora");
+            purge.Click += (_, _) => main.PurgeRamFromTray();
+
+            var update = new NativeMenuItem("Procurar atualização");
+            update.Click += (_, _) => { main.ShowFromTray(); _ = main.CheckUpdateAsync(manual: true); };
+
+            var exit = new NativeMenuItem("Sair do tHg");
+            exit.Click += (_, _) => main.ExitApp();
+
+            menu.Items.Add(open);
+            menu.Items.Add(new NativeMenuItemSeparator());
+            menu.Items.Add(overlay);
+            menu.Items.Add(boost);
+            menu.Items.Add(purge);
+            menu.Items.Add(new NativeMenuItemSeparator());
+            menu.Items.Add(update);
+            menu.Items.Add(exit);
+
+            var tray = new TrayIcon
+            {
+                Icon = new WindowIcon(iconStream),
+                ToolTipText = "tHg Optimization",
+                Menu = menu,
+                IsVisible = true,
+            };
+            tray.Clicked += (_, _) => main.ShowFromTray();
+            main.AttachTray(tray);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("bandeja", ex);
+        }
+    }
+}

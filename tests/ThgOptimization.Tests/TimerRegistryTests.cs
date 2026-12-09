@@ -66,42 +66,6 @@ public class TimerRegistryTests
         Assert.Equal(0, resumedOff); // já estava parado antes de pausar: continua parado
         Assert.False(TimerRegistry.AnyPaused);
     }
-
-    private static string RepoText_(string name) => File.ReadAllText(Path.Combine(RepoText.Root, name));
-
-    /// <summary>Todo campo de timer da janela aparece no registro e para no Closed. Timer novo sem registro reprova aqui.</summary>
-    [Fact]
-    public void Every_timer_registered_is_stopped_on_closed()
-    {
-        var fields = Directory.EnumerateFiles(RepoText.Root, "MainWindow*.cs")
-            .SelectMany(f => Regex.Matches(File.ReadAllText(f), @"private (?:readonly )?DispatcherTimer\?? (_\w+)").Select(m => m.Groups[1].Value))
-            .Distinct().ToList();
-        Assert.Contains("_timerPanelTimer", fields);
-
-        string register = RepoText_("MainWindow.Timers.cs");
-        string window = RepoText_("MainWindow.xaml.cs");
-        int start = window.IndexOf("Closed += (_, _) =>", StringComparison.Ordinal);
-        string closed = window[start..window.IndexOf("};", start, StringComparison.Ordinal)];
-        foreach (string field in fields)
-        {
-            Assert.True(Regex.IsMatch(register, $@"TimerRegistry\.Register\w*\(.*{field}\b"), $"{field} não está no TimerRegistry.");
-            Assert.True(closed.Contains(field + "?.Stop()") || closed.Contains(field + ".Stop()"), $"{field} não para no Closed da janela.");
-        }
-        Assert.Contains("UnregisterTimers()", closed);
-    }
-
-    /// <summary>Timer curto de tarefa: entra com Track e sai com Unregister, senão a lista cresceria a cada benchmark.</summary>
-    [Fact]
-    public void Local_timers_are_tracked_and_removed()
-    {
-        foreach (string file in Directory.EnumerateFiles(RepoText.Root, "MainWindow*.cs"))
-        {
-            string text = File.ReadAllText(file);
-            int created = Regex.Matches(text, @"var timer = new DispatcherTimer\(").Count;
-            Assert.Equal(created, Regex.Matches(text, @"TimerRegistry\.Track\(").Count);
-            Assert.Equal(created, Regex.Matches(text, @"TimerRegistry\.Unregister\(""").Count - (Path.GetFileName(file) == "MainWindow.Timers.cs" ? 1 : 0));
-        }
-    }
 }
 
 [CollectionDefinition(Name, DisableParallelization = true)]

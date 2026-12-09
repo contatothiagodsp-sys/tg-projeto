@@ -1,0 +1,499 @@
+use crate::{nvme, nvml, overlay, tweaks, AppState};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
+    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER,
+};
+use windows::Win32::Storage::FileSystem::{
+    FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    PIPE_ACCESS_DUPLEX,
+};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_WAIT,
+};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
+};
+
+pub const DEFAULT_PIPE_NAME: &str = "tHgOptimization.Agent.v2";
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+const PIPE_IO_TIMEOUT_MS: u32 = 3000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRequest {
+    pub command: String,
+    #[serde(default)]
+    pub args: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatusPayload {
+    pub pid: u32,
+    pub working_set_mb: u64,
+    pub private_mb: u64,
+    pub uptime_seconds: u64,
+    pub total_ram_mb: u64,
+    pub avail_ram_mb: u64,
+    pub version: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResponse {
+    pub ok: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<AgentStatusPayload>,
+    #[serde(default)]
+    pub freed_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+impl AgentResponse {
+    pub fn ok(msg: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            message: msg.into(),
+            status: None,
+            freed_bytes: 0,
+            data: None,
+        }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            message: msg.into(),
+            status: None,
+            freed_bytes: 0,
+            data: None,
+        }
+    }
+}
+
+pub fn build_sddl_for_current_user(user_sid: Option<&str>) -> String {
+    match user_sid {
+        Some(sid) if !sid.is_empty() => format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"),
+        _ => "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)".to_string(),
+    }
+}
+
+fn current_user_sid_string() -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        if len == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            len,
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_pwstr = PWSTR::null();
+        if ConvertSidToStringSidW(user.User.Sid, &mut sid_pwstr).is_err() || sid_pwstr.is_null() {
+            return None;
+        }
+        let sid_str = sid_pwstr.to_string().ok();
+        let _ = LocalFree(HLOCAL(sid_pwstr.0 as *mut c_void));
+        sid_str
+    }
+}
+
+pub fn serve(pipe_name: &str, state: &Arc<AppState>) -> std::io::Result<()> {
+    let full_pipe = format!(r"\\.\pipe\{pipe_name}");
+    let pipe_wide: Vec<u16> = full_pipe.encode_utf16().chain(std::iter::once(0)).collect();
+    let sddl = build_sddl_for_current_user(current_user_sid_string().as_deref());
+    let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_wide.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    }
+
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: false.into(),
+    };
+
+    while !state.shutdown.load(Ordering::Relaxed) {
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(pipe_wide.as_ptr()),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                MAX_MESSAGE_BYTES as u32,
+                MAX_MESSAGE_BYTES as u32,
+                PIPE_IO_TIMEOUT_MS,
+                Some(&sa),
+            )
+        };
+        if pipe.is_invalid() {
+            break;
+        }
+
+        let connected = wait_connect(pipe, PIPE_IO_TIMEOUT_MS, state);
+        if connected {
+            handle_connection(pipe, state);
+        }
+
+        unsafe {
+            let _ = FlushFileBuffers(pipe);
+            let _ = DisconnectNamedPipe(pipe);
+            let _ = CloseHandle(pipe);
+        }
+    }
+
+    unsafe {
+        if !sd.0.is_null() {
+            let _ = LocalFree(HLOCAL(sd.0));
+        }
+    }
+    Ok(())
+}
+
+fn wait_connect(pipe: HANDLE, poll_ms: u32, state: &Arc<AppState>) -> bool {
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return false;
+        };
+        let mut ov = OVERLAPPED {
+            hEvent: ev,
+            ..Default::default()
+        };
+        let res = ConnectNamedPipe(pipe, Some(&mut ov));
+        if res.is_ok() {
+            let _ = CloseHandle(ev);
+            return true;
+        }
+        let err = GetLastError();
+        if err == ERROR_PIPE_CONNECTED {
+            let _ = CloseHandle(ev);
+            return true;
+        }
+        if err != ERROR_IO_PENDING {
+            let _ = CloseHandle(ev);
+            return false;
+        }
+        loop {
+            if state.shutdown.load(Ordering::Relaxed) {
+                let _ = CancelIoEx(pipe, Some(&ov));
+                let _ = CloseHandle(ev);
+                return false;
+            }
+            if WaitForSingleObject(ev, poll_ms.min(250)) == WAIT_OBJECT_0 {
+                let mut dummy = 0u32;
+                let ok = GetOverlappedResult(pipe, &ov, &mut dummy, false).is_ok();
+                let _ = CloseHandle(ev);
+                return ok;
+            }
+        }
+    }
+}
+
+fn read_bounded_line(pipe: HANDLE) -> Result<Vec<u8>, &'static str> {
+    let mut buf = [0u8; MAX_MESSAGE_BYTES + 1];
+    let mut filled = 0usize;
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return Err("Falha de evento no pipe.");
+        };
+        let result = loop {
+            if filled >= MAX_MESSAGE_BYTES {
+                break Err("Requisição excedeu 16 KB.");
+            }
+            let mut ov = OVERLAPPED {
+                hEvent: ev,
+                ..Default::default()
+            };
+            let mut n = 0u32;
+            let chunk_start = filled;
+            let slice = &mut buf[chunk_start..=MAX_MESSAGE_BYTES];
+            let call = ReadFile(pipe, Some(slice), Some(&mut n), Some(&mut ov));
+            if call.is_err() {
+                let err = GetLastError();
+                if err == ERROR_IO_PENDING {
+                    if WaitForSingleObject(ev, PIPE_IO_TIMEOUT_MS) != WAIT_OBJECT_0 {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        break Err("Timeout lendo do pipe.");
+                    }
+                    if GetOverlappedResult(pipe, &ov, &mut n, false).is_err() {
+                        break Err("Cliente desconectou.");
+                    }
+                } else if err == ERROR_BROKEN_PIPE {
+                    break Err("Cliente desconectou.");
+                } else {
+                    break Err("Erro de leitura no pipe.");
+                }
+            }
+            if n == 0 {
+                break Err("Requisição vazia.");
+            }
+            let end = filled + n as usize;
+            if let Some(rel) = buf[filled..end].iter().position(|&b| b == b'\n') {
+                let line_end = filled + rel;
+                if line_end > MAX_MESSAGE_BYTES {
+                    break Err("Requisição excedeu 16 KB.");
+                }
+                break Ok(buf[..line_end].to_vec());
+            }
+            filled = end;
+        };
+        let _ = CloseHandle(ev);
+        result
+    }
+}
+
+fn write_all_overlapped(pipe: HANDLE, bytes: &[u8]) {
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return;
+        };
+        let mut ov = OVERLAPPED {
+            hEvent: ev,
+            ..Default::default()
+        };
+        let mut written = 0u32;
+        let res = WriteFile(pipe, Some(bytes), Some(&mut written), Some(&mut ov));
+        if res.is_err() && GetLastError() == ERROR_IO_PENDING {
+            if WaitForSingleObject(ev, PIPE_IO_TIMEOUT_MS) == WAIT_OBJECT_0 {
+                let _ = GetOverlappedResult(pipe, &ov, &mut written, false);
+            } else {
+                let _ = CancelIoEx(pipe, Some(&ov));
+            }
+        }
+        let _ = CloseHandle(ev);
+    }
+}
+
+fn handle_connection(pipe: HANDLE, state: &Arc<AppState>) {
+    let resp = match read_bounded_line(pipe) {
+        Err(msg) => AgentResponse::err(msg),
+        Ok(bytes) => match parse_and_dispatch(&bytes, state) {
+            Ok(r) => r,
+            Err(msg) => AgentResponse::err(msg),
+        },
+    };
+
+    if let Ok(mut out) = serde_json::to_vec(&resp) {
+        out.push(b'\n');
+        write_all_overlapped(pipe, &out);
+    }
+}
+
+pub fn parse_and_dispatch(bytes: &[u8], state: &Arc<AppState>) -> Result<AgentResponse, &'static str> {
+    if bytes.len() > MAX_MESSAGE_BYTES {
+        return Err("Requisição excedeu 16 KB.");
+    }
+    let req: AgentRequest = serde_json::from_slice(bytes).map_err(|_| "JSON inválido.")?;
+    Ok(dispatch(req, state))
+}
+
+fn dispatch(req: AgentRequest, state: &Arc<AppState>) -> AgentResponse {
+    match req.command.trim().to_ascii_lowercase().as_str() {
+        "ping" => AgentResponse::ok("pong"),
+        "status" => AgentResponse {
+            ok: true,
+            message: "ok".to_string(),
+            status: Some(collect_status(state)),
+            freed_bytes: 0,
+            data: None,
+        },
+        "purge-ram" => {
+            let (ok, freed, msg) = tweaks::purge_standby_ram();
+            AgentResponse {
+                ok,
+                message: msg,
+                status: None,
+                freed_bytes: freed,
+                data: None,
+            }
+        }
+        "overlay-show" => {
+            overlay::set_visible(state, true);
+            AgentResponse::ok("overlay-visible")
+        }
+        "overlay-hide" => {
+            overlay::set_visible(state, false);
+            AgentResponse::ok("overlay-hidden")
+        }
+        "overlay-update" => {
+            if let Some(args) = &req.args {
+                overlay::update_metrics(state, args);
+            }
+            AgentResponse::ok("overlay-updated")
+        }
+        "game-boost-start" => {
+            state.game_boost_active.store(true, Ordering::SeqCst);
+            let _ = tweaks::apply_allowlisted("timer_half_ms");
+            AgentResponse::ok("game-boost-active")
+        }
+        "game-boost-stop" => {
+            state.game_boost_active.store(false, Ordering::SeqCst);
+            let _ = tweaks::apply_allowlisted("timer_restore");
+            AgentResponse::ok("game-boost-stopped")
+        }
+        "nvme-health" => {
+            let logs = nvme::read_all_nvme_health();
+            let json = serde_json::to_string(&logs).unwrap_or_else(|_| "[]".to_string());
+            AgentResponse {
+                ok: true,
+                message: format!("{} unidade(s) NVMe lida(s).", logs.len()),
+                status: None,
+                freed_bytes: 0,
+                data: Some(json),
+            }
+        }
+        "nvml-sample" => {
+            let sample = nvml::sample_gpu();
+            let json = serde_json::to_string(&sample).unwrap_or_else(|_| "null".to_string());
+            AgentResponse {
+                ok: sample.is_some(),
+                message: if sample.is_some() { "ok" } else { "NVML indisponível" }.to_string(),
+                status: None,
+                freed_bytes: 0,
+                data: Some(json),
+            }
+        }
+        "apply-tweak" => {
+            let id = req
+                .args
+                .as_ref()
+                .and_then(|a| a.get("id"))
+                .map(String::as_str)
+                .unwrap_or("");
+            let (ok, msg) = tweaks::apply_allowlisted(id);
+            AgentResponse {
+                ok,
+                message: msg,
+                status: None,
+                freed_bytes: 0,
+                data: None,
+            }
+        }
+        "shutdown" => {
+            state.shutdown.store(true, Ordering::SeqCst);
+            overlay::request_close(state);
+            AgentResponse::ok("encerrando")
+        }
+        _ => AgentResponse::err("Comando desconhecido."),
+    }
+}
+
+fn collect_status(state: &Arc<AppState>) -> AgentStatusPayload {
+    let pid = std::process::id();
+    let (mut ws_mb, mut priv_mb) = (0u64, 0u64);
+    let (mut total_mb, mut avail_mb) = (0u64, 0u64);
+    unsafe {
+        let mut pmc = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb).is_ok() {
+            ws_mb = (pmc.WorkingSetSize as u64) >> 20;
+            priv_mb = (pmc.PagefileUsage as u64) >> 20;
+        }
+        let mut ms = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if GlobalMemoryStatusEx(&mut ms).is_ok() {
+            total_mb = ms.ullTotalPhys >> 20;
+            avail_mb = ms.ullAvailPhys >> 20;
+        }
+    }
+    AgentStatusPayload {
+        pid,
+        working_set_mb: ws_mb,
+        private_mb: priv_mb,
+        uptime_seconds: state.started_at.elapsed().as_secs(),
+        total_ram_mb: total_mb,
+        avail_ram_mb: avail_mb,
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_oversized_request_without_parsing() {
+        let state = AppState::new();
+        let huge = vec![b'a'; MAX_MESSAGE_BYTES + 1];
+        let err = parse_and_dispatch(&huge, &state).unwrap_err();
+        assert!(err.contains("16 KB"));
+    }
+
+    #[test]
+    fn reject_unknown_command_and_disallowed_tweak() {
+        let state = AppState::new();
+        let unknown = parse_and_dispatch(br#"{"command":"exec-shell"}"#, &state).unwrap();
+        assert!(!unknown.ok);
+
+        let bad_tweak =
+            parse_and_dispatch(br#"{"command":"apply-tweak","args":{"id":"reg_delete_all"}}"#, &state).unwrap();
+        assert!(!bad_tweak.ok);
+    }
+
+    #[test]
+    fn sddl_never_grants_everyone() {
+        let sddl = build_sddl_for_current_user(Some("S-1-5-21-1000"));
+        assert!(!sddl.contains("WD"));
+        assert!(sddl.contains("SY") && sddl.contains("BA") && sddl.contains("S-1-5-21-1000"));
+    }
+
+    #[test]
+    fn ping_and_status_succeed() {
+        let state = AppState::new();
+        let ping = parse_and_dispatch(br#"{"command":"ping"}"#, &state).unwrap();
+        assert!(ping.ok);
+        assert_eq!(ping.message, "pong");
+
+        let status = parse_and_dispatch(br#"{"command":"status"}"#, &state).unwrap();
+        assert!(status.ok);
+        assert_eq!(status.status.unwrap().version, "3.0.0");
+    }
+}

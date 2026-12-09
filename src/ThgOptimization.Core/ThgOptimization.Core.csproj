@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>ThgOptimization</RootNamespace>
+    <AssemblyName>ThgOptimization.Core</AssemblyName>
+    <Description>Motor de desempenho, segurança, diagnóstico e controle de hardware do tHg Optimization</Description>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UpdateRepo)' != ''">
+    <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="tHgOptimization" />
+    <InternalsVisibleTo Include="ThgOptimization.Avalonia" />
+    <InternalsVisibleTo Include="ThgOptimization.Tests" />
+    <InternalsVisibleTo Include="ThgOptimization.Avalonia.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.8" />
+    <PackageReference Include="Polly.Core" Version="8.4.2" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.2" />
+    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="10.0.2" />
+    <PackageReference Include="System.Management" Version="10.0.2" />
+  </ItemGroup>
+
+</Project>

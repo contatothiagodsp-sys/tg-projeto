@@ -1,0 +1,189 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
+             x:Class="ThgOptimization.Views.Pages.GamesPage">
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="18" MaxWidth="1360">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Jogos" Classes="PageTitle" />
+                    <TextBlock Text="GAME BOOST visual, biblioteca detectada, gargalo medido (PresentMon) e histórico de sessões" Classes="Muted" />
+                </StackPanel>
+                <Button Grid.Column="1" x:Name="BtnGamesOverlay" Classes="Subtle" Content="Overlay ao vivo" VerticalAlignment="Center" Click="BtnOverlay_Click" />
+            </Grid>
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="TabBoost" Classes="TabChip Active" Content="GAME BOOST &amp; Modo Jogo" Click="Tab_Click" />
+                <Button x:Name="TabLib" Classes="TabChip" Content="Biblioteca" Click="Tab_Click" />
+                <Button x:Name="TabPresentMon" Classes="TabChip" Content="Gargalo (PresentMon)" Click="Tab_Click" />
+                <Button x:Name="TabIntel" Classes="TabChip" Content="Histórico inteligente" Click="Tab_Click" />
+            </StackPanel>
+
+            <!-- Aba 1: GAME BOOST & Modo Jogo -->
+            <StackPanel x:Name="PanelBoost" Spacing="16">
+                <Border x:Name="GamesBoostCard" Classes="HeroCard">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="6" Margin="0,0,20,0">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <TextBlock Text="GAME BOOST" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
+                                <Border x:Name="GamesBoostBadge" Classes="Pill" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse x:Name="DotGamesBoost" Classes="ToneDot" Width="7" Height="7" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtGamesBoostState" Classes="ToneText" Text="DESLIGADO" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock x:Name="TxtGamesActiveGame"
+                                       Text="Desligado · clique para aplicar otimizações de sessão e monitorar seus jogos"
+                                       Classes="Muted"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                x:Name="BtnToggleBoost"
+                                Classes="Primary"
+                                Content="ATIVAR GAME BOOST"
+                                MinWidth="205"
+                                HorizontalContentAlignment="Center"
+                                VerticalAlignment="Center"
+                                Click="BtnToggleBoost_Click" />
+                    </Grid>
+                </Border>
+
+                <Grid ColumnDefinitions="*,*">
+                    <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="OTIMIZAÇÕES AUTOMATICAMENTE AO ABRIR UM JOGO" Classes="SectionTitle" />
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Plano de energia Alto Desempenho" FontWeight="SemiBold" />
+                                    <TextBlock Text="Mantém clock estável da CPU enquanto o jogo roda" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkPowerPlan" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Limpar RAM em espera ao abrir" FontWeight="SemiBold" />
+                                    <TextBlock Text="Libera cache parado antes da partida começar" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkCleanRam" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="ProBalance em segundo plano" FontWeight="SemiBold" />
+                                    <TextBlock Text="Reduz picos de processos paralelos para evitar engasgos" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkProBalance" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="EcoQoS em navegadores e Discord" FontWeight="SemiBold" />
+                                    <TextBlock Text="Segura apps abertos em núcleos eficientes" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkEcoQos" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Taxa máxima do monitor (Hz)" FontWeight="SemiBold" />
+                                    <TextBlock Text="Garante maior frequência disponível durante o jogo" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkMaxHz" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="SESSÃO, LATÊNCIA &amp; OVERLAY" Classes="SectionTitle" />
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Timer de 0,5 ms no jogo" FontWeight="SemiBold" />
+                                    <TextBlock Text="Aumenta precisão do agendador durante partidas" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkTimer" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Silenciar notificações do Windows" FontWeight="SemiBold" />
+                                    <TextBlock Text="Evita alertas roubando foco na tela cheia" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkQuiet" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Modo leve durante o jogo" FontWeight="SemiBold" />
+                                    <TextBlock Text="Pausa coletas pesadas e compacta memória" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkLightAgent" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Manter GAME BOOST após fechar" FontWeight="SemiBold" />
+                                    <TextBlock Text="Preserva ajustes aplicados ao encerrar o tHg" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkKeepBoost" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Spacing="2" Margin="0,0,12,0">
+                                    <TextBlock Text="Overlay em barra horizontal compacta" FontWeight="SemiBold" />
+                                    <TextBlock Text="Alterna entre cartão vertical e faixa no topo" Classes="Muted" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkBarOverlay" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </StackPanel>
+
+            <!-- Aba 2: Biblioteca -->
+            <Border x:Name="PanelLib" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="TxtLibCount" Text="Biblioteca de jogos instalada" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar lista" Click="BtnScanGames_Click" />
+                    </Grid>
+                    <UniformGrid x:Name="LibList" Columns="2" Margin="-6,0,-6,0" />
+                </StackPanel>
+            </Border>
+
+            <!-- Aba 3: PresentMon -->
+            <Border x:Name="PanelPresentMon" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="Medição profunda com Intel PresentMon 2.6.1 (DirectX, Vulkan e OpenGL)" Classes="SectionTitle" />
+                    <TextBlock Text="Baixa o PresentMon oficial (SHA-256 conferido) na primeira execução e mede GPU Busy, FPS real exibido, 1% low, latência e engasgos por 30 segundos no jogo aberto." Classes="Muted" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button x:Name="BtnMeasurePm" Classes="Primary" Content="MEDIR 30 s (JOGO ATIVO)" Click="BtnMeasurePm_Click" />
+                        <TextBlock x:Name="TxtPmStatus" Text="" VerticalAlignment="Center" Classes="Muted" />
+                    </StackPanel>
+                    <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14">
+                        <TextBlock x:Name="TxtPmResult" Text="Nenhuma captura realizada nesta sessão." FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Aba 4: Intelligence -->
+            <Border x:Name="PanelIntel" Classes="Card" IsVisible="False">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Últimas sessões e diagnósticos automáticos" Classes="SectionTitle" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar histórico" Click="BtnRefreshIntel_Click" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,*">
+                        <TextBlock Text="Linha do tempo recente (FPS e engasgos)" Classes="Muted" VerticalAlignment="Center" />
+                    </Grid>
+                    <ctrl:SessionTimelineControl x:Name="TimelineChart" Height="96" />
+                    <StackPanel x:Name="IntelList" Spacing="8" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

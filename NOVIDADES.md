@@ -1,3 +1,12 @@
+## tHg Optimization 3.0.0
+
+**Avalonia 11 MVVM, Agente Nativo em Rust (`ThgAgent.exe`), Lab A/B em PresentMon e Segurança Shield Gamer (3.0.0)**
+- **Separado em dois processos reais:** a interface gráfica (`tHgOptimization.exe` em Avalonia 11 + Skia MVVM) roda sem elevação de administrador (`asInvoker`), enquanto o residente em segundo plano e o overlay Direct2D/DirectComposition rodam no binário nativo em Rust `ThgAgent.exe` com Named Pipe autenticado por ACL (`\\.\pipe\tHgOptimization.Agent.v2`).
+- **Mais FPS de verdade, sem gambiarras:** camadas unificadas entre **Ajustes Permanentes do PC** e **GAME BOOST** 100% reversível ao fechar o jogo (EPP=0, `WlanBoost`, ProBalance, perfis de driver e EcoQoS seletivo mantendo Discord/Spotify/RGB ilesos).
+- **Lab A/B em PresentMon + Engine de Inteligência:** comparação real de Avg FPS, 1% Low, P99, GPU Busy e Display Latency com mínimo de 5 amostras e testes de memória/SIMD seguros para caches 3D V-Cache (256 MB).
+- **Sensores, Fans, NVMe S.M.A.R.T., RGB/LCD e DDU evoluídos:** leitura direta NVMe Log Page `0x02`, editor visual de curva de fan em Skia, sincronia PWM no Lian Li TL, estúdio LCD totalmente em SkiaSharp, integração RGB com OpenRGB/Razer/Aula e modo cirúrgico `--ddu` com renderização por software no Modo de Segurança.
+- **Código enxuto:** remoção do legado WPF, Maker/Arduino, dependências DirectX/D-Bus extras (`Vortice.*`, `Tmds.DBus.Protocol`) e `NistThreatGuardian`, substituído pelo **SHIELD Gamer** amigável com ganho real e cofre `AES-256-GCM`.
+
 ## tHg Optimization 2.5.1
 
 **Interface visual renovada, barra superior Fluent, estado visual do GAME BOOST e DDU fácil de encontrar (2.5.1)**

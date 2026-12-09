@@ -66,7 +66,7 @@ public class ProcessRunnerTests
         {
             try
             {
-                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+                SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
                 Assert.Contains("ok", SecurityAudit.Run("cmd.exe", "/c echo ok", 10_000).Output);
             }
             catch (Exception ex) { error = ex; }
@@ -85,7 +85,7 @@ public class ProcessRunnerTests
         {
             try
             {
-                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+                SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
                 Assert.Contains("ok", ProcessRunner.Run("cmd.exe", "/c echo ok", TimeSpan.FromSeconds(10)));
             }
             catch (Exception ex) { error = ex; }

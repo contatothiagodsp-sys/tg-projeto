@@ -1,5 +1,3 @@
-using System.Windows.Threading;
-
 namespace ThgOptimization.Tests;
 
 [Collection("FanControlGlobal")]
@@ -103,19 +101,25 @@ public class FanEngineTests
     [Fact]
     public async Task Loop_runs_alone_outside_any_dispatcher_and_stops_for_good()
     {
-        var firstStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var firstStep = new ManualResetEventSlim(false);
+        int ranOffThread = 0;
         int calls = 0;
+        int callerThreadId = Environment.CurrentManagedThreadId;
         var v = View("custom", "cpu", _ =>
         {
             Interlocked.Increment(ref calls);
-            firstStep.TrySetResult(Dispatcher.FromThread(Thread.CurrentThread) == null);
+            if (!firstStep.IsSet)
+            {
+                Volatile.Write(ref ranOffThread,
+                    Environment.CurrentManagedThreadId != callerThreadId && SynchronizationContext.Current == null ? 1 : 0);
+                firstStep.Set();
+            }
         });
         var e = new FanEngine(new Reads().Read, () => new FanSettings(), () => false, TimeSpan.FromMilliseconds(10));
         e.SetChannels(new[] { v });
         e.Start();
-        var finished = await Task.WhenAny(firstStep.Task, Task.Delay(TimeSpan.FromSeconds(10)));
-        Assert.Same(firstStep.Task, finished);
-        Assert.True(await firstStep.Task);
+        Assert.True(firstStep.Wait(TimeSpan.FromSeconds(10)));
+        Assert.Equal(1, Volatile.Read(ref ranOffThread));
         e.Stop(TimeSpan.FromSeconds(5));
         int atStop = Volatile.Read(ref calls);
         await Task.Delay(50);

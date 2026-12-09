@@ -24,7 +24,7 @@ public class OptimizerTrimTests
     [Fact]
     public void Trim_devolve_ao_windows_a_memoria_livre_do_coletor()
     {
-        string source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoText.Root, "NativeBuffer.cs"));
+        string source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoText.CoreRoot, "NativeBuffer.cs"));
         Assert.Contains("GCCollectionMode.Aggressive", source);
     }
 }

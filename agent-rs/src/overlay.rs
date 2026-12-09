@@ -1,0 +1,472 @@
+use crate::{nvml, AppState};
+use std::collections::HashMap;
+use std::ptr::null_mut;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
+use windows::core::{w, Interface};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    ID2D1RenderTarget, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGISurface, IDXGISwapChain1, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA,
+    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+    WM_APP, WM_DESTROY, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+const WM_APP_UPDATE: u32 = WM_APP + 1;
+const WM_APP_CLOSE: u32 = WM_APP + 2;
+const HOTKEY_TOGGLE_ID: i32 = 1;
+const TIMER_REFRESH_ID: usize = 1;
+const HUD_WIDTH: u32 = 340;
+const HUD_HEIGHT: u32 = 86;
+
+#[derive(Clone, Default)]
+pub struct OverlayMetrics {
+    pub visible: bool,
+    pub fps: f64,
+    pub low_1_fps: f64,
+    pub frametime_ms: f64,
+    pub gpu_temp_c: Option<f64>,
+    pub cpu_temp_c: Option<f64>,
+    pub game_name: String,
+}
+
+static GLOBAL_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
+
+pub fn spawn(state: Arc<AppState>) {
+    let _ = GLOBAL_STATE.set(Arc::clone(&state));
+    std::thread::Builder::new()
+        .name("thg-overlay".into())
+        .spawn(move || unsafe { run_overlay_thread(state) })
+        .ok();
+}
+
+pub fn set_visible(state: &Arc<AppState>, visible: bool) {
+    if let Ok(mut m) = state.overlay.lock() {
+        m.visible = visible;
+    }
+    notify_redraw(state);
+}
+
+pub fn update_metrics(state: &Arc<AppState>, args: &HashMap<String, String>) {
+    if let Ok(mut m) = state.overlay.lock() {
+        if let Some(v) = args.get("fps").and_then(|s| s.parse::<f64>().ok()) {
+            m.fps = v;
+        }
+        if let Some(v) = args.get("low1").and_then(|s| s.parse::<f64>().ok()) {
+            m.low_1_fps = v;
+        }
+        if let Some(v) = args.get("frametime").and_then(|s| s.parse::<f64>().ok()) {
+            m.frametime_ms = v;
+        }
+        if let Some(v) = args.get("gpuTemp").and_then(|s| s.parse::<f64>().ok()) {
+            m.gpu_temp_c = Some(v);
+        }
+        if let Some(v) = args.get("cpuTemp").and_then(|s| s.parse::<f64>().ok()) {
+            m.cpu_temp_c = Some(v);
+        }
+        if let Some(v) = args.get("game") {
+            m.game_name = v.clone();
+        }
+    }
+    notify_redraw(state);
+}
+
+pub fn request_close(state: &Arc<AppState>) {
+    let raw = state.overlay_hwnd.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WM_APP_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn notify_redraw(state: &Arc<AppState>) {
+    let raw = state.overlay_hwnd.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WM_APP_UPDATE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+struct DCompRenderer {
+    _d3d: ID3D11Device,
+    swap_chain: IDXGISwapChain1,
+    _d2d_device: ID2D1Device,
+    d2d_ctx: ID2D1DeviceContext,
+    rt: ID2D1RenderTarget,
+    _target_bmp: ID2D1Bitmap1,
+    _dcomp_dev: IDCompositionDevice,
+    _dcomp_target: IDCompositionTarget,
+    text_fmt: IDWriteTextFormat,
+}
+
+impl DCompRenderer {
+    unsafe fn init(hwnd: HWND) -> windows::core::Result<Self> {
+        let mut d3d = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HINSTANCE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d3d),
+            None,
+            None,
+        )?;
+        let d3d = d3d.unwrap();
+        let dxgi_dev: IDXGIDevice = d3d.cast()?;
+        let adapter = dxgi_dev.GetAdapter()?;
+        let dxgi_factory: windows::Win32::Graphics::Dxgi::IDXGIFactory2 = adapter.GetParent()?;
+
+        let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: HUD_WIDTH,
+            Height: HUD_HEIGHT,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        let swap_chain = dxgi_factory.CreateSwapChainForComposition(&dxgi_dev, &sc_desc, None)?;
+
+        let d2d_factory: ID2D1Factory1 =
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let d2d_device = d2d_factory.CreateDevice(&dxgi_dev)?;
+        let d2d_ctx = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+
+        let surface: IDXGISurface = swap_chain.GetBuffer(0)?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let target_bmp = d2d_ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        d2d_ctx.SetTarget(&target_bmp);
+        let rt: ID2D1RenderTarget = d2d_ctx.cast()?;
+
+        let dcomp_dev: IDCompositionDevice = DCompositionCreateDevice(&dxgi_dev)?;
+        let dcomp_target = dcomp_dev.CreateTargetForHwnd(hwnd, true)?;
+        let visual: IDCompositionVisual = dcomp_dev.CreateVisual()?;
+        visual.SetContent(&swap_chain)?;
+        dcomp_target.SetRoot(&visual)?;
+        dcomp_dev.Commit()?;
+
+        let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let text_fmt = dwrite.CreateTextFormat(
+            w!("Segoe UI"),
+            None,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            13.0,
+            w!("pt-BR"),
+        )?;
+
+        Ok(Self {
+            _d3d: d3d,
+            swap_chain,
+            _d2d_device: d2d_device,
+            d2d_ctx,
+            rt,
+            _target_bmp: target_bmp,
+            _dcomp_dev: dcomp_dev,
+            _dcomp_target: dcomp_target,
+            text_fmt,
+        })
+    }
+
+    unsafe fn render(&self, m: &OverlayMetrics) {
+        self.d2d_ctx.BeginDraw();
+        self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }));
+
+        if let Ok(bg_brush) = self.rt.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: 0.07,
+                g: 0.09,
+                b: 0.13,
+                a: 0.86,
+            },
+            None,
+        ) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: 4.0,
+                    top: 4.0,
+                    right: (HUD_WIDTH - 4) as f32,
+                    bottom: (HUD_HEIGHT - 4) as f32,
+                },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            };
+            self.rt.FillRoundedRectangle(&rr, &bg_brush);
+        }
+
+        if let Ok(fg_brush) = self.rt.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: 0.94,
+                g: 0.97,
+                b: 1.0,
+                a: 1.0,
+            },
+            None,
+        ) {
+            let cpu_s = m
+                .cpu_temp_c
+                .map(|t| format!(" · CPU {t:.0}°C"))
+                .unwrap_or_default();
+            let gpu_s = m
+                .gpu_temp_c
+                .map(|t| format!(" · GPU {t:.0}°C"))
+                .unwrap_or_default();
+            let title = if m.game_name.is_empty() {
+                "tHg HUD"
+            } else {
+                m.game_name.as_str()
+            };
+            let text = format!(
+                "{title}\nFPS {:.0} · 1% Low {:.0} · {:.1} ms{cpu_s}{gpu_s}",
+                m.fps, m.low_1_fps, m.frametime_ms
+            );
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let layout_rect = D2D_RECT_F {
+                left: 16.0,
+                top: 14.0,
+                right: (HUD_WIDTH - 16) as f32,
+                bottom: (HUD_HEIGHT - 12) as f32,
+            };
+            self.rt.DrawText(
+                &wide,
+                &self.text_fmt,
+                &layout_rect,
+                &fg_brush,
+                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+
+        let _ = self.d2d_ctx.EndDraw(None, None);
+        let _ = self.swap_chain.Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
+    }
+}
+
+struct WindowCtx {
+    state: Arc<AppState>,
+    renderer: Option<DCompRenderer>,
+}
+
+unsafe fn run_overlay_thread(state: Arc<AppState>) {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    let cls_name = w!("tHgOverlayDCompClass");
+
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinst.into(),
+        hbrBackground: HBRUSH(null_mut()),
+        lpszClassName: cls_name,
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+
+    let ex_style =
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    let Ok(hwnd) = CreateWindowExW(
+        ex_style,
+        cls_name,
+        w!("tHg HUD"),
+        WS_POPUP,
+        24,
+        24,
+        HUD_WIDTH as i32,
+        HUD_HEIGHT as i32,
+        None,
+        None,
+        hinst,
+        None,
+    ) else {
+        CoUninitialize();
+        return;
+    };
+
+    position_on_active_monitor(hwnd);
+    let renderer = DCompRenderer::init(hwnd).ok();
+    let ctx = Box::into_raw(Box::new(WindowCtx {
+        state: Arc::clone(&state),
+        renderer,
+    }));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx as isize);
+    state.overlay_hwnd.store(hwnd.0 as isize, Ordering::Release);
+
+    let _ = RegisterHotKey(
+        hwnd,
+        HOTKEY_TOGGLE_ID,
+        MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+        b'O' as u32,
+    );
+    let _ = SetTimer(hwnd, TIMER_REFRESH_ID, 1000, None);
+
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).into() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
+    state.overlay_hwnd.store(0, Ordering::Release);
+    let _ = Box::from_raw(ctx);
+    CoUninitialize();
+}
+
+unsafe fn position_on_active_monitor(hwnd: HWND) {
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(mon, &mut mi).into() {
+        let rc: RECT = mi.rcWork;
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            rc.left + 20,
+            rc.top + 20,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE_ID => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+            if !ptr.is_null() {
+                let ctx = &*ptr;
+                if let Ok(mut m) = ctx.state.overlay.lock() {
+                    m.visible = !m.visible;
+                }
+                let _ = PostMessageW(hwnd, WM_APP_UPDATE, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_APP_UPDATE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+            if !ptr.is_null() {
+                let ctx = &*ptr;
+                if let Ok(m) = ctx.state.overlay.lock().map(|g| g.clone()) {
+                    if m.visible {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        if let Some(r) = &ctx.renderer {
+                            r.render(&m);
+                        }
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_REFRESH_ID => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+            if !ptr.is_null() {
+                let ctx = &*ptr;
+                let visible = ctx.state.overlay.lock().map(|g| g.visible).unwrap_or(false);
+                if visible {
+                    if let Some(sample) = nvml::sample_gpu() {
+                        if let Some(temp) = sample.temp_c {
+                            if let Ok(mut m) = ctx.state.overlay.lock() {
+                                m.gpu_temp_c = Some(temp as f64);
+                            }
+                            if let Ok(m) = ctx.state.overlay.lock().map(|g| g.clone()) {
+                                if let Some(r) = &ctx.renderer {
+                                    r.render(&m);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

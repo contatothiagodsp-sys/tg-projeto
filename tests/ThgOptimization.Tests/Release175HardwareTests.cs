@@ -96,10 +96,10 @@ public class LcdPortConflictTests
     public void Port_lock_is_recognized_and_other_errors_are_not()
     {
         var locked = new LcdPortLockedException("COM1", new[] { "a" });
-        Assert.Same(locked, MainWindow.AsPortLock(locked, "COM1", () => throw new InvalidOperationException("não deveria consultar")));
-        var plain = MainWindow.AsPortLock(new UnauthorizedAccessException(), "COM2", () => new[] { "TURZX" });
+        Assert.Same(locked, LcdPortOpener.AsPortLock(locked, "COM1", () => throw new InvalidOperationException("não deveria consultar")));
+        var plain = LcdPortOpener.AsPortLock(new UnauthorizedAccessException(), "COM2", () => new[] { "TURZX" });
         Assert.Equal(("COM2", "TURZX"), (plain!.PortName, plain.ConflictingProcesses[0]));
-        Assert.Null(MainWindow.AsPortLock(new IOException(), "COM2", () => new[] { "x" }));
+        Assert.Null(LcdPortOpener.AsPortLock(new IOException(), "COM2", () => new[] { "x" }));
     }
 }
 
@@ -407,7 +407,7 @@ public class SilentDriverInstallerTests : IDisposable
             new() { Vendor = "Intel", DownloadUrl = "https://b", Installed = "1", Latest = "2", GpuName = "sem automático" },
             new() { Vendor = "AMD", DownloadUrl = "", Installed = "1", Latest = "2", GpuName = "sem link" },
         };
-        Assert.Equal(new[] { "novo", "amd" }, MainWindow.DriversToInstall(gpus).Select(g => g.GpuName));
+        Assert.Equal(new[] { "novo", "amd" }, GpuDriverStatus.DriversToInstall(gpus).Select(g => g.GpuName));
     }
 }
 

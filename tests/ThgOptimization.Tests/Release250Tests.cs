@@ -51,14 +51,15 @@ public class Release250Tests : IDisposable
         int versionedIdx = publicar.IndexOf("dist/tHgOptimization-Setup-$env:APPVER.exe", StringComparison.Ordinal);
         int fixedIdx = publicar.IndexOf("'dist/tHgOptimization-Setup.exe'", StringComparison.Ordinal);
         Assert.True(versionedIdx >= 0 && fixedIdx > versionedIdx);
-        Assert.Contains("AvaloniaApp/ThgOptimization.Avalonia.csproj", publicar);
-        Assert.Contains("Agent/ThgOptimization.Agent.csproj", publicar);
+        Assert.Contains("src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj", publicar);
+        Assert.Contains("agent-rs/Cargo.toml", publicar);
+        Assert.Contains("Directory.Build.props", publicar);
         Assert.Contains("ThgOptimization.Avalonia.Tests.csproj", publicar);
         Assert.Contains("\"/DSourceDir=..\\dist-app\"", publicar);
 
         string instalador = File.ReadAllText(Path.Combine(RepoText.Root, ".github", "workflows", "instalador.yml"));
         Assert.Contains("installer/tHgOptimization.iss", instalador);
-        Assert.Contains("AvaloniaApp/ThgOptimization.Avalonia.csproj", instalador);
+        Assert.Contains("src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj", instalador);
         Assert.Contains("ThgAgent.exe", instalador);
     }
 

@@ -2,6 +2,17 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.0.0] - 2026-12-08
+
+### Arquitetura v3.0: Avalonia 11 MVVM, Agente Rust Nativo, Segurança e Motor FPS Real
+- **UI Avalonia 11 MVVM sem elevação + Daemon Rust Nativo (`src/ThgOptimization.Avalonia/`, `agent-rs/`):** migração completa para interface Skia + MVVM com bindings compilados (`MainViewModel`, `HardwareViewModel`), `ServiceCollection` DI, `UiGuard` global e `VirtualizingStackPanel` para sensores ao vivo (`HardwarePage`). A UI roda sem privilégios elevados (`asInvoker`) e delega o loop residente e o overlay Direct2D/DirectComposition para `ThgAgent.exe` (Rust nativo, ~0,35 MB em Release) via Named Pipe protegido (`\\.\pipe\tHgOptimization.Agent.v2`, `FirstPipeInstance`, SDDL DACL e limite de leitura).
+- **Remoção completa de código legado e pacotes incompatíveis:** removidos WPF, Arduino/Maker (`Drivers/`, drivers seriais), `NistThreatGuardian`, `Vortice.*`, `Tmds.DBus.Protocol` e WinRT (`Microsoft.Windows.SDK.NET.dll`); gráficos migrados para controles Skia nativos (`FanCurveEditorControl`, `FrametimeChartControl`, `SessionTimelineControl`, `LcdStudio`).
+- **Ajustes Permanentes × Sessão GAME BOOST 100% reversível e Shield Gamer:** camadas unificadas entre ajustes permanentes do PC e sessão de jogo temporária (EPP=0, `WlanBoost`, EcoQoS fora de Discord/Spotify, ProBalance, perfis de driver). Adicionado Shield Gamer amigável (`SecurityShield`), `ProcessPolicyDb` unificado e suporte a 7 lojas em `GameLibrary` (incluindo Xbox/Game Pass e Riot Client).
+- **Sensores, Fans, NVMe SMART direto, Lab A/B PresentMon, RGB/LCD e DDU cirúrgico:** polling centralizado com cache de 800 ms para fans (`FanEngine`), restauração MB PWM Sync no Lian Li TL, leitura direta NVMe S.M.A.R.T. Log Page `0x02` via IOCTL `0x002D1400`, Lab A/B em PresentMon real (`n >= 5` e buffer de 256 MB seguro para chips X3D), suporte aprimorado a GPU Blackwell / RDNA / Strix Halo / Arrow Lake e modo `--ddu` com renderização por software no Modo de Segurança.
+- **Cofre `AES-256-GCM` e ciclo de vida:** AAD consistente para backups (`settings.json` / `intelligence.json`), lock cross-process por `Mutex` nomeado, fechamento limpo quando `CloseToTray = false`, atributos DWM do Windows 11 e atualização automática de `WM_DEVICECHANGE` para periféricos/discos.
+- **CI/CD, Instalador e Documentação:** versão centralizada em `Directory.Build.props`, workflows GitHub Actions (`build`, `publicar`, `instalador`, `medir`), `publicar.bat`, `GERAR-INSTALADOR.bat` (`/DSourceDir=..\dist-app`) e `installer/tHgOptimization.iss` (Tarefa Agendada elevada `tHg Optimization Agent` sem UAC) atualizados para Rust `agent-rs` + `src/ThgOptimization.Avalonia` com `PublishReadyToRun`.
+- **Integração completa UI × Daemon Rust (`MainWindow`, `AgentIpc`, `DiskHealth`):** `--parent-pid` em `ThgAgent.exe`, roteamento direto do overlay Direct2D/DirectComposition via pipe v2 (com fallback Avalonia e atualização autônoma NVML por timer), allowlist ampliada (`power_high_perf`, `power_balanced`, `flush_dns`) e leitura NVMe S.M.A.R.T. via daemon quando a UI roda sem elevação.
+
 ## [2.5.1] - 2026-12-08
 
 ### Experiência visual limpa, barra Fluent integrada e DDU em destaque

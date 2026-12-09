@@ -109,15 +109,14 @@ public class LightOrderResolutionTests
     }
 
     [Fact]
-    public void Vm_shows_where_the_decision_came_from()
+    public void Decision_metadata_reports_confidence_and_manual_override()
     {
         var auto = ColorOrderAuto.Effective(Meta(name: "ASUS ROG STRIX · Aura Addressable 1", type: "motherboard", kind: LightZoneKind.Linear), autoOrder: true);
-        var vm = new LightDeviceVm { DefaultOrder = auto.Order.ToString(), Automatic = auto, Order = auto.Order.ToString() };
-        Assert.Equal("GRB · regra ASUS", vm.OrderText);
-        Assert.Equal(System.Windows.Visibility.Visible, vm.ColorTestVisibility);
-        vm.Order = "RGB";
-        Assert.Equal("RGB · manual", vm.OrderText);
-        Assert.Equal(System.Windows.Visibility.Collapsed, vm.ColorTestVisibility);
+        Assert.Equal(LightChannelOrder.GRB, auto.Order);
+        Assert.True(ColorOrderAuto.NeedsColorTest(auto.Confidence));
+        var manual = ColorOrderAuto.Effective(Meta(name: "ASUS ROG STRIX · Aura Addressable 1", type: "motherboard", kind: LightZoneKind.Linear), autoOrder: true, manual: "RGB");
+        Assert.Equal(LightChannelOrder.RGB, manual.Order);
+        Assert.Equal("manual", manual.Source);
     }
 
     [Fact]
@@ -249,9 +248,8 @@ public class LightOrderResolutionTests
         var header = Meta(type: "ledstrip", kind: LightZoneKind.Linear);
         var auto = ColorOrderAuto.Effective(header, autoOrder: true);
         var effective = ColorOrderAuto.Effective(header, autoOrder: true, manual: "BGR");
-        var vm = new LightDeviceVm { DefaultOrder = auto.Order.ToString(), Automatic = auto, Order = effective.Order.ToString() };
-        Assert.Equal("BGR · manual", vm.OrderText);
-        Assert.True(vm.IsManual);
+        Assert.Equal(LightChannelOrder.BGR, effective.Order);
+        Assert.Equal("manual", effective.Source);
     }
 
     // ---------------- protocolo HID do hub Lian Li ----------------
@@ -364,11 +362,6 @@ public class LightOrderResolutionTests
     public void Mapper_is_a_single_shared_instance_per_order()
     {
         Assert.Same(LightChannelMapper.For(LightChannelOrder.GRB), LightChannelMapper.For(LightChannelOrder.GRB));
-        var vm = new LightDeviceVm { Order = "GRB" };
-        var first = vm.Mapper;
-        Assert.Same(first, vm.Mapper);
-        vm.Order = "GRB";
-        Assert.Same(first, vm.Mapper);
     }
 
     [Fact]
@@ -393,7 +386,7 @@ public class LightOrderResolutionTests
     [InlineData(500, 33.3)] // nunca acima de 30 por segundo, mesmo com o arquivo editado
     public void Light_interval_is_capped_at_30_per_second(int fps, double ms)
     {
-        Assert.Equal(ms, MainWindow.LightFrameInterval(fps).TotalMilliseconds, 0);
+        Assert.Equal(ms, LightPump.LightFrameInterval(fps).TotalMilliseconds, 0);
     }
 }
 

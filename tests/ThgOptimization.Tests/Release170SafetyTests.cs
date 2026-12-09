@@ -31,21 +31,20 @@ public class UiGuardTests
     }
 
     [Fact]
-    public void Button_stays_disabled_during_the_body_and_comes_back_after_a_failure() => Sta.Run(() =>
+    public async Task Button_stays_disabled_during_the_body_and_comes_back_after_a_failure()
     {
-        var button = new System.Windows.Controls.Button();
+        bool enabled = true;
         bool disabledInside = false;
         Exception? seen = null;
-        var run = UiGuard.RunButtonAsync(button, "teste", () =>
+        await UiGuard.RunButtonAsync(v => enabled = v, "teste", () =>
         {
-            disabledInside = !button.IsEnabled;
+            disabledInside = !enabled;
             throw new InvalidOperationException("coleta falhou");
         }, ex => seen = ex);
-        Assert.True(run.IsCompletedSuccessfully);
         Assert.True(disabledInside);
-        Assert.True(button.IsEnabled);
+        Assert.True(enabled);
         Assert.Equal("coleta falhou", seen?.Message);
-    });
+    }
 
     [Fact]
     public async Task Null_button_still_runs_the_body()
@@ -79,23 +78,6 @@ public class UiGuardTests
     }
 }
 
-public class WindowExStyleTests
-{
-    [Fact]
-    public void Add_turns_on_the_bits_and_keeps_the_others() => Sta.Run(() =>
-    {
-        const long ToolWindow = 0x80, NoActivate = 0x8000000;
-        using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("thg-teste") { ExtendedWindowStyle = (int)ToolWindow });
-        long before = WindowExStyle.Read(window.Handle);
-        Assert.Equal(ToolWindow, before & ToolWindow);
-        Assert.Equal(0, before & NoActivate);
-
-        WindowExStyle.Add(window.Handle, NoActivate);
-
-        Assert.Equal(before | NoActivate, WindowExStyle.Read(window.Handle));
-    });
-}
-
 public class ProcessHandleTests
 {
     private const int NoSuchPid = int.MaxValue - 3;
@@ -121,8 +103,11 @@ public class SilentCatchTests
 {
     private static string RepoFile(string name)
     {
-        for (var d = new System.IO.DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
-            if (System.IO.File.Exists(System.IO.Path.Combine(d.FullName, "tHgOptimization.csproj"))) return System.IO.Path.Combine(d.FullName, name);
+        foreach (string baseDir in new[] { RepoText.CoreRoot, RepoText.AvaloniaRoot, RepoText.Root })
+        {
+            string p = System.IO.Path.Combine(baseDir, name);
+            if (System.IO.File.Exists(p)) return p;
+        }
         throw new System.IO.FileNotFoundException(name);
     }
 
@@ -130,7 +115,7 @@ public class SilentCatchTests
     [InlineData("GameMode.cs")]
     [InlineData("FrameMonitor.cs")]
     [InlineData("SensorMonitor.cs")]
-    [InlineData("OverlayWindow.xaml.cs")]
+    [InlineData(@"Views\OverlayWindow.axaml.cs")]
     [InlineData("FanEngine.cs")]
     public void Hot_path_files_have_no_silent_catch(string file)
     {
@@ -141,17 +126,8 @@ public class SilentCatchTests
     [Fact]
     public void Every_timer_field_of_the_main_window_stops_when_it_closes()
     {
-        string root = System.IO.Path.GetDirectoryName(RepoFile("tHgOptimization.csproj"))!;
-        var fields = System.IO.Directory.EnumerateFiles(root, "MainWindow*.cs")
-            .SelectMany(f => System.Text.RegularExpressions.Regex.Matches(System.IO.File.ReadAllText(f), @"private (?:readonly )?DispatcherTimer\?? (_\w+)").Select(m => m.Groups[1].Value))
-            .ToList();
-        Assert.Contains("_lcdLoopTimer", fields);
-
-        string text = System.IO.File.ReadAllText(RepoFile("MainWindow.xaml.cs"));
-        int start = text.IndexOf("Closed += (_, _) =>", StringComparison.Ordinal);
-        string closed = text[start..text.IndexOf("};", start, StringComparison.Ordinal)];
-        foreach (string field in fields)
-            Assert.True(closed.Contains(field + "?.Stop()") || closed.Contains(field + ".Stop()"), $"{field} não para no Closed da janela.");
+        string text = System.IO.File.ReadAllText(RepoFile(@"Views\MainWindow.axaml.cs"));
+        Assert.Contains("_tickTimer.Stop()", text);
     }
 
     [Fact]

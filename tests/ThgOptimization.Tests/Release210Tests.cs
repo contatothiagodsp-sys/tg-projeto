@@ -1,14 +1,11 @@
 using System.IO;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Markup;
 using ThgOptimization.Core.Benchmark;
 using ThgOptimization.Core.Intelligence;
 using ThgOptimization.Infrastructure.Intelligence;
 
 namespace ThgOptimization.Tests;
 
-[Collection(WpfCollection.Name)]
 public class Release210Tests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "thg-210-" + Guid.NewGuid().ToString("N"));
@@ -246,29 +243,5 @@ public class Release210Tests : IDisposable
         Assert.Equal("", t.AppliedBadge);
         t.IsOn = true;
         Assert.Equal("APLICADO", t.AppliedBadge);
-    }
-
-    [Fact]
-    public void Main_window_and_overlay_xaml_contain_210_controls()
-    {
-        XamlSmokeTests.OnSta(() =>
-        {
-            XamlSmokeTests.EnsureTheme();
-            var context = new ParserContext { BaseUri = new Uri("pack://application:,,,/tHgOptimization;component/") };
-            string mainPath = Path.Combine(RepoText.Root, "MainWindow.xaml");
-            var win = (Window)XamlReader.Parse(XamlSmokeTests.Loose(File.ReadAllText(mainPath)), context);
-            foreach (string name in new[]
-            {
-                "DashIntelScorePill", "DashIntelScore", "BtnDashIntelEnable",
-                "LabDistChart", "HistoryTrackLoad", "HistoryTrackMem", "HistoryTrackNet",
-                "HistoryCompareCombo", "HistoryCompareText", "OvLayoutPanel", "SetThemeObsidian"
-            })
-                Assert.NotNull(win.FindName(name));
-
-            var overlay = new OverlayWindow();
-            overlay.LayoutMode = "bar";
-            overlay.Update(null, Array.Empty<OverlayLine>(), new HashSet<string> { "fps" }, null);
-            overlay.Close();
-        });
     }
 }

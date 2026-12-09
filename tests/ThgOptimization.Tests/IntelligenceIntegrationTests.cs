@@ -329,38 +329,6 @@ public class IntelligenceIntegrationTests : IDisposable
     }
 
     [Fact]
-    public void Every_destination_of_a_recommendation_is_a_real_page_or_a_settings_uri()
-    {
-        string xaml = File.ReadAllText(Path.Combine(RepoText.Root, "MainWindow.xaml"));
-        foreach (string destination in Destinations.All)
-        {
-            Assert.NotEmpty(Destinations.Label(destination));
-            if (destination.StartsWith("page:", StringComparison.Ordinal)) Assert.Contains($"x:Name=\"{destination[5..]}\"", xaml);
-            else Assert.StartsWith("uri:ms-settings:", destination);
-        }
-    }
-
-    [Fact]
-    public void Intelligence_pages_are_wired_into_navigation()
-    {
-        string xaml = File.ReadAllText(Path.Combine(RepoText.Root, "MainWindow.xaml"));
-        string areas = File.ReadAllText(Path.Combine(RepoText.Root, "MainWindow.Areas.cs"));
-        string window = File.ReadAllText(Path.Combine(RepoText.Root, "MainWindow.xaml.cs"));
-        string code = File.ReadAllText(Path.Combine(RepoText.Root, "MainWindow.Intelligence.cs"));
-        foreach (string page in new[] { "PageIntel", "PageIntelGames", "PageIntelPc" })
-        {
-            Assert.Contains($"x:Name=\"{page}\"", xaml);
-            Assert.Contains($"Tag=\"{page}\"", xaml);
-            Assert.Contains($"new AreaTab(\"{page}\"", areas);
-            Assert.Contains($"case \"{page}\":", window);
-        }
-        // Todo manipulador citado no XAML das páginas novas existe no código: nenhum botão sem função.
-        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(xaml, @"Click=""((?:BtnIntel|Intel|BtnDashIntel)\w*)"""))
-            Assert.Contains($"void {m.Groups[1].Value}(", code);
-        Assert.Contains("SelectionChanged=\"IntelGameList_SelectionChanged\"", xaml);
-    }
-
-    [Fact]
     public void Real_overclock_stays_disabled()
     {
         Assert.False(Core.Oc.OcGate.RealHardwareEnabled);

@@ -31,16 +31,19 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Instalar Rust (ThgAgent daemon)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Versão
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          [xml]$p = Get-Content tHgOptimization.csproj
+          [xml]$p = Get-Content Directory.Build.props
           $ver = ($p.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
           $publicar = 'true'
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            if ($env:GITHUB_REF_NAME.TrimStart('v') -ne $ver) { throw "A tag $env:GITHUB_REF_NAME difere da versão $ver do .csproj." }
+            if ($env:GITHUB_REF_NAME.TrimStart('v') -ne $ver) { throw "A tag $env:GITHUB_REF_NAME difere da versão $ver de Directory.Build.props." }
           } else {
             $atual = gh release view latest --json name --jq .name 2>$null
             $global:LASTEXITCODE = 0  # na primeira vez a release ainda não existe
@@ -49,6 +52,14 @@ jobs:
           "APPVER=$ver" >> $env:GITHUB_ENV
           "PUBLICAR=$publicar" >> $env:GITHUB_ENV
           Write-Host "Versão: $ver · publicar: $publicar"
+
+      - name: Testar e compilar Rust daemon (ThgAgent.exe)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path agent-rs/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path agent-rs/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # O build.yml não roda na main: é aqui que um teste quebrado impede a release (e o auto-update) de sair.
       - name: Testar
@@ -92,17 +103,15 @@ jobs:
 
       - name: Publicar (Avalonia 11 arquivo único portátil, com o .NET embutido)
         if: ${{ env.PUBLICAR == 'true' }}
-        run: dotnet publish AvaloniaApp/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:Version=${{ env.APPVER }} -p:UpdateRepo=${{ github.repository }} -o dist -nologo
+        run: dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:Version=${{ env.APPVER }} -p:UpdateRepo=${{ github.repository }} -o dist -nologo
 
-      - name: Publicar versão instalada (Avalonia 11 sem auto-extração) e Agente
+      - name: Publicar versão instalada (Avalonia 11 sem auto-extração) e Rust ThgAgent
         if: ${{ env.PUBLICAR == 'true' }}
         shell: pwsh
         run: |
-          dotnet publish AvaloniaApp/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -p:Version=${{ env.APPVER }} -p:UpdateRepo=${{ github.repository }} -o dist-app -nologo
+          dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -p:Version=${{ env.APPVER }} -p:UpdateRepo=${{ github.repository }} -o dist-app -nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet publish Agent/ThgOptimization.Agent.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=None -p:Version=${{ env.APPVER }} -o dist-agent -nologo
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item dist-agent\ThgAgent.exe dist-app\ThgAgent.exe -Force
+          Copy-Item agent-rs\target\release\ThgAgent.exe dist-app\ThgAgent.exe -Force
 
       # Assinatura de código (opcional): só roda se os segredos SIGN_PFX_BASE64 (certificado .pfx em base64) e
       # SIGN_PFX_PASSWORD existirem no repositório. Com o app assinado, ele só aceita atualizações do mesmo emissor.
@@ -189,7 +198,7 @@ jobs:
         run: |
           dotnet tool install --global CycloneDX
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet-CycloneDX tHgOptimization.csproj -o sbom -fn tHgOptimization-sbom.json -F Json
+          dotnet-CycloneDX src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -o sbom -fn tHgOptimization-sbom.json -F Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "SBOM bytes=$((Get-Item sbom\tHgOptimization-sbom.json).Length) sha256=$((Get-FileHash sbom\tHgOptimization-sbom.json -Algorithm SHA256).Hash)"
 

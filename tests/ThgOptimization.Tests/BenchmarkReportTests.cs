@@ -1,19 +1,19 @@
 using System.IO;
 using ThgOptimization.Core.Benchmark;
-using ThgOptimization.Views;
 
 namespace ThgOptimization.Tests;
 
-[Collection(WpfCollection.Name)]
 public class BenchmarkReportTests
 {
-    private static AbComparison Result(string labelA = "Padrão", string labelB = "XMP") =>
-        FrametimeChartTests.Sample() with
+    private static AbComparison Result(string labelA = "Padrão", string labelB = "XMP")
+    {
+        var a = new BenchmarkSession("CS2", labelA, new DateTime(2026, 11, 3, 20, 15, 30), 120, 90, 75, 11.1, 0.2, 8.3, 6000, 1, null) { P95Ms = 9.5, P999Ms = 15.0 };
+        var b = new BenchmarkSession("CS2", labelB, new DateTime(2026, 11, 3, 20, 20, 30), 145, 112, 95, 8.9, 0.1, 6.8, 7200, 0, null) { P95Ms = 7.8, P999Ms = 11.5 };
+        return FrameTimeStatistics.Compare(new[] { a, a, a }, new[] { b, b, b }, aIsBaseline: true) with
         {
             ComparedAt = new DateTime(2026, 11, 3, 20, 15, 30),
-            A = FrametimeChartTests.Sample().A with { ConfigLabel = labelA },
-            B = FrametimeChartTests.Sample().B with { ConfigLabel = labelB },
         };
+    }
 
     [Fact]
     public void Html_has_every_metric_the_verdict_and_the_colors()
@@ -70,17 +70,5 @@ public class BenchmarkReportTests
     public void Default_folder_is_in_documents()
     {
         Assert.EndsWith(Path.Combine("tHgOptimization", "BenchLab"), BenchmarkReport.Folder);
-    }
-
-    [Fact]
-    public void Chart_renders_off_screen_to_a_png()
-    {
-        Sta.Run(() =>
-        {
-            FrametimeChartTests.EnsureTheme();
-            byte[] png = FrametimeCompareChart.RenderPng(Result(), FrametimeChartTests.Curve(7, 1), FrametimeChartTests.Curve(6, 2));
-            Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, png.Take(4));
-            Assert.True(png.Length > 5000);
-        });
     }
 }

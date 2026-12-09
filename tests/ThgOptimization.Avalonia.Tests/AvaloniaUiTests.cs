@@ -4,7 +4,10 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.LogicalTree;
+using Avalonia.Threading;
+using LibreHardwareMonitor.Hardware;
 using ThgOptimization.Services;
+using ThgOptimization.ViewModels;
 using ThgOptimization.Views;
 using ThgOptimization.Views.Controls;
 using ThgOptimization.Views.Pages;
@@ -122,6 +125,11 @@ public sealed class AvaloniaUiTests
 
             var all = win.FilterSearch("");
             Assert.True(all.Count >= 9);
+
+            Assert.Empty(win.FilterSearch("nist"));
+            Assert.Empty(win.FilterSearch("arduino"));
+            Assert.Contains("Peripherals", win.FilterSearch("rgb"));
+            Assert.Contains("Hardware", win.FilterSearch("nvme"));
         }
         finally
         {
@@ -209,7 +217,7 @@ public sealed class AvaloniaUiTests
             Assert.Equal(global::Avalonia.Controls.SizeToContent.WidthAndHeight, overlay.SizeToContent);
             Assert.True(dialog.Width > 0);
             Assert.True(toast.Width > 0);
-            Assert.Equal(new Version(2, 5, 1), AppUpdater.Current);
+            Assert.Equal(new Version(3, 0, 0), AppUpdater.Current);
         }
         finally
         {
@@ -217,5 +225,128 @@ public sealed class AvaloniaUiTests
             dialog.Close();
             toast.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public void HardwarePage_virtualized_ItemsControl_filters_and_updates_sensors_live()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+
+        var cpuTemp = new SensorRow
+        {
+            Id = "cpu/temp/0",
+            Hardware = "AMD Ryzen 7 9800X3D",
+            Category = "Temperature",
+            Name = "CPU Package",
+            Type = SensorType.Temperature,
+            HardwareType = HardwareType.Cpu,
+        };
+        cpuTemp.Update(62.5f, 45f, 74f);
+
+        var gpuClock = new SensorRow
+        {
+            Id = "gpu/clock/0",
+            Hardware = "RTX 5080",
+            Category = "Clock",
+            Name = "GPU Core",
+            Type = SensorType.Clock,
+            HardwareType = HardwareType.GpuNvidia,
+        };
+        gpuClock.Update(2715f, 300f, 2850f);
+
+        monitor.Rows.Add(cpuTemp);
+        monitor.Rows.Add(gpuClock);
+
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new HardwarePage(ctx);
+        var vm = Assert.IsType<HardwareViewModel>(page.DataContext);
+        var items = page.FindControl<ItemsControl>("SensorsItems");
+        Assert.NotNull(items);
+        Assert.IsType<VirtualizingStackPanel>(items.ItemsPanel.Build());
+        Assert.Same(vm.FilteredSensors, items.ItemsSource);
+        Assert.Equal(2, vm.FilteredSensors.Count);
+
+        vm.SelectedCategory = SensorType.Temperature;
+        Assert.Single(vm.FilteredSensors);
+        Assert.Equal("CPU Package", vm.FilteredSensors[0].Name);
+
+        vm.SelectedCategory = null;
+        vm.SearchText = "5080";
+        Assert.Single(vm.FilteredSensors);
+        Assert.Equal("GPU Core", vm.FilteredSensors[0].Name);
+
+        gpuClock.Update(2805f, 300f, 2850f);
+        Assert.Equal("2805 MHz", vm.FilteredSensors[0].Value);
+    }
+
+    [AvaloniaFact]
+    public void Skia_charts_and_fan_curve_editor_measure_arrange_and_render_cleanly()
+    {
+        var fanEditor = new FanCurveEditorControl
+        {
+            Width = 360,
+            Height = 200,
+            CurveText = "30:25, 50:45, 70:75, 85:100",
+            CurrentTempC = 64.0,
+        };
+        fanEditor.Measure(new Size(360, 200));
+        fanEditor.Arrange(new Rect(0, 0, 360, 200));
+        Assert.Equal(360, fanEditor.Bounds.Width);
+        Assert.Equal(200, fanEditor.Bounds.Height);
+
+        var frametime = new FrametimeChartControl
+        {
+            Width = 320,
+            Height = 140,
+            FrameTimesMs = [6.8, 7.1, 18.4, 7.0, 6.9, 25.0],
+        };
+        frametime.Measure(new Size(320, 140));
+        frametime.Arrange(new Rect(0, 0, 320, 140));
+        Assert.Equal(320, frametime.Bounds.Width);
+
+        var timeline = new SessionTimelineControl
+        {
+            Width = 320,
+            Height = 120,
+            FpsSeries = [142, 144, 118, 141, 145],
+            StutterCounts = [0, 0, 2, 0, 0],
+        };
+        timeline.Measure(new Size(320, 120));
+        timeline.Arrange(new Rect(0, 0, 320, 120));
+        Assert.Equal(320, timeline.Bounds.Width);
+    }
+
+    [AvaloniaFact]
+    public void DduRunWindow_constructs_safely_in_isolated_mode()
+    {
+        var dduWin = new DduRunWindow(new AppSettings());
+        try
+        {
+            Assert.NotNull(dduWin.FindControl<TextBlock>("TxtSub"));
+            Assert.NotNull(dduWin.FindControl<TextBlock>("TxtLog"));
+            Assert.NotNull(dduWin.FindControl<Button>("BtnClose"));
+        }
+        finally
+        {
+            dduWin.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_CloseToTray_false_exits_cleanly_without_hiding_to_tray()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings
+        {
+            CloseToTray = false,
+            AutoGameMode = false,
+            BoostKeepAfterExit = false,
+        };
+        var win = new MainWindow(settings, monitor, null);
+        win.Close();
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(win.IsVisible);
+        Assert.False(settings.AutoGameMode);
     }
 }

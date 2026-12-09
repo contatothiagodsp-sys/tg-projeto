@@ -11,18 +11,35 @@ internal static class TestSetup
     internal static void RedirectLog() =>
         AppLog.RedirectAll(Path.Combine(Path.GetTempPath(), $"thg-testes-{Environment.ProcessId}.log"));
 
-    /// <summary>
-    /// As classes de teste rodam em paralelo, e várias seguram threads do pool de propósito (leituras de sensor presas, esperas com prazo).
-    /// Com o mínimo padrão (um por núcleo: 4 no CI), o pool cria threads novas aos poucos, uma ou duas por segundo. Um Task.Run de outro
-    /// teste pode ficar segundos na fila e estourar um prazo de 5 s. É a explicação compatível com as duas falhas isoladas vistas no CI
-    /// (Sensor_exception_does_not_stop_the_loop e Hardware_error_rolls_back_at_once_without_waiting_for_a_reading): nas duas, o código sob
-    /// teste só precisa de uma thread do pool, e nenhuma falhou fora de execução em paralelo. A falha não foi reproduzida sob demanda.
-    /// Com o mínimo alto, a thread nasce na hora e os prazos medem o código, não a fila. Os testes e os prazos não mudaram.
-    /// </summary>
     [ModuleInitializer]
     internal static void RaiseThreadPoolFloor()
     {
         ThreadPool.GetMinThreads(out int workers, out int io);
         ThreadPool.SetMinThreads(Math.Max(workers, 64), Math.Max(io, 64));
+    }
+}
+
+internal static class RepoText
+{
+    internal static readonly string Root = FindRoot();
+    internal static readonly string CoreRoot = Path.Combine(Root, "src", "ThgOptimization.Core");
+    internal static readonly string AvaloniaRoot = Path.Combine(Root, "src", "ThgOptimization.Avalonia");
+
+    private static string FindRoot()
+    {
+        string? d = AppContext.BaseDirectory;
+        while (d != null && !System.IO.File.Exists(Path.Combine(d, "tHgOptimization.sln")))
+            d = Directory.GetParent(d)?.FullName;
+        return d ?? Directory.GetCurrentDirectory();
+    }
+
+    internal static string File(string relativeOrName)
+    {
+        foreach (string baseDir in new[] { CoreRoot, AvaloniaRoot, Root })
+        {
+            string p = Path.Combine(baseDir, relativeOrName);
+            if (System.IO.File.Exists(p)) return System.IO.File.ReadAllText(p);
+        }
+        throw new FileNotFoundException($"Arquivo não encontrado no repositório: {relativeOrName}");
     }
 }

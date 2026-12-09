@@ -24,8 +24,15 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Instalar Rust (ThgAgent daemon)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Publicar este branch
-        run: dotnet publish tHgOptimization.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o novo -nologo
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path agent-rs/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o novo -nologo
 
       - name: Baixar a última release
         shell: pwsh

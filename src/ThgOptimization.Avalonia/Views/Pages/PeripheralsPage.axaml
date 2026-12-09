@@ -1,0 +1,55 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ThgOptimization.Views.Pages.PeripheralsPage">
+    <ScrollViewer Padding="28,20,28,28">
+        <StackPanel Spacing="18" MaxWidth="1360">
+            <StackPanel Spacing="4">
+                <TextBlock Text="Periféricos" Classes="PageTitle" />
+                <TextBlock Text="Motor RGB unificado, LCD Studio (SkiaSharp), dispositivos USB e portas COM" Classes="Muted" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,*">
+                <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="MOTOR RGB UNIFICADO (OPENRGB · CORSAIR · RAZER · AULA · LIAN LI)" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtRgbStatus" Text="Controla iluminação por CPU/temperatura ou efeitos suaves em RAM." Classes="Muted" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnRgbStatic" Classes="FilterChip Active" Content="Fixo Ciano" Margin="0,0,8,6" Click="BtnRgbEffect_Click" />
+                            <Button x:Name="BtnRgbBreathing" Classes="FilterChip" Content="Respiração" Margin="0,0,8,6" Click="BtnRgbEffect_Click" />
+                            <Button x:Name="BtnRgbRainbow" Classes="FilterChip" Content="Arco-íris" Margin="0,0,8,6" Click="BtnRgbEffect_Click" />
+                            <Button x:Name="BtnRgbTemp" Classes="FilterChip" Content="Reativo CPU °C" Margin="0,0,8,6" Click="BtnRgbEffect_Click" />
+                        </WrapPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="BtnRgbScan" Classes="Primary" Content="Detectar &amp; Ligar RGB" Click="BtnRgbScan_Click" />
+                            <Button x:Name="BtnRgbStop" Classes="Subtle" Content="Devolver controle" Click="BtnRgbStop_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="LCD STUDIO (SKIASHARP · TURZX / LIAN LI TL LCD)" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtLcdStatus" Text="Detecte telas LCD de gabinete e water cooler via HID/Serial seguro (sem porta genérica)." Classes="Muted" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="BtnScanLcd" Classes="Primary" Content="Procurar telas LCD" Click="BtnScanLcd_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <Border Classes="Card">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                        <StackPanel Spacing="2" Margin="0,0,8,0">
+                            <TextBlock Text="DISPOSITIVOS USB E PORTAS COM (ATUALIZAÇÃO AUTOMÁTICA POR HOTPLUG)" Classes="SectionTitle" />
+                            <TextBlock x:Name="TxtComStatus" Text="Clique em Listar para inventariar dispositivos e portas seriais." Classes="Muted" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="Primary" Content="Listar USB / COM" Margin="0,0,8,0" Click="BtnScanUsb_Click" />
+                        <Button Grid.Column="2" Classes="Subtle" Content="Limpar fantasmas" Click="BtnCleanGhosts_Click" />
+                    </Grid>
+                    <UniformGrid x:Name="UsbList" Columns="2" Margin="-6,0,-6,0" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

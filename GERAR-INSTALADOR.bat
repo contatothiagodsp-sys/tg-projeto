@@ -12,7 +12,7 @@ echo  ============================================
 echo.
 
 rem Aberto de dentro do .zip (o Windows extrai so o .bat para uma pasta temporaria) ou fora da pasta do projeto.
-if not exist "%~dp0tHgOptimization.csproj" (
+if not exist "%~dp0src\ThgOptimization.Avalonia\ThgOptimization.Avalonia.csproj" (
     echo NAO ENCONTREI O PROJETO ao lado deste arquivo:
     echo   %~dp0
     echo.
@@ -65,7 +65,11 @@ set "PATH=%ProgramFiles%\dotnet;%PATH%"
 
 echo [3/3] Compilando e montando o instalador...
 taskkill /f /im tHgOptimization.exe >nul 2>&1
-"%DOTNET%" publish "%~dp0tHgOptimization.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist -nologo -v q
+taskkill /f /im ThgAgent.exe >nul 2>&1
+where cargo >nul 2>nul && (
+    cargo build --release --manifest-path "%~dp0agent-rs\Cargo.toml" || exit /b 1
+)
+"%DOTNET%" publish "%~dp0src\ThgOptimization.Avalonia\ThgOptimization.Avalonia.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist -nologo -v q
 if errorlevel 1 (
     echo.
     echo FALHOU a compilacao. Copie as mensagens acima e envie para quem esta ajudando com o codigo.
@@ -81,13 +85,21 @@ if not defined ISCC (
     pause
     exit /b 0
 )
+if exist dist-app rmdir /s /q dist-app
+"%DOTNET%" publish "%~dp0src\ThgOptimization.Avalonia\ThgOptimization.Avalonia.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -o dist-app -nologo -v q
+if errorlevel 1 (
+    echo FALHOU ao publicar a pasta instalada em dist-app. A versao portatil esta em dist\tHgOptimization.exe
+    pause
+    exit /b 1
+)
+if exist "%~dp0agent-rs\target\release\ThgAgent.exe" copy /y "%~dp0agent-rs\target\release\ThgAgent.exe" "dist-app\ThgAgent.exe" >nul
 echo Montando o instalador com: %ISCC%
-rem Versao do instalador = Version do .csproj (fica sempre igual a do app)
+rem Versao do instalador = Version de Directory.Build.props (fica sempre igual a do app)
 set "APPVER="
-for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "([xml](Get-Content 'tHgOptimization.csproj')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"`) do set "APPVER=%%v"
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "([xml](Get-Content 'Directory.Build.props')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"`) do set "APPVER=%%v"
 set "VERARG="
 if defined APPVER set "VERARG=/DAppVersion=%APPVER%"
-"%ISCC%" /Q installer\tHgOptimization.iss /DSourceExe=..\dist\tHgOptimization.exe %VERARG%
+"%ISCC%" /Q installer\tHgOptimization.iss /DSourceDir=..\dist-app %VERARG%
 if errorlevel 1 (
     echo FALHOU ao montar o instalador. A versao portatil esta em dist\tHgOptimization.exe
     pause

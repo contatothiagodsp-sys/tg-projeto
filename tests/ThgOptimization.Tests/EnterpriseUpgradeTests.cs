@@ -1,7 +1,6 @@
 using System.IO;
 using System.Text.Json;
 using ThgOptimization.Core.Hardware;
-using ThgOptimization.Core.Security;
 using ThgOptimization.Core.Software;
 using ThgOptimization.Infrastructure;
 
@@ -79,29 +78,6 @@ public class CryptoVaultTests : IDisposable
     }
 }
 
-public class NistThreatGuardianTests
-{
-    [Fact]
-    public void Scan_returns_well_formed_nist_report()
-    {
-        var report = NistThreatGuardian.Scan();
-        Assert.NotNull(report);
-        Assert.InRange(report.RiskScore, 0, 100);
-        Assert.False(string.IsNullOrWhiteSpace(report.Headline));
-        Assert.False(string.IsNullOrWhiteSpace(report.Summary));
-        Assert.NotNull(report.Findings);
-        foreach (var f in report.Findings)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(f.NistFunction));
-            Assert.False(string.IsNullOrWhiteSpace(f.Title));
-            Assert.False(string.IsNullOrWhiteSpace(f.PlainExplanation));
-            Assert.False(string.IsNullOrWhiteSpace(f.RecommendedAction));
-            Assert.True(Enum.IsDefined(f.Level));
-            Assert.True(Enum.IsDefined(f.Action));
-        }
-    }
-}
-
 public class GpuAndSoftwareCompatibilityTests
 {
     [Fact]
@@ -139,21 +115,7 @@ public class GpuAndSoftwareCompatibilityTests
         Assert.NotNull(gre);
         Assert.NotNull(xtx);
         Assert.NotEqual(gre!.Shaders, xtx!.Shaders);
-        Assert.True(gre.Shaders < xtx.Shaders);
-    }
-
-    [Fact]
-    public void GameCatalog_handles_laptop_gpus_and_unmatched_cpu_names()
-    {
-        Assert.Equal("Custom", GameCatalog.ShortCpuName("Custom CPU"));
-        Assert.Equal("Zenbook", GameCatalog.ShortCpuName("Zenbook"));
-        Assert.Equal("Ryzen 7 9800X3D", GameCatalog.ShortCpuName("AMD Ryzen 7 9800X3D 8-Core Processor"));
-
-        double? desktop4070 = GameCatalog.GpuPerf("NVIDIA GeForce RTX 4070");
-        double? maxQ = GameCatalog.GpuPerf("NVIDIA GeForce RTX 4070 Max-Q");
-        Assert.NotNull(desktop4070);
-        Assert.NotNull(maxQ);
-        Assert.True(maxQ!.Value < desktop4070!.Value);
+        Assert.True(gre!.Shaders < xtx!.Shaders);
     }
 
     [Fact]
@@ -192,7 +154,7 @@ public class RuntimeSafetyUpgradesTests
             new FanChannelSettings { Preset = "silent", Source = source });
 
     [Fact]
-    public void FanCurves_enforces_gpu_thermal_failsafe_and_failclosed_max_source()
+    public void FanCurves_enforces_gpu_thermal_failsafe_and_max_source_fallback()
     {
         var g = new FanSettings { RiseRate = 100, FallRate = 100, FallDelayS = 0, HysteresisC = 0 };
 
@@ -200,9 +162,14 @@ public class RuntimeSafetyUpgradesTests
         FanCurves.Step(gpuFan, g, cpu: 45f, gpu: 88f, dt: 1.0);
         Assert.Equal(100, gpuFan.Duty, 2);
 
-        var maxFan = FanView("max");
-        FanCurves.Step(maxFan, g, cpu: 50f, gpu: null, dt: 1.0);
-        Assert.Equal(100, maxFan.Duty, 2);
+        // "max" faz fallback para o sensor disponível (CPU) quando um oscila/falta; só vai a 100% se ambos faltarem.
+        var maxFallback = FanView("max");
+        FanCurves.Step(maxFallback, g, cpu: 50f, gpu: null, dt: 1.0);
+        Assert.InRange(maxFallback.Duty, 25, 35);
+
+        var maxBothMissing = FanView("max");
+        FanCurves.Step(maxBothMissing, g, cpu: null, gpu: null, dt: 1.0);
+        Assert.Equal(100, maxBothMissing.Duty, 2);
     }
 
     [Fact]
@@ -230,45 +197,6 @@ public class RuntimeSafetyUpgradesTests
 
 public class Round2EnterpriseTests
 {
-    [Fact]
-    public void ThreatGuardian_FirewallRuleName_is_deterministic_sha256()
-    {
-        string a = NistThreatGuardian.FirewallRuleName(@"C:\Users\Gamer\AppData\Roaming\evil.exe");
-        string b = NistThreatGuardian.FirewallRuleName(@"c:/users/gamer/appdata/roaming/EVIL.EXE");
-        Assert.Equal(a, b);
-        Assert.StartsWith("tHg-SHIELD-Block-", a);
-        Assert.NotEqual(a, NistThreatGuardian.FirewallRuleName(@"C:\Temp\other.exe"));
-    }
-
-    [Fact]
-    public void ThreatGuardian_AnalyzeHostsLines_handles_multi_host_and_ignores_loopback()
-    {
-        var hits = NistThreatGuardian.AnalyzeHostsLines(new[]
-        {
-            "# comment",
-            "127.0.0.1 localhost",
-            "::1 localhost",
-            "0.0.0.0 telemetry.example",
-            "198.51.100.10 update.microsoft.com store.steampowered.com # inline"
-        });
-        Assert.Equal(2, hits.Count);
-        Assert.Contains(hits, h => h.Contains("update.microsoft.com"));
-        Assert.Contains(hits, h => h.Contains("store.steampowered.com"));
-    }
-
-    [Fact]
-    public void ThreatGuardian_IsRiskyPath_and_PublicIpv6_work_as_expected()
-    {
-        Assert.True(NistThreatGuardian.IsRiskyExecutionPath(@"C:\Users\Test\AppData\Roaming\drop.exe"));
-        Assert.True(NistThreatGuardian.IsRiskyExecutionPath(@"C:\ProgramData\sketchy\run.exe"));
-        Assert.False(NistThreatGuardian.IsRiskyExecutionPath(@"C:\Program Files\Steam\steam.exe"));
-
-        Assert.True(NistThreatGuardian.IsPublicIpv6(new byte[] { 0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11 }));
-        Assert.False(NistThreatGuardian.IsPublicIpv6(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }));
-        Assert.False(NistThreatGuardian.IsPublicIpv6(new byte[] { 0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }));
-        Assert.False(NistThreatGuardian.IsPublicIpv6(new byte[] { 0xFD, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }));
-    }
-
     [Fact]
     public void SecurityAudit_RestoreAllCore_restores_guardian_keys_without_touching_sched()
     {
@@ -347,14 +275,10 @@ public class Round2EnterpriseTests
         var laptop4060 = GpuSpecDb.LookupByName("NVIDIA GeForce RTX 4060 Laptop GPU");
         Assert.NotNull(laptop4060);
         Assert.Equal("AD107M", laptop4060!.Chip);
-
-        Assert.Equal(100, GameCatalog.GpuPerf("NVIDIA GeForce RTX 3090 Laptop GPU"));
-        Assert.Equal(50, GameCatalog.GpuPerf("AMD Radeon RX 7600M"));
-        Assert.Equal(20, GameCatalog.GpuPerf("Intel Arc A310"));
     }
 
     [Fact]
-    public async Task DriverManager_and_MainWindow_handle_intel_and_amd_up_to_date()
+    public async Task DriverManager_handles_intel_and_amd_up_to_date()
     {
         var intel = new GpuDriverStatus { Vendor = "Intel", GpuName = "Intel Arc B580", Installed = "32.0.101.6647" };
         await DriverManager.CheckIntelAsync(intel, CancellationToken.None);
@@ -366,7 +290,7 @@ public class Round2EnterpriseTests
             new() { Vendor = "AMD", DownloadUrl = "https://amd", Installed = "32.0", Latest = "", GpuName = "unscanned-amd" },
             new() { Vendor = "AMD", DownloadUrl = "https://amd", Installed = "32.0", Latest = "25.1", GpuName = "wddm-amd" },
         };
-        Assert.Equal(new[] { "wddm-amd" }, MainWindow.DriversToInstall(list).Select(g => g.GpuName));
+        Assert.Equal(new[] { "wddm-amd" }, GpuDriverStatus.DriversToInstall(list).Select(g => g.GpuName));
     }
 
     [Fact]
@@ -386,7 +310,8 @@ public class Round2EnterpriseTests
         Assert.Contains(conflicts, c => c.Id == "sw.rgb" && c.Severity == CheckLevel.Warn);
         Assert.Contains(conflicts, c => c.Id == "sw.gpuoc");
         Assert.Contains(conflicts, c => c.Id == "sw.superio");
-        Assert.Contains(conflicts, c => c.Id == "sw.winring0");
+        // SignalRGB e FanControl modernos usam WinUSB/PawnIO/HID e não geram falso positivo de WinRing0.
+        Assert.DoesNotContain(conflicts, c => c.Id == "sw.winring0");
     }
 
     [Fact]

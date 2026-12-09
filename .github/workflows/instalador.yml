@@ -24,14 +24,17 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Gerar o instalador deste branch (Avalonia 11 + Agente)
+      - name: Instalar Rust (ThgAgent daemon)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Gerar o instalador deste branch (Avalonia 11 + Rust ThgAgent)
         shell: pwsh
         run: |
-          dotnet publish AvaloniaApp/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -o dist-app -nologo
+          cargo build --release --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet publish Agent/ThgOptimization.Agent.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=None -o dist-agent -nologo
+          dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -o dist-app -nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item dist-agent\ThgAgent.exe dist-app\ThgAgent.exe -Force
+          Copy-Item agent-rs\target\release\ThgAgent.exe dist-app\ThgAgent.exe -Force
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DSourceDir=..\dist-app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

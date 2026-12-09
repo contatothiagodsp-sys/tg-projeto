@@ -3,6 +3,9 @@ bin/
 obj/
 publish/
 dist/
+dist-app/
+dist-agent/
+agent-rs/target/
 *.exe
 *.dll
 *.pdb
@@ -15,9 +18,6 @@ dist/
 
 # Local
 *.log
-
-# Drivers seriais embutidos (tHg MAKER): as DLLs fazem parte dos pacotes assinados
-!Drivers/**
 
 # Segredos e configuração local: nunca versionar
 settings.json

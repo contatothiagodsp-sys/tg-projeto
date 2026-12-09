@@ -1,0 +1,29 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ThgOptimization.Views.DduRunWindow"
+        Title="tHg Optimization — DDU Cirúrgica"
+        Icon="avares://tHgOptimization/Assets/app.ico"
+        Width="760"
+        Height="520"
+        CanResize="False"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Bg}">
+    <Border Padding="24">
+        <Grid RowDefinitions="Auto,*,Auto">
+            <StackPanel Spacing="6" Margin="0,0,0,14">
+                <TextBlock x:Name="TxtTitle" Text="DDU Cirúrgica — Remoção de Driver" Classes="PageTitle" />
+                <TextBlock x:Name="TxtSub" Text="Executando limpeza segura fora dos drivers gráficos ativos…" Classes="Muted" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <Border Grid.Row="1" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14">
+                <ScrollViewer x:Name="LogScroll">
+                    <TextBlock x:Name="TxtLog" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Classes="Muted" TextWrapping="Wrap" />
+                </ScrollViewer>
+            </Border>
+
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,14,0,0">
+                <Button x:Name="BtnClose" Classes="Primary" Content="Fechar" IsEnabled="False" Click="BtnClose_Click" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

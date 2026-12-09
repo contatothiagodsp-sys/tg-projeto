@@ -45,19 +45,12 @@ public class MemoryDiagnosticsTests
     public void Only_the_read_command_exists()
     {
         Assert.StartsWith("Get-MMAgent", MemoryDiagnostics.ReadMmAgentCommand);
-        foreach (string file in Directory.GetFiles(RepoRoot(), "*.cs", SearchOption.TopDirectoryOnly).Concat(Directory.GetFiles(Path.Combine(RepoRoot(), "Infrastructure"), "*.cs")))
+        foreach (string file in Directory.GetFiles(RepoText.CoreRoot, "*.cs", SearchOption.AllDirectories))
         {
             string text = File.ReadAllText(file);
             Assert.DoesNotContain("Disable-MMAgent", text);
             Assert.DoesNotContain("Enable-MMAgent", text);
         }
-    }
-
-    private static string RepoRoot()
-    {
-        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
-            if (File.Exists(Path.Combine(d.FullName, "tHgOptimization.csproj"))) return d.FullName;
-        throw new FileNotFoundException("tHgOptimization.csproj");
     }
 }
 

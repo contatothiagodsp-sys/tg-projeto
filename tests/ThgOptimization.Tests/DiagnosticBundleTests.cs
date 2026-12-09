@@ -59,7 +59,6 @@ public sealed class DiagnosticBundleTests : IDisposable
     {
         var s = new AppSettings
         {
-            HowManyFpsKeyProtected = "SEGREDO",
             PendingDriver = new PendingDriver(),
             DduPending = "NVIDIA|x",
             LcdImage = @"C:\Users\pessoa\foto.png",
@@ -72,12 +71,10 @@ public sealed class DiagnosticBundleTests : IDisposable
         string json = DiagnosticBundle.SanitizedConfig(s);
         var back = JsonSerializer.Deserialize<AppSettings>(json)!;
 
-        Assert.Null(back.HowManyFpsKeyProtected);
         Assert.Null(back.PendingDriver);
         Assert.Null(back.DduPending);
         Assert.Empty(back.CustomGames);
         Assert.Null(back.GameProfiles["a"].ExePath);
-        Assert.DoesNotContain("SEGREDO", json);
         Assert.DoesNotContain(".exe", json);
         Assert.DoesNotContain("foto.png", json);
         Assert.Equal("d:1", back.TweakBackup["sec.uac.lua"]); // o que explica por que um ajuste não voltou continua lá
@@ -87,10 +84,9 @@ public sealed class DiagnosticBundleTests : IDisposable
     [Fact]
     public void Gerar_pacote_nao_mexe_nas_configuracoes_em_uso()
     {
-        var s = new AppSettings { HowManyFpsKeyProtected = "SEGREDO" };
+        var s = new AppSettings();
         s.CustomGames.Add(new CustomGame { Name = "x" });
         DiagnosticBundle.SanitizedConfig(s);
-        Assert.Equal("SEGREDO", s.HowManyFpsKeyProtected);
         Assert.Single(s.CustomGames);
     }
 

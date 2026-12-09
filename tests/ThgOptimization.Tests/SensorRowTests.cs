@@ -79,26 +79,4 @@ public class SensorRowTests
         foreach (SensorType type in Enum.GetValues<SensorType>().Where(t => t != SensorType.Clock))
             Assert.NotEqual(type.ToString(), SensorRow.CategoryName(type));
     }
-
-    private static readonly string[] PagesWithSearch = { "PageSensors", "PageGames", "PageBench", "PageDisks" };
-
-    /// <summary>Num Grid sem colunas, o texto de status passa por baixo da caixa de busca quando fica longo.</summary>
-    [Fact]
-    public void Page_headers_with_a_search_box_keep_it_in_its_own_column()
-    {
-        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var doc = XDocument.Load(Path.Combine(RepoText.Root, "MainWindow.xaml"));
-        foreach (string page in PagesWithSearch)
-        {
-            var root = doc.Descendants().Single(e => (string?)e.Attribute(x + "Name") == page);
-            foreach (var box in root.Descendants(wpf + "TextBox").Where(t => ((string?)t.Attribute("Tag"))?.StartsWith("Buscar", StringComparison.Ordinal) == true))
-            {
-                var parent = box.Parent!;
-                if (parent.Name != wpf + "Grid" || parent.Elements().Count(e => e.Name != wpf + "Grid.ColumnDefinitions" && e.Name != wpf + "Grid.RowDefinitions") < 2) continue;
-                Assert.True(parent.Element(wpf + "Grid.ColumnDefinitions") != null, $"{page}: a busca divide um Grid sem colunas com outro conteúdo.");
-                Assert.NotNull(box.Attribute("Grid.Column"));
-            }
-        }
-    }
 }

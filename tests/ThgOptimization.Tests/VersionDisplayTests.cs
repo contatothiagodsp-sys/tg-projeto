@@ -10,13 +10,12 @@ public class VersionDisplayTests
 {
     private static string Repo(params string[] path)
     {
-        string dir = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(dir, "tHgOptimization.csproj"))) dir = Path.GetDirectoryName(dir)!;
+        string dir = RepoText.Root;
         return File.ReadAllText(Path.Combine(new[] { dir }.Concat(path).ToArray()));
     }
 
     private static string ProjectVersion() =>
-        XDocument.Parse(Repo("tHgOptimization.csproj")).Descendants("Version").Single().Value;
+        XDocument.Parse(Repo("Directory.Build.props")).Descendants("Version").Single().Value;
 
     /// <summary>O regex das versões até a 1.7.37, que já estão instaladas e não mudam mais: primeiro número do título.</summary>
     private static Version LegacyParse(string title) => new(Regex.Match(title, @"\d+\.\d+\.\d+").Value);

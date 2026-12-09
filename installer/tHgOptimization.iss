@@ -16,7 +16,7 @@
   #ifndef SourceExe
     #define SourceExe "..\dist\tHgOptimization.exe"
   #endif
-  ; Sem /DAppVersion, a versão vem do próprio .exe (que a recebeu do <Version> do .csproj): nunca há número fixo aqui.
+  ; Sem /DAppVersion, a versão vem do próprio .exe (definida em Directory.Build.props): nunca há número fixo aqui.
   #ifndef AppVersion
     #define VerMajor 0
     #define VerMinor 0
@@ -91,12 +91,19 @@ Name: "{autodesktop}\tHg Optimization"; Filename: "{app}\tHgOptimization.exe"
 ; PawnIO pelo winget (oficial, assinado). Sem winget ou sem internet, o app mostra o botão CORRIGIR depois.
 Filename: "{code:WingetPath}"; Parameters: "install --id namazso.PawnIO -e --silent --accept-package-agreements --accept-source-agreements"; \
   StatusMsg: "Instalando o driver de sensores (PawnIO)…"; Flags: runhidden waituntilterminated; Check: HasWinget and not IsUpdate
+; Registra e inicia o daemon Rust (ThgAgent.exe) com privilégio elevado via Tarefa Agendada (sem pop-up UAC no uso diário).
+Filename: "schtasks.exe"; Parameters: "/Create /TN ""tHg Optimization Agent"" /TR ""\""{app}\ThgAgent.exe\"""" /SC ONLOGON /RL HIGHEST /F"; \
+  Flags: runhidden waituntilterminated; Check: FileExists(ExpandConstant('{app}\ThgAgent.exe'))
+Filename: "schtasks.exe"; Parameters: "/Run /TN ""tHg Optimization Agent"""; \
+  Flags: runhidden nowait; Check: FileExists(ExpandConstant('{app}\ThgAgent.exe'))
 ; Abre o app no fim, como os instaladores conhecidos (não em instalação silenciosa /SILENT).
 Filename: "{app}\tHgOptimization.exe"; Flags: nowait skipifsilent shellexec
 ; Atualização pelo próprio app (/VERYSILENT /UPDATE): abre a versão nova sozinho, na bandeja se estava na bandeja.
 Filename: "{app}\tHgOptimization.exe"; Parameters: "--after-update"; Flags: nowait; Check: IsUpdate
 
 [UninstallRun]
+Filename: "taskkill.exe"; Parameters: "/F /IM ThgAgent.exe"; Flags: runhidden; RunOnceId: "KillAgent"
+Filename: "schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization Agent"" /F"; Flags: runhidden; RunOnceId: "DelAgentTask"
 Filename: "schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization"" /F"; Flags: runhidden; RunOnceId: "DelStartupTask"
 
 ; As configurações do usuário (%AppData%\tHgOptimization) ficam ao desinstalar: guardam os valores originais
@@ -115,7 +122,7 @@ end;
 
 const
   SingleMutex = 'Local\ThgOptimization.SingleInstance';
-  AgentMutex  = 'Local\ThgOptimization.Agent';
+  AgentMutex  = 'Local\ThgOptimization.Agent.v2';
 
 { Atualização pelo app: o tHg e o ThgAgent ainda estão fechando quando o instalador abre.
   Espera até 45 s ambos saírem; se ainda estiverem abertos, segue e o Restart Manager (/CLOSEAPPLICATIONS) fecha os processos.

@@ -223,7 +223,7 @@ public class SettingsSnapshotTests
         string[] lists = { "BenchRuns", "BenchRecords", "StartupRemoved", "LightColorOrder", "GameProfiles", "CustomGames", "SuspendedPids", "BgCorePids", "ClientDemotedPids",
                            "StoppedServices", "Captures", "BenchLabSessions", "AbComparisons", "RemovedApps", "GameSessions", "OcProfiles", "LcdScreens" };
         var write = new System.Text.RegularExpressions.Regex($@"(?:_settings|_s|\bs|st)\.({string.Join("|", lists)})(?:\.(?:Add|AddRange|Insert|Remove|RemoveAll|RemoveAt|RemoveRange|Clear)\(|\[[^\]]+\]\s*=[^=])");
-        foreach (string path in Directory.EnumerateFiles(RepoText.Root, "*.cs", SearchOption.AllDirectories))
+        foreach (string path in Directory.EnumerateFiles(RepoText.CoreRoot, "*.cs", SearchOption.AllDirectories))
         {
             if (path.Contains($"{Path.DirectorySeparatorChar}tests{Path.DirectorySeparatorChar}") || path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
                 || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}") || Path.GetFileName(path) is "AppSettings.cs" or "AppLog.cs") continue;

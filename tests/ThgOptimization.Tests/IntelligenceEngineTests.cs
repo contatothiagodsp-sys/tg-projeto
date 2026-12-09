@@ -572,8 +572,8 @@ public class IntelligenceExperimentTests
     [Fact]
     public void Equal_results_are_within_noise()
     {
-        var a = Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12));
-        var r = ExperimentEvaluator.Evaluate(a, Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12)));
+        var a = Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12), (100.5, 12));
+        var r = ExperimentEvaluator.Evaluate(a, Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12), (100.5, 12)));
         Assert.Equal(ExperimentVerdict.WithinNoise, r.Verdict);
         Assert.False(r.KeepChange);
         Assert.True(r.ShouldRevert);
@@ -582,7 +582,9 @@ public class IntelligenceExperimentTests
     [Fact]
     public void Real_improvement_is_recognized()
     {
-        var r = ExperimentEvaluator.Evaluate(Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12)), Runs((115, 10.2), (116, 10.1), (114, 10.3), (115, 10.2)));
+        var r = ExperimentEvaluator.Evaluate(
+            Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12), (100.5, 12)),
+            Runs((115, 10.2), (116, 10.1), (114, 10.3), (115, 10.2), (115.5, 10.15)));
         Assert.Equal(ExperimentVerdict.Improvement, r.Verdict);
         Assert.True(r.KeepChange);
         Assert.Contains(r.Effects, e => e.Metric == "1% low" && e.Interval!.Value.ExcludesZero);
@@ -591,7 +593,9 @@ public class IntelligenceExperimentTests
     [Fact]
     public void Regression_is_recognized_even_when_another_metric_improves()
     {
-        var r = ExperimentEvaluator.Evaluate(Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12)), Runs((112, 15), (113, 15.2), (111, 14.9), (112, 15.1)));
+        var r = ExperimentEvaluator.Evaluate(
+            Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12), (100.5, 12)),
+            Runs((112, 15), (113, 15.2), (111, 14.9), (112, 15.1), (112.5, 15)));
         Assert.Equal(ExperimentVerdict.Regression, r.Verdict);
         Assert.True(r.ShouldRevert);
     }
@@ -608,7 +612,9 @@ public class IntelligenceExperimentTests
     [Fact]
     public void One_lucky_run_does_not_create_a_fake_gain()
     {
-        var r = ExperimentEvaluator.Evaluate(Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12)), Runs((100, 12), (101, 12), (160, 7), (99, 12.1)));
+        var r = ExperimentEvaluator.Evaluate(
+            Runs((100, 12), (101, 12.1), (99, 11.9), (100, 12), (100.5, 12)),
+            Runs((100, 12), (101, 12), (160, 7), (99, 12.1), (100, 12)));
         Assert.NotEqual(ExperimentVerdict.Improvement, r.Verdict);
     }
 
@@ -618,14 +624,14 @@ public class IntelligenceExperimentTests
         var r = ExperimentEvaluator.Evaluate(Runs((100, 12), (101, 12)), Runs((130, 9), (131, 9)));
         Assert.Equal(ExperimentVerdict.Inconclusive, r.Verdict);
         Assert.False(r.ShouldRevert);
-        Assert.Contains("3 sessões", r.Summary);
+        Assert.Contains("5 sessões", r.Summary);
     }
 
     [Fact]
     public void Different_conditions_make_the_comparison_invalid()
     {
-        var b = Runs((100, 12), (101, 12), (99, 12)).Select(s => s with { Signature = "outra" }).ToList();
-        var r = ExperimentEvaluator.Evaluate(Runs((100, 12), (101, 12), (99, 12)), b);
+        var b = Runs((100, 12), (101, 12), (99, 12), (100, 12), (100, 12)).Select(s => s with { Signature = "outra" }).ToList();
+        var r = ExperimentEvaluator.Evaluate(Runs((100, 12), (101, 12), (99, 12), (100, 12), (100, 12)), b);
         Assert.Equal(ExperimentVerdict.Invalid, r.Verdict);
         Assert.False(r.ShouldRevert);
     }
@@ -633,7 +639,7 @@ public class IntelligenceExperimentTests
     [Fact]
     public void Sessions_without_the_metrics_are_inconclusive_not_zero()
     {
-        var empty = Enumerable.Range(0, 3).Select(i => new SessionSummary(IntelSim.T0.AddDays(i), "sig", 20)).ToList();
+        var empty = Enumerable.Range(0, 5).Select(i => new SessionSummary(IntelSim.T0.AddDays(i), "sig", 20)).ToList();
         var r = ExperimentEvaluator.Evaluate(empty, empty);
         Assert.Equal(ExperimentVerdict.Inconclusive, r.Verdict);
         Assert.Empty(r.Effects);
@@ -642,9 +648,9 @@ public class IntelligenceExperimentTests
     [Fact]
     public void Zero_baseline_does_not_divide_by_zero()
     {
-        var e = ExperimentEvaluator.Effect("Engasgos por minuto", false, new double[] { 0, 0, 0 }, new double[] { 3, 4, 3 });
+        var e = ExperimentEvaluator.Effect("Engasgos por minuto", false, new double[] { 0, 0, 0, 0, 0 }, new double[] { 3, 4, 3, 3.5, 3 });
         Assert.Equal(ExperimentVerdict.Regression, e.Verdict);
-        Assert.Equal(ExperimentVerdict.WithinNoise, ExperimentEvaluator.Effect("Engasgos por minuto", false, new double[] { 0, 0, 0 }, new double[] { 0, 0.1, 0 }).Verdict);
+        Assert.Equal(ExperimentVerdict.WithinNoise, ExperimentEvaluator.Effect("Engasgos por minuto", false, new double[] { 0, 0, 0, 0, 0 }, new double[] { 0, 0.1, 0, 0, 0 }).Verdict);
         Assert.NotEmpty(e.Line);
     }
 }
@@ -917,29 +923,29 @@ public class IntelligenceStoreAndOrchestratorTests : IDisposable
     {
         var (o, rig, store) = Make();
         var hogs = new ExternalEvidence { BackgroundHogs = new[] { new BackgroundHog("chrome", 9) } };
-        for (int day = 0; day < 4; day++) o.Analyze(Session(day, Many, hogs), null);
+        for (int day = 0; day < 5; day++) o.Analyze(Session(day, Many, hogs), null);
         var applied = o.Executor.Apply(ActionIds.ProBalance, IntelRig.Game, AutomationPolicy.Default, true, "programas de fundo", signature: IntelSim.Context().Signature);
-        applied.Record!.At = IntelSim.T0.AddDays(3.5);
+        applied.Record!.At = IntelSim.T0.AddDays(4.5);
         SessionAnalysis last = null!;
-        for (int day = 4; day < 7; day++) last = o.Analyze(Session(day), null); // sem engasgos depois da mudança
+        for (int day = 5; day < 10; day++) last = o.Analyze(Session(day), null); // sem engasgos depois da mudança
         var rec = store.Read(d => d.Journal.Single());
         Assert.Equal("kept", rec.Evaluation);
         Assert.True(rec.IsActive);
         Assert.Equal("on", rig.Targets[ActionIds.ProBalance].State);
         Assert.Contains(last.ActionNotes, n => n.Contains("mantida"));
-        Assert.Contains("3 sessões comparáveis", rec.EvaluationText);
+        Assert.Contains("5 sessões comparáveis", rec.EvaluationText);
     }
 
     [Fact]
     public void Action_followed_by_a_measured_regression_is_undone_automatically()
     {
         var (o, rig, store) = Make();
-        for (int day = 0; day < 4; day++) o.Analyze(Session(day), null);
+        for (int day = 0; day < 5; day++) o.Analyze(Session(day), null);
         var applied = o.Executor.Apply(ActionIds.CpuSets, IntelRig.Game, AutomationPolicy.Default, true, "teste", signature: IntelSim.Context().Signature);
-        applied.Record!.At = IntelSim.T0.AddDays(3.5);
+        applied.Record!.At = IntelSim.T0.AddDays(4.5);
         SessionAnalysis last = null!;
-        // Depois da mudança as sessões passam a ter engasgos. As duas primeiras ficam retidas como anormais; a terceira confirma a mudança.
-        for (int day = 4; day < 7; day++) last = o.Analyze(Session(day, Many), null);
+        // Depois da mudança as sessões passam a ter engasgos; confirma após MinRuns (5).
+        for (int day = 5; day < 10; day++) last = o.Analyze(Session(day, Many), null);
         var rec = store.Read(d => d.Journal.Single());
         Assert.Equal("reverted-regression", rec.Evaluation);
         Assert.Equal(ActionStatus.Reverted, rec.Status);
@@ -950,10 +956,10 @@ public class IntelligenceStoreAndOrchestratorTests : IDisposable
     public void Action_without_measurable_benefit_is_not_kept()
     {
         var (o, rig, store) = Make();
-        for (int day = 0; day < 4; day++) o.Analyze(Session(day), null);
+        for (int day = 0; day < 5; day++) o.Analyze(Session(day), null);
         var applied = o.Executor.Apply(ActionIds.EcoQos, IntelRig.Game, AutomationPolicy.Default, true, "teste", signature: IntelSim.Context().Signature);
-        applied.Record!.At = IntelSim.T0.AddDays(3.5);
-        for (int day = 4; day < 7; day++) o.Analyze(Session(day), null);
+        applied.Record!.At = IntelSim.T0.AddDays(4.5);
+        for (int day = 5; day < 10; day++) o.Analyze(Session(day), null);
         var rec = store.Read(d => d.Journal.Single());
         Assert.Equal("reverted-no-benefit", rec.Evaluation);
         Assert.Equal("off", rig.Targets[ActionIds.EcoQos].State);
@@ -963,11 +969,11 @@ public class IntelligenceStoreAndOrchestratorTests : IDisposable
     public void Automatic_undo_respects_a_value_changed_from_outside()
     {
         var (o, rig, store) = Make();
-        for (int day = 0; day < 4; day++) o.Analyze(Session(day), null);
+        for (int day = 0; day < 5; day++) o.Analyze(Session(day), null);
         var applied = o.Executor.Apply(ActionIds.EcoQos, IntelRig.Game, AutomationPolicy.Default, true, "teste", signature: IntelSim.Context().Signature);
-        applied.Record!.At = IntelSim.T0.AddDays(3.5);
+        applied.Record!.At = IntelSim.T0.AddDays(4.5);
         rig.Targets[ActionIds.EcoQos].State = "custom";
-        for (int day = 4; day < 7; day++) o.Analyze(Session(day), null);
+        for (int day = 5; day < 10; day++) o.Analyze(Session(day), null);
         Assert.Equal("conflict", store.Read(d => d.Journal.Single()).Evaluation);
         Assert.Equal("custom", rig.Targets[ActionIds.EcoQos].State);
     }
