@@ -40,7 +40,10 @@ public partial class HardwarePage : UserControl, ILazyPage
     {
         if (PanelSensors.IsVisible || PanelFans.IsVisible)
             _vm?.SyncSensors(force: false);
+        if (PanelFans.IsVisible) UpdateFanRows();
     }
+
+    internal bool FansVisible => IsVisible && PanelFans.IsVisible;
 
     private void Tab_Click(object? sender, RoutedEventArgs e)
     {
@@ -57,6 +60,7 @@ public partial class HardwarePage : UserControl, ILazyPage
             if (b == sender) b.Classes.Add("Active");
         }
         if (sender == TabDisks && DisksList.Children.Count == 0) BtnRefreshDisks_Click(null, new RoutedEventArgs());
+        if (sender == TabFans) ShowFans();
         PageScroll.Offset = Vector.Zero;
     }
 

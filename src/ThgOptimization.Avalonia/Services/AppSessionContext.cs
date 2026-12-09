@@ -9,6 +9,8 @@ public sealed class AppSessionContext
     public required SensorMonitor Monitor { get; init; }
     public required FrameMonitor Frames { get; init; }
     public RgbEngine? Rgb { get; set; }
+    /// <summary>Curvas de fan: vivem o app inteiro (seguem valendo com a janela na bandeja).</summary>
+    public FanService? Fans { get; set; }
     public GameModeEngine? GameMode { get; set; }
     public IntelligenceService? Intelligence { get; set; }
     public List<GpuInfo> Gpus { get; set; } = new();

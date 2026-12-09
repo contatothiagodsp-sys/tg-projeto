@@ -74,17 +74,12 @@
 
             <Border x:Name="PanelFans" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <StackPanel Spacing="2" Margin="0,0,12,0">
-                            <TextBlock Text="Editor Visual de Curva de Ventoinha (Skia)" Classes="SectionTitle" TextWrapping="Wrap" />
-                            <TextBlock Text="Arraste os pontos mantendo segurança térmica (95 °C CPU / 88 °C GPU). Sincronia PWM preservada." Classes="Muted" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <TextBlock Grid.Column="1" Text="{CompiledBinding FanCurveText}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Classes="Muted" VerticalAlignment="Center" />
-                    </Grid>
-                    <ctrl:FanCurveEditorControl x:Name="FanCurveEditor"
-                                                Height="210"
-                                                CurveText="{CompiledBinding FanCurveText, Mode=TwoWay}"
-                                                CurrentTempC="{CompiledBinding LiveFanTempC}" />
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="CURVAS DE FAN" Classes="SectionTitle" TextWrapping="Wrap" />
+                        <TextBlock Text="Cada saída segue a curva escolhida. Proteção sempre ativa: 100% sem leitura de temperatura, com a CPU a 95 °C ou a GPU a 88 °C. Ao fechar o tHg, tudo volta à BIOS." Classes="Muted" TextWrapping="Wrap" />
+                        <TextBlock x:Name="TxtFanStatus" Text="Procurando saídas de fan…" Classes="Muted" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    </StackPanel>
+                    <StackPanel x:Name="FanList" Spacing="12" />
                 </StackPanel>
             </Border>
 
