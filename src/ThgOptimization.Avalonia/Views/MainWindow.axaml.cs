@@ -101,6 +101,7 @@ public partial class MainWindow : Window
             SuspendHotkeys = suspend => { if (suspend) UnregisterAllHotkeys(); else RegisterAllHotkeys(); },
         };
         _ctx.Fans = new FanService(settings, monitor, (t, m) => ShowToast(t, m));
+        _ctx.Lcd = new LcdService(settings, monitor, () => _ctx.GameMode?.Active == true, () => IsActive);
         _vm = new MainViewModel(_ctx);
         DataContext = _vm;
 
@@ -778,6 +779,7 @@ public partial class MainWindow : Window
         try { _overlay?.Close(); } catch { }
         try { _toast?.Close(); } catch { }
         try { _frames.Dispose(); } catch { }
+        try { _ctx.Lcd?.Dispose(); } catch (Exception ex) { AppLog.Warn("lcd", ex); }
         try { _ctx.Fans?.Dispose(); } catch (Exception ex) { AppLog.Warn("fans", ex); } // antes do monitor, que devolve as fans à BIOS
         try { _monitor.Dispose(); } catch { }
         try { _settings.FlushSave(); } catch { }

@@ -8,13 +8,13 @@
             <StackPanel Spacing="18" MaxWidth="1360">
                 <StackPanel Spacing="4">
                     <TextBlock Text="Periféricos" Classes="PageTitle" />
-                    <TextBlock Text="Motor RGB unificado, LCD Studio (SkiaSharp), dispositivos USB e portas COM" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock Text="RGB, telas LCD, dispositivos USB e portas COM" Classes="Muted" TextWrapping="Wrap" />
                 </StackPanel>
 
-                <Grid ColumnDefinitions="*,*">
-                    <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                <Grid ColumnDefinitions="*">
+                    <Border Grid.Column="0" Classes="Card">
                         <StackPanel Spacing="12">
-                            <TextBlock Text="MOTOR RGB UNIFICADO (OPENRGB · CORSAIR · RAZER · AULA · LIAN LI)" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <TextBlock Text="RGB (OPENRGB · HUB LIAN LI)" Classes="SectionTitle" TextWrapping="Wrap" />
                             <TextBlock x:Name="TxtRgbStatus" Text="Controla iluminação por CPU/temperatura ou efeitos suaves em RAM." Classes="Muted" TextWrapping="Wrap" />
                             <WrapPanel Orientation="Horizontal">
                                 <Button x:Name="BtnRgbStatic" Classes="FilterChip Active" Content="Fixo Ciano" Margin="0,0,8,6" Click="BtnRgbEffect_Click" />
@@ -29,16 +29,68 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
-                        <StackPanel Spacing="12">
-                            <TextBlock Text="LCD STUDIO (SKIASHARP · TURZX / LIAN LI TL LCD)" Classes="SectionTitle" TextWrapping="Wrap" />
-                            <TextBlock x:Name="TxtLcdStatus" Text="Detecte telas LCD de gabinete e water cooler via HID/Serial seguro (sem porta genérica)." Classes="Muted" TextWrapping="Wrap" />
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="BtnScanLcd" Classes="Primary" Content="Procurar telas LCD" Click="BtnScanLcd_Click" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
                 </Grid>
+
+                <Border Classes="Card">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="LCD STUDIO (TURZX · TURING · LIAN LI TL LCD)" Classes="SectionTitle" TextWrapping="Wrap" />
+                        <TextBlock x:Name="TxtLcdStatus" Text="Procure as telas de gabinete e water cooler, escolha uma imagem ou GIF e aplique. Cada tela guarda a sua configuração." Classes="Muted" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnScanLcd" Classes="Primary" Content="Procurar telas" Margin="0,0,8,6" Click="BtnScanLcd_Click" />
+                            <Button x:Name="BtnLcdReconnect" Classes="Subtle" Content="Reconectar" Margin="0,0,8,6" Click="BtnLcdReconnect_Click"
+                                    ToolTip.Tip="Solta as portas que o tHg abriu e envia de novo (depois de fechar o app da TURZX ou o L-Connect)." />
+                        </WrapPanel>
+                        <WrapPanel x:Name="LcdScreensPanel" Orientation="Horizontal" />
+                        <Grid x:Name="LcdEditor" ColumnDefinitions="Auto,*" IsVisible="False">
+                            <Border Background="#000" CornerRadius="10" Width="240" Height="240" Margin="0,0,18,0" VerticalAlignment="Top">
+                                <Image x:Name="LcdPreview" Stretch="Uniform" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="10">
+                                <TextBlock x:Name="TxtLcdEditTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="Subtle" Content="Escolher imagem ou GIF" Margin="0,0,8,6" Click="BtnLcdPick_Click" />
+                                    <Button Classes="Subtle" Content="Sem imagem (só sensores)" Margin="0,0,8,6" Click="BtnLcdClear_Click" />
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnLcdFill" Classes="FilterChip" Content="Preencher" Margin="0,0,6,6" Click="LcdFit_Click" />
+                                    <Button x:Name="BtnLcdFit" Classes="FilterChip" Content="Caber inteira" Margin="0,0,6,6" Click="LcdFit_Click" />
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal">
+                                    <CheckBox x:Name="ChkLcdCpuT" Content="CPU °C" Margin="0,0,14,4" IsCheckedChanged="LcdOption_Changed" />
+                                    <CheckBox x:Name="ChkLcdGpuT" Content="GPU °C" Margin="0,0,14,4" IsCheckedChanged="LcdOption_Changed" />
+                                    <CheckBox x:Name="ChkLcdCpuL" Content="CPU %" Margin="0,0,14,4" IsCheckedChanged="LcdOption_Changed" />
+                                    <CheckBox x:Name="ChkLcdGpuL" Content="GPU %" Margin="0,0,14,4" IsCheckedChanged="LcdOption_Changed" />
+                                    <CheckBox x:Name="ChkLcdClock" Content="Relógio" Margin="0,0,14,4" IsCheckedChanged="LcdOption_Changed" />
+                                </WrapPanel>
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <TextBlock Text="Brilho" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                    <Slider Grid.Column="1" x:Name="SldLcdBright" Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="LcdBright_Changed" />
+                                    <TextBlock Grid.Column="2" x:Name="TxtLcdBright" Width="44" TextAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                                <WrapPanel Orientation="Horizontal">
+                                    <TextBlock Text="Rotação" VerticalAlignment="Center" Margin="0,0,12,6" />
+                                    <Button x:Name="BtnLcdRot0" Classes="FilterChip" Content="0°" Tag="0" Margin="0,0,6,6" Click="LcdRot_Click" />
+                                    <Button x:Name="BtnLcdRot90" Classes="FilterChip" Content="90°" Tag="90" Margin="0,0,6,6" Click="LcdRot_Click" />
+                                    <Button x:Name="BtnLcdRot180" Classes="FilterChip" Content="180°" Tag="180" Margin="0,0,6,6" Click="LcdRot_Click" />
+                                    <Button x:Name="BtnLcdRot270" Classes="FilterChip" Content="270°" Tag="270" Margin="0,0,6,6" Click="LcdRot_Click" />
+                                </WrapPanel>
+                                <ComboBox x:Name="CmbLcdTarget" IsVisible="False" HorizontalAlignment="Left" MinWidth="320" SelectionChanged="CmbLcdTarget_Changed" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnLcdSend" Classes="Primary" Content="Aplicar nesta tela" Margin="0,0,8,6" Click="BtnLcdSend_Click" />
+                                    <Button x:Name="BtnLcdSendAll" Classes="Subtle" Content="Aplicar em todas" Margin="0,0,8,6" Click="BtnLcdSendAll_Click" />
+                                    <Button Classes="Subtle" Content="Salvar quadro" Margin="0,0,8,6" Click="BtnLcdSave_Click" />
+                                </WrapPanel>
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Spacing="2" Margin="0,0,12,0">
+                                        <TextBlock Text="Atualização contínua" FontWeight="SemiBold" />
+                                        <TextBlock Text="Sensores ao vivo: 1 quadro por segundo, mesmo com o tHg na bandeja (a cada 3 s durante um jogo)." Classes="Muted" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkLcdLoop" Classes="Compact" IsCheckedChanged="LcdLoop_Changed" />
+                                </Grid>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
 
                 <Border Classes="Card">
                     <StackPanel Spacing="12">

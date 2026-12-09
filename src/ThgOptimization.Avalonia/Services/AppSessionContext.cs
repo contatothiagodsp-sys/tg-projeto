@@ -11,6 +11,8 @@ public sealed class AppSessionContext
     public RgbEngine? Rgb { get; set; }
     /// <summary>Curvas de fan: vivem o app inteiro (seguem valendo com a janela na bandeja).</summary>
     public FanService? Fans { get; set; }
+    /// <summary>Telas LCD: a atualização contínua segue com a janela na bandeja.</summary>
+    public LcdService? Lcd { get; set; }
     public GameModeEngine? GameMode { get; set; }
     public IntelligenceService? Intelligence { get; set; }
     public List<GpuInfo> Gpus { get; set; } = new();

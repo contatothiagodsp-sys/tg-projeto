@@ -23,8 +23,12 @@ public partial class PeripheralsPage : UserControl, ILazyPage
         OnActivated();
     }
 
-    public void OnActivated() { }
-    public void OnTick() { }
+    public void OnActivated()
+    {
+        if (_ctx?.Lcd is { } lcd && lcd.Screens.Count > 0 && LcdScreensPanel.Children.Count == 0) BuildLcdScreens();
+    }
+
+    public void OnTick() => LcdTick();
 
     private void BtnRgbEffect_Click(object? sender, RoutedEventArgs e)
     {
@@ -73,24 +77,6 @@ public partial class PeripheralsPage : UserControl, ILazyPage
         if (_ctx?.Rgb == null) return;
         await _ctx.Rgb.StopAsync();
         TxtRgbStatus.Text = "Controle devolvido aos aplicativos/controladores originais.";
-    }
-
-    private async void BtnScanLcd_Click(object? sender, RoutedEventArgs e)
-    {
-        BtnScanLcd.IsEnabled = false;
-        TxtLcdStatus.Text = "Procurando telas LCD USB/HID/Seriais…";
-        try
-        {
-            var summary = await Task.Run(() =>
-            {
-                var known = UsbInventory.Scan().Where(d => d.Known != null && d.Known.Width > 0).ToList();
-                string? revC = TuringRevC.FindAwakePort();
-                if (known.Count == 0 && revC == null) return "Nenhuma tela LCD dedicada detectada no momento.";
-                return $"{known.Count} tela(s) conhecida(s) detectada(s)" + (revC != null ? $" · Turing Rev C em {revC}" : "") + ".";
-            });
-            TxtLcdStatus.Text = summary;
-        }
-        finally { BtnScanLcd.IsEnabled = true; }
     }
 
     private async void BtnScanUsb_Click(object? sender, RoutedEventArgs e)
