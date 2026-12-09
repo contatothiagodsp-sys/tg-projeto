@@ -826,10 +826,12 @@ public class FanLifecycleTests
         var answers = new Queue<FanInputs>(new[] { new FanInputs(50, null), new FanInputs(null, null) });
         float? last = null;
         var e = Engine((_, _, _) => answers.Dequeue());
-        e.Sensors.HoldLastValid = TimeSpan.Zero;
+        long clock = 1_000_000;
+        e.Sensors.Clock = () => clock;
+        e.Sensors.HoldLastValid = TimeSpan.FromSeconds(1);
         e.SetChannels(new[] { View(value => last = value) });
         e.Step();
-        Thread.Sleep(2);
+        clock += System.Diagnostics.Stopwatch.Frequency * 2; // 2 s sem leitura, passado o prazo de 1 s
         e.Step();
         Assert.Equal(100, last); // proteção de sempre: sem temperatura, 100%
     }

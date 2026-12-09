@@ -240,10 +240,24 @@ public class IntelligenceIntegrationTests : IDisposable
     [Fact]
     public async Task Probe_reports_latency_and_loss_from_the_gateway()
     {
+        // A sonda guarda só o resultado mais recente: cada ping falso espera o teste ler o anterior, senão uma perda pode ser
+        // sobrescrita antes da leitura (com a máquina carregada) e o teste falha sem motivo.
         int n = 0;
-        using var probe = new SessionNetProbe((_, _) => Task.FromResult(Interlocked.Increment(ref n) % 3 == 0 ? (false, 0L) : (true, 12L)));
+        using var consumed = new SemaphoreSlim(1);
+        using var probe = new SessionNetProbe(async (_, _) =>
+        {
+            await consumed.WaitAsync();
+            return Interlocked.Increment(ref n) % 3 == 0 ? (false, 0L) : (true, 12L);
+        });
         probe.Start(IPAddress.Parse("192.168.0.1"), TimeSpan.FromMilliseconds(10));
-        var got = await Collect(probe, 6);
+        var got = new List<(double? Ms, bool Lost)>();
+        var limit = DateTime.UtcNow.AddSeconds(10);
+        while (got.Count < 6 && DateTime.UtcNow < limit)
+        {
+            if (probe.TryTake(out double? ms, out bool lost)) { got.Add((ms, lost)); consumed.Release(); }
+            else await Task.Delay(5);
+        }
+        consumed.Release(); // destrava um ping que esteja esperando, para o Stop não aguardar o prazo
         probe.Stop();
         Assert.Equal(6, got.Count);
         Assert.Contains(got, g => g is { Ms: 12, Lost: false });

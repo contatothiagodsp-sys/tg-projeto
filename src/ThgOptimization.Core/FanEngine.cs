@@ -24,6 +24,9 @@ public sealed class FanSensorReader
     public TimeSpan HoldLastValid { get; set; } = TimeSpan.FromSeconds(15);
     public bool IsGpuPaused => _gpuPaused();
 
+    /// <summary>Relógio do prazo de espera. Os testes passam um que não depende do tempo real.</summary>
+    internal Func<long> Clock { get; set; } = Stopwatch.GetTimestamp;
+
     /// <summary>false = sensores fechados: a rodada é pulada, sem mexer nas fans.</summary>
     public bool TryRead(bool needCpu, bool needGpu, bool board, out float? cpu, out float? gpu) =>
         TryRead(needCpu, needGpu, board, out cpu, out gpu, out _);
@@ -41,7 +44,7 @@ public sealed class FanSensorReader
             if (_read(needCpu, readGpu, board) is not FanInputs read) return false;
             inputs = read;
         }
-        long now = Stopwatch.GetTimestamp();
+        long now = Clock();
         if (inputs.CpuC is float c) { _lastCpu = c; _cpuAt = now; }
         if (readGpu && inputs.GpuC is float g) { _lastGpu = g; _gpuAt = now; }
         bool freshCpu = !needCpu || inputs.CpuC != null;
