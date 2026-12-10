@@ -20,9 +20,9 @@ public interface IStressLoad
 
 /// <summary>O que o processo da GPU deve rodar. Vai por argumentos de linha de comando, só números e o nome da placa.</summary>
 public sealed record GpuWorkerRequest(string Mode, int Width = 1280, int Height = 720, bool Fullscreen = false, int Msaa = 4,
-                                      int Shells = 128, int Iterations = 48, int Seconds = 60, string Adapter = "")
+                                      int Shells = 128, int Iterations = 48, int Seconds = 60, string Adapter = "", int VramPercent = 70)
 {
-    public const string Burn = "burn", Game = "game";
+    public const string Burn = "burn", Game = "game", Vram = "vram";
     public const string Flag = "--bench-worker";
 
     public IReadOnlyList<string> ToArgs()
@@ -31,7 +31,7 @@ public sealed record GpuWorkerRequest(string Mode, int Width = 1280, int Height 
         return new[]
         {
             Flag, Mode, "--w", Width.ToString(inv), "--h", Height.ToString(inv), "--msaa", Msaa.ToString(inv), "--shells", Shells.ToString(inv),
-            "--iter", Iterations.ToString(inv), "--secs", Seconds.ToString(inv), "--full", Fullscreen ? "1" : "0", "--adapter", Adapter,
+            "--iter", Iterations.ToString(inv), "--secs", Seconds.ToString(inv), "--full", Fullscreen ? "1" : "0", "--pct", VramPercent.ToString(inv), "--adapter", Adapter,
         };
     }
 
@@ -40,7 +40,7 @@ public sealed record GpuWorkerRequest(string Mode, int Width = 1280, int Height 
     {
         int at = -1;
         for (int i = 0; i < args.Count; i++) if (args[i] == Flag) { at = i; break; }
-        if (at < 0 || at + 1 >= args.Count || args[at + 1] is not (Burn or Game)) return null;
+        if (at < 0 || at + 1 >= args.Count || args[at + 1] is not (Burn or Game or Vram)) return null;
         var map = new Dictionary<string, string>();
         for (int i = at + 2; i + 1 < args.Count; i += 2) map[args[i]] = args[i + 1];
         int Int(string k, int def, int min, int max) =>
@@ -48,13 +48,14 @@ public sealed record GpuWorkerRequest(string Mode, int Width = 1280, int Height 
         string adapter = map.TryGetValue("--adapter", out var a) ? a : "";
         if (adapter.Length > 128) adapter = adapter[..128];
         return new GpuWorkerRequest(args[at + 1], Int("--w", 1280, 320, 7680), Int("--h", 720, 240, 4320), Int("--full", 0, 0, 1) == 1,
-            Int("--msaa", 4, 1, 8), Int("--shells", 128, 8, 512), Int("--iter", 48, 0, 512), Int("--secs", 60, 5, 3600), adapter);
+            Int("--msaa", 4, 1, 8), Int("--shells", 128, 8, 512), Int("--iter", 48, 0, 512), Int("--secs", 60, 5, 3600), adapter, Int("--pct", 70, 10, 90));
     }
 }
 
 /// <summary>Uma linha do processo da GPU: "THG " + JSON. Kind: status, result, error, closed.</summary>
 public sealed record GpuWorkerMessage(string Kind, double Fps = 0, long Frames = 0, double Progress = 0, string? Adapter = null,
-                                      double AvgFps = 0, double Low1Fps = 0, double Seconds = 0, int Width = 0, int Height = 0, string? Message = null)
+                                      double AvgFps = 0, double Low1Fps = 0, double Seconds = 0, int Width = 0, int Height = 0, string? Message = null,
+                                      long Errors = 0, double TestedGb = 0)
 {
     public const string Prefix = "THG ";
     private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -107,7 +108,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
 
     public string? Failure { get; private set; }
     public bool FailureIsError { get; private set; }
-    public string Status => Error != null ? "GPU: erro" : Fps > 0 ? $"GPU {Fps:0} FPS" : "GPU iniciando";
+    public string Status => Error != null ? "GPU: erro" : TestedGb > 0 ? $"VRAM {TestedGb:0.0} GB · {Errors} erro(s)" : Fps > 0 ? $"GPU {Fps:0} FPS" : "GPU iniciando";
 
     public void Start()
     {
@@ -161,9 +162,11 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
         {
             case "status":
                 Fps = m.Fps; Frames = m.Frames; Progress = m.Progress;
+                Vram(m);
                 break;
             case "result":
                 Result = m; Frames = m.Frames; Progress = 1;
+                Vram(m);
                 break;
             case "error":
                 Error = m.Message ?? "erro desconhecido";
@@ -174,6 +177,18 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
                 Fail("Interrompido: a janela do teste de GPU foi fechada.", error: false);
                 break;
         }
+    }
+
+    /// <summary>Teste de VRAM: erros de conferência acumulados e quanto da memória está em teste.</summary>
+    public long Errors { get; private set; }
+    public double TestedGb { get; private set; }
+
+    private void Vram(GpuWorkerMessage m)
+    {
+        if (m.TestedGb > 0) TestedGb = m.TestedGb;
+        if (m.Errors <= Errors) return;
+        Errors = m.Errors;
+        Fail($"REPROVADO: {Errors} erro(s) na memória de vídeo. Se a memória da GPU tem overclock, volte um passo.", error: true);
     }
 
     /// <summary>Saída sem resultado, sem erro e sem pedido de parada = o processo caiu.</summary>

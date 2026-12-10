@@ -1,0 +1,560 @@
+#pragma warning disable THGOC001 // provedores de offset: a trava OcGate continua decidindo se algo chega ao hardware
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using ThgOptimization.Core.Benchmark;
+using ThgOptimization.Core.Oc;
+
+namespace ThgOptimization.ViewModels;
+
+/// <summary>O que a aba Overclock usa do sistema. Os testes trocam cada peça.</summary>
+public sealed record OcServices(
+    Func<IGpuTuningInfo?> Nvidia,
+    Func<IOverclockProvider?> OffsetProvider,
+    string GpuName,
+    string GpuVendor,
+    string CpuName,
+    Func<string, string, string, string?, Task<bool>> Confirm,
+    Func<bool> IsAdmin,
+    Action ArmWatchdog,
+    Action DisarmWatchdog,
+    Func<HardwareErrors> RecentErrors,
+    Func<(string Maker, string Model)> Motherboard,
+    Func<OcBackends> Backends,
+    Func<GpuWorkerRequest, GpuWorkerClient> GpuWorker,
+    Func<(Func<int>? Count, IDisposable? Handle)> Whea,
+    StressSensors Sensors,
+    Func<StressTester> NewStress);
+
+/// <summary>
+/// Aba Overclock: limite de energia e teto de clock da GPU NVIDIA (NVML, tudo ou nada, volta ao padrão ao reiniciar), com aviso de
+/// risco, confirmação em 20 s ("manter este ajuste?"), perfis, verificador de estabilidade (stress de CPU/RAM/GPU que desfaz o ajuste
+/// de GPU se algo falhar), teste da memória de vídeo, offset de clock (NVIDIA e AMD, atrás da trava OcGate), erros recentes e o guia
+/// da BIOS. Sem nada de Avalonia: roda nos testes.
+/// </summary>
+public partial class OcViewModel : ObservableObject, IDisposable
+{
+    public static readonly string[] TargetLabels = { "CPU + RAM", "GPU", "CPU + RAM + GPU" };
+    public static readonly TimeSpan[] Durations = { TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(30) };
+    public static readonly string[] DurationLabels = { "5 min", "15 min", "30 min" };
+    public static readonly TimeSpan[] VramDurations = { TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30) };
+    public static readonly string[] VramDurationLabels = { "Rápido · 2 min", "Padrão · 10 min", "Longo · 30 min" };
+    public const int KeepSeconds = 20, ProfileSlots = 5;
+
+    private readonly AppSettings _settings;
+    private readonly Action _save;
+    private readonly OcServices _svc;
+    private readonly IGpuTuningInfo? _gpu;
+    private List<(string Label, uint? Cap)> _caps = new();
+    private uint? _currentCap;
+    private DateTime? _keepDeadline;
+    private (uint Mw, uint? Cap)? _beforeApply;
+    private StressTester? _stress;
+    private IDisposable? _wheaHandle;
+    private bool _verifying, _verifyStoppedByUser;
+    private string _verifyLabel = "";
+    private GpuWorkerClient? _vram;
+    private DateTime _vramUntil;
+    private IOverclockProvider? _offset;
+    private OcRollbackWatchdog? _offsetWatch;
+    private IDisposable? _offsetWhea;
+
+    /// <summary>Só nos testes: relógio controlado.</summary>
+    internal Func<DateTime> Now { get; init; } = () => DateTime.Now;
+    /// <summary>Só nos testes: a conferência do clock não espera.</summary>
+    internal Action<TimeSpan>? Wait { get; init; }
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(PowerText))] private double _powerW;
+    [ObservableProperty] private double _powerMinW;
+    [ObservableProperty] private double _powerMaxW = 1;
+    [ObservableProperty] private int _capIndex;
+    [ObservableProperty] private string[] _capLabels = Array.Empty<string>();
+    [ObservableProperty] private string _gpuState = "";
+    [ObservableProperty] private string _resultText = "";
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Idle))] private bool _busy;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(KeepVisible))] private int _keepCountdown;
+    [ObservableProperty] private string _profilesText = "";
+    [ObservableProperty] private bool _autoProfile;
+
+    [ObservableProperty] private int _targetIndex = 2;
+    [ObservableProperty] private int _durationIndex = 1;
+    [ObservableProperty] private string _label = "";
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Idle), nameof(VerifyButtonText))] private bool _verifyRunning;
+    [ObservableProperty] private string _verifyStatus = "";
+    [ObservableProperty] private string _verdictText = "";
+    [ObservableProperty] private string _historyText = "";
+
+    [ObservableProperty] private int _vramDurationIndex = 1;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(Idle), nameof(VramButtonText))] private bool _vramRunning;
+    [ObservableProperty] private string _vramText = "Grava e confere até 70% da memória da placa de vídeo, em passadas com padrões diferentes. Um erro já reprova.";
+
+    [ObservableProperty] private int _offsetMhz;
+    [ObservableProperty] private string _offsetText = "";
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(OffsetConfirmVisible))] private bool _offsetPending;
+
+    [ObservableProperty] private string _errorsText = "Lendo o registro de eventos…";
+    [ObservableProperty] private string _setupText = "";
+    [ObservableProperty] private string _guideText = "";
+
+    public bool HasNvidia => _gpu != null;
+    public bool HasOffset => _offset != null;
+    public bool Idle => !Busy && !VerifyRunning && !VramRunning;
+    public bool KeepVisible => KeepCountdown > 0;
+    public bool OffsetConfirmVisible => OffsetPending;
+    public string PowerText => $"{PowerW:0} W";
+    public string VerifyButtonText => VerifyRunning ? "Cancelar verificação" : "Iniciar verificação";
+    public string VramButtonText => VramRunning ? "Parar teste de VRAM" : "Testar a memória de vídeo";
+    public string GpuTitle => "GPU · " + (_svc.GpuName.Length > 0 ? _svc.GpuName : "não encontrada");
+    public string OffsetLimits => _offset?.Vendor == OcVendor.AmdGpu
+        ? $"0 a +{OcLimits.AmdGpuMaxSafeOcMhz} MHz (até +{OcLimits.AmdGpuMaxOffsetMhz} com confirmação), abaixo de {OcLimits.AmdGpuMaxTempC:0} °C"
+        : $"0 a +{OcLimits.NvidiaMaxOffsetMhz} MHz, abaixo de {OcLimits.NvidiaMaxTempC:0} °C";
+    public string GateText => OcGate.Block(isSimulated: false) is { } why
+        ? why + " Falta: " + string.Join(" ", OcGate.PendingCriteria.Select((c, i) => $"({i + 1}) {c}"))
+        : "Offset liberado nesta versão.";
+
+    public OcViewModel(AppSettings settings, Action save, OcServices services)
+    {
+        _settings = settings;
+        _save = save;
+        _svc = services;
+        _gpu = Safe(services.Nvidia);
+        _offset = Safe(services.OffsetProvider);
+        _currentCap = OcClockState.RestoredCap(settings.OcAppliedCapMhz, settings.OcAppliedCapAtUtc, BootTimeUtc());
+        _autoProfile = settings.OcAutoProfile >= 0;
+        LoadGpu();
+        RefreshProfiles();
+        RefreshHistory();
+        SetupText = "CPU · " + OcSetupAdvisor.CpuAdvice(services.CpuName) + "\nGPU · " + OcSetupAdvisor.GpuAdvice(services.GpuName);
+        OffsetText = HasOffset ? GateText : "Offset de clock só em placas NVIDIA (NVML) e AMD (ADLX) com o driver do fabricante.";
+    }
+
+    private static T? Safe<T>(Func<T?> f) where T : class
+    {
+        try { return f(); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or System.Runtime.InteropServices.SEHException)
+        {
+            Infrastructure.AppLog.Warn("oc", ex);
+            return null;
+        }
+    }
+
+    private static DateTime BootTimeUtc() => DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+
+    /// <summary>Leituras lentas (registro de eventos, WMI, drivers): chame fora do construtor, em segundo plano.</summary>
+    public async Task LoadSlowAsync()
+    {
+        try
+        {
+            var errors = await Task.Run(_svc.RecentErrors);
+            ErrorsText = errors.Error != null ? "Não foi possível ler o registro: " + errors.Error
+                : errors.Total == 0 ? "Nenhum erro de hardware nem reinício do driver de vídeo nos últimos 7 dias."
+                : $"Últimos 7 dias: {errors.Whea} erro(s) WHEA · {errors.GpuResets} reinício(s) do driver de vídeo.\nÚltimo: {errors.LastDetail}";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ErrorsText = "Não foi possível ler o registro: " + ex.Message; }
+        try
+        {
+            var (maker, model) = await Task.Run(_svc.Motherboard);
+            GuideText = OcBiosGuide.Text(maker, model, _svc.CpuName);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { GuideText = OcBiosGuide.Text("", "", _svc.CpuName); Infrastructure.AppLog.Debug("oc", ex); }
+        try
+        {
+            var b = await Task.Run(_svc.Backends);
+            SetupText += "\nNeste PC: " + OcSetupAdvisor.BackendSummary(b);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Infrastructure.AppLog.Debug("oc", ex); }
+    }
+
+    // ------------------------------------------------------------ energia e teto (NVIDIA)
+
+    private void LoadGpu()
+    {
+        if (_gpu == null)
+        {
+            GpuState = _svc.GpuName.Length > 0 ? OcSetupAdvisor.GpuAdvice(_svc.GpuName) : "Ajustes de energia e teto só em placas NVIDIA (NVML oficial).";
+            return;
+        }
+        if (_gpu.PowerConstraintsMw() is { } c && c.Min > 0 && c.Max > c.Min)
+        {
+            PowerMinW = c.Min / 1000.0;
+            PowerMaxW = c.Max / 1000.0;
+        }
+        if (_gpu.PowerLimitMw() is uint now) PowerW = Math.Clamp(now / 1000.0, PowerMinW, PowerMaxW);
+        _caps = OcClockState.Choices(_gpu.MaxClockMhz(), _currentCap);
+        CapLabels = _caps.Select(c => c.Label).ToArray();
+        CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), _currentCap));
+        UpdateState();
+    }
+
+    public void UpdateState()
+    {
+        if (_gpu == null) return;
+        string W(uint? mw) => mw is uint v ? $"{v / 1000.0:0} W" : "—";
+        GpuState = $"Limite de energia atual {W(_gpu.PowerLimitMw())} (padrão {W(_gpu.PowerDefaultMw())}, faixa {PowerMinW:0} a {PowerMaxW:0} W) · " +
+                   $"teto de clock: {(_currentCap is uint c ? $"{c} MHz" : "nenhum")} · clock agora: {(_gpu.ClockMhz() is uint mhz ? $"{mhz} MHz" : "—")}" +
+                   (_gpu.TempC() is double t ? $" · {t:0} °C" : "");
+    }
+
+    private string HardwareId => OcRisk.HardwareId(_svc.GpuVendor, _svc.GpuName);
+
+    /// <summary>Primeira vez nesta placa: aviso de garantia. Placa trocada pede o aceite de novo.</summary>
+    private async Task<bool> ConfirmRiskAsync()
+    {
+        string? migrated = OcRisk.MigratedId(_settings.OcRiskAccepted, _settings.OcRiskHardwareId, HardwareId);
+        if (migrated != _settings.OcRiskHardwareId) { _settings.Mutate(() => _settings.OcRiskHardwareId = migrated); _save(); }
+        if (OcRisk.IsAccepted(_settings.OcRiskAccepted, _settings.OcRiskHardwareId, HardwareId)) return true;
+        bool ok = await _svc.Confirm("Antes de ajustar a placa de vídeo",
+            "Mudar limites de energia e clocks pode causar instabilidade e perda de dados, e alguns fabricantes não cobrem danos por overclock na garantia. " +
+            "Os ajustes voltam ao padrão ao reiniciar o PC e o tHg desfaz sozinho se você não confirmar em 20 segundos. Quer continuar, por sua conta e risco?",
+            "Entendi, continuar", "Cancelar");
+        if (!ok) return false;
+        _settings.Mutate(() => { _settings.OcRiskAccepted = true; _settings.OcRiskHardwareId = HardwareId; });
+        _save();
+        return true;
+    }
+
+    [RelayCommand]
+    private async Task Apply()
+    {
+        if (_gpu == null || Busy) return;
+        if (!_svc.IsAdmin()) { ResultText = "Abra o tHg Optimization como administrador para mudar a placa de vídeo."; return; }
+        if (!await ConfirmRiskAsync()) return;
+        await ApplyAsync((uint)Math.Round(PowerW * 1000), _caps.ElementAtOrDefault(CapIndex).Cap, askToKeep: true);
+    }
+
+    /// <summary>Tudo ou nada (GpuOcTransaction). "Aplicado" só depois de ler de volta.</summary>
+    private async Task ApplyAsync(uint mw, uint? cap, bool askToKeep)
+    {
+        if (_gpu == null) return;
+        Busy = true;
+        uint? previousCap = _currentCap;
+        uint? previousMw = _gpu.PowerLimitMw();
+        _svc.ArmWatchdog(); // se o PC travar nos próximos 30 min, o perfil não é reaplicado sozinho
+        try
+        {
+            var outcome = await Task.Run(() => GpuOcTransaction.Apply(_gpu, mw, cap, previousCap, Wait));
+            if (outcome.Applied)
+            {
+                SetCap(cap);
+                Infrastructure.AppLog.Info("oc", outcome.Message);
+                ResultText = outcome.Message;
+                if (askToKeep && previousMw is uint pm)
+                {
+                    _beforeApply = (pm, previousCap);
+                    _keepDeadline = Now() + TimeSpan.FromSeconds(KeepSeconds);
+                    KeepCountdown = KeepSeconds;
+                    ResultText += $" Manter? Sem resposta em {KeepSeconds} s, volta ao anterior.";
+                }
+            }
+            else
+            {
+                if (outcome.Restored) _svc.DisarmWatchdog(); // nada ficou valendo
+                Infrastructure.AppLog.Error("oc", outcome.Message);
+                ResultText = outcome.Message;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Infrastructure.AppLog.Error("oc", ex);
+            ResultText = "Erro ao aplicar: " + ex.Message;
+        }
+        finally
+        {
+            Busy = false;
+            UpdateState();
+        }
+    }
+
+    private void SetCap(uint? cap)
+    {
+        _currentCap = cap;
+        _settings.Mutate(() => { _settings.OcAppliedCapMhz = cap; _settings.OcAppliedCapAtUtc = cap != null ? DateTime.UtcNow : null; });
+        _save();
+    }
+
+    [RelayCommand]
+    private void Keep()
+    {
+        if (_keepDeadline == null) return;
+        _keepDeadline = null;
+        _beforeApply = null;
+        KeepCountdown = 0;
+        ResultText = "Ajuste mantido. Rode o verificador para confirmar a estabilidade.";
+    }
+
+    [RelayCommand]
+    private async Task Revert()
+    {
+        if (_beforeApply is not { } before) return;
+        _keepDeadline = null;
+        _beforeApply = null;
+        KeepCountdown = 0;
+        PowerW = Math.Clamp(before.Mw / 1000.0, PowerMinW, PowerMaxW);
+        CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), before.Cap));
+        await ApplyAsync(before.Mw, before.Cap, askToKeep: false);
+        ResultText = "Voltou ao ajuste anterior. " + ResultText;
+    }
+
+    [RelayCommand]
+    private void Reset()
+    {
+        if (_gpu == null) return;
+        if (!_svc.IsAdmin()) { ResultText = "Abra o tHg Optimization como administrador para mudar a placa de vídeo."; return; }
+        var (power, clock) = _gpu.ResetToDefault();
+        if (clock == 0) SetCap(null);
+        if (_gpu.PowerDefaultMw() is uint def) PowerW = Math.Clamp(def / 1000.0, PowerMinW, PowerMaxW);
+        CapIndex = 0;
+        var (complete, message) = OcWatchdog.DescribeReset(power, clock, Nvml.Explain);
+        if (complete) _svc.DisarmWatchdog(); // parcial: o aviso fica, porque parte do ajuste continua valendo
+        _keepDeadline = null;
+        _beforeApply = null;
+        KeepCountdown = 0;
+        ResultText = message;
+        UpdateState();
+    }
+
+    // ------------------------------------------------------------ perfis
+
+    private void RefreshProfiles()
+    {
+        var list = _settings.CopyList(s => s.OcProfiles);
+        ProfilesText = string.Join("\n", Enumerable.Range(0, ProfileSlots).Select(i =>
+            list.ElementAtOrDefault(i) is { } p ? $"{i + 1}: {p.PowerW:0} W · {(p.CapMhz is uint c ? $"{c} MHz" : "sem teto")}" : $"{i + 1}: vazio"));
+    }
+
+    [RelayCommand]
+    private void SaveProfile(string? slot)
+    {
+        if (!int.TryParse(slot, out int k) || k < 1 || k > ProfileSlots || _gpu == null) return;
+        var p = new OcProfile(Math.Round(PowerW), _caps.ElementAtOrDefault(CapIndex).Cap);
+        _settings.Mutate(() =>
+        {
+            while (_settings.OcProfiles.Count < ProfileSlots) _settings.OcProfiles.Add(null);
+            _settings.OcProfiles[k - 1] = p;
+        });
+        _save();
+        RefreshProfiles();
+        ResultText = $"Perfil {k} salvo.";
+    }
+
+    [RelayCommand]
+    private async Task LoadProfile(string? slot)
+    {
+        if (!int.TryParse(slot, out int k) || _gpu == null || _settings.Read(s => s.OcProfiles.ElementAtOrDefault(k - 1)) is not OcProfile p) return;
+        if (!_svc.IsAdmin()) { ResultText = "Abra o tHg Optimization como administrador para mudar a placa de vídeo."; return; }
+        if (!await ConfirmRiskAsync()) return;
+        PowerW = Math.Clamp(p.PowerW, PowerMinW, PowerMaxW);
+        _caps = OcClockState.Choices(_gpu.MaxClockMhz(), p.CapMhz);
+        CapLabels = _caps.Select(c => c.Label).ToArray();
+        CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), p.CapMhz));
+        await ApplyAsync((uint)Math.Round(PowerW * 1000), p.CapMhz, askToKeep: true);
+    }
+
+    partial void OnAutoProfileChanged(bool value)
+    {
+        _settings.Mutate(() => _settings.OcAutoProfile = value ? 0 : -1);
+        _save();
+    }
+
+    /// <summary>
+    /// Ao abrir o app: aplica o perfil 1 se o usuário pediu, se a placa é a mesma do aceite e se o PC não travou nem o driver caiu depois
+    /// do último ajuste. Devolve o que aconteceu, ou null se não havia o que fazer.
+    /// </summary>
+    public static string? AutoApply(AppSettings s, IGpuTuningInfo? gpu, string hardwareId, Func<string?> watchdogBlock, Action arm, Action disarm)
+    {
+        if (gpu == null || s.OcAutoProfile < 0 || s.Read(x => x.OcProfiles.ElementAtOrDefault(x.OcAutoProfile)) is not OcProfile p) return null;
+        if (!OcRisk.IsAccepted(s.OcRiskAccepted, s.OcRiskHardwareId, hardwareId)) return "Perfil de overclock não aplicado: a placa de vídeo mudou e o aviso de risco precisa ser aceito de novo.";
+        if (watchdogBlock() is { } why)
+        {
+            s.Mutate(() => s.OcAutoProfile = -1);
+            return $"Perfil de overclock não aplicado e desligado: {why}";
+        }
+        arm();
+        uint? previous = OcClockState.RestoredCap(s.OcAppliedCapMhz, s.OcAppliedCapAtUtc, BootTimeUtc());
+        var outcome = GpuOcTransaction.Apply(gpu, (uint)Math.Round(p.PowerW * 1000), p.CapMhz, previous);
+        if (outcome.Applied) s.Mutate(() => { s.OcAppliedCapMhz = p.CapMhz; s.OcAppliedCapAtUtc = p.CapMhz != null ? DateTime.UtcNow : null; });
+        else if (outcome.Restored) disarm();
+        return outcome.Message;
+    }
+
+    // ------------------------------------------------------------ relógio da janela
+
+    public void Tick()
+    {
+        if (_keepDeadline is DateTime until)
+        {
+            int left = (int)Math.Ceiling((until - Now()).TotalSeconds);
+            if (left <= 0) { _ = Revert(); ResultText = "Sem confirmação: voltando ao ajuste anterior…"; }
+            else KeepCountdown = left;
+        }
+        if (_verifying) TickVerify();
+        if (VramRunning) TickVram();
+    }
+
+    // ------------------------------------------------------------ verificador de estabilidade
+
+    [RelayCommand]
+    private void Verify()
+    {
+        if (VerifyRunning) { _verifyStoppedByUser = true; _stress?.Stop(); FinishVerify(); return; }
+        if (!Idle) return;
+        bool cpu = TargetIndex != 1, gpu = TargetIndex != 0;
+        var duration = Durations[Math.Clamp(DurationIndex, 0, Durations.Length - 1)];
+        _verifyLabel = Label.Trim().Length > 0 ? Label.Trim() : "sem descrição";
+        var (count, handle) = _svc.Whea();
+        _wheaHandle = handle;
+        IStressLoad? load = gpu ? _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Burn, 1920, 1080, Msaa: 4, Shells: 128, Iterations: 48,
+                                                                      Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName())) : null;
+        _stress = _svc.NewStress();
+        _stress.Start(cpu, ram: cpu, 0.6, duration, _svc.Sensors.CpuTemp, gpu ? _svc.Sensors.GpuTemp : null, count, load);
+        _verifying = true;
+        _verifyStoppedByUser = false;
+        VerifyRunning = true;
+        VerdictText = "";
+        VerifyStatus = $"Stress {TargetLabels[TargetIndex]} por {duration.TotalMinutes:0} min…";
+    }
+
+    private void TickVerify()
+    {
+        if (_stress == null) return;
+        if (_stress.Running) { VerifyStatus = _stress.Snapshot().LiveLine(Read(_svc.Sensors.CpuTemp), Read(_svc.Sensors.CpuPower)); return; }
+        FinishVerify();
+    }
+
+    private static double? Read(Func<double?> f)
+    {
+        try { return f(); } catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    private void FinishVerify()
+    {
+        if (!_verifying || _stress == null) return;
+        _verifying = false;
+        _wheaHandle?.Dispose();
+        _wheaHandle = null;
+        var snap = _stress.Snapshot();
+        bool completed = snap.StopReason?.StartsWith("Concluído", StringComparison.Ordinal) == true;
+        bool stable = !snap.Failed && completed;
+        string verdict = stable ? "ESTÁVEL" : snap.Failed ? "INSTÁVEL" : _verifyStoppedByUser ? "CANCELADO" : "INCONCLUSIVO";
+        string why = stable
+            ? $"Nenhum erro em {snap.Elapsed.TotalMinutes:0} min. Para Curve Optimizer, use o PC normalmente por um dia e confira os erros recentes."
+            : snap.Failed ? "Volte um passo no ajuste e teste de novo." : snap.StopReason ?? "Parado antes do fim.";
+        // Falhou com a GPU ajustada pelo tHg: volta ao padrão na hora, sem esperar o usuário.
+        if (!stable && !_verifyStoppedByUser && _gpu != null && (_currentCap != null || _gpu.PowerLimitMw() != _gpu.PowerDefaultMw()))
+        {
+            var (power, clock) = _gpu.ResetToDefault();
+            if (clock == 0) SetCap(null);
+            var (complete, msg) = OcWatchdog.DescribeReset(power, clock, Nvml.Explain);
+            if (complete) _svc.DisarmWatchdog();
+            why += " Ajuste da GPU revertido para segurança: " + msg;
+            UpdateState();
+        }
+        VerdictText = $"{verdict} · {_verifyLabel}\n{why}\n\n{snap.Summary()}";
+        VerifyStatus = $"Concluído em {snap.Elapsed:mm\\:ss}.";
+        if (!_verifyStoppedByUser)
+        {
+            var record = new BenchRecord(DateTime.Now, "oc", stable ? 1.0 : 0.15, $"{(stable ? "estável" : verdict)} · {_verifyLabel} · {TargetLabels[TargetIndex]}");
+            _settings.Mutate(() => _settings.BenchRecords.Insert(0, record));
+            _save();
+            RefreshHistory();
+        }
+        VerifyRunning = false;
+    }
+
+    private void RefreshHistory()
+    {
+        var list = _settings.CopyList(s => s.BenchRecords.Where(r => r.Test == "oc"));
+        HistoryText = list.Count == 0 ? "" : "Verificações anteriores:\n" + string.Join("\n", list.Take(10).Select(r => $"• {r.Date:dd/MM HH:mm} · {r.Summary}"));
+    }
+
+    // ------------------------------------------------------------ VRAM
+
+    [RelayCommand]
+    private void Vram()
+    {
+        if (VramRunning) { _vram?.Stop(); FinishVram("Parado pelo usuário."); return; }
+        if (!Idle) return;
+        var duration = VramDurations[Math.Clamp(VramDurationIndex, 0, VramDurations.Length - 1)];
+        _vram = _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Vram, Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName(), VramPercent: 70));
+        _vramUntil = Now() + duration + TimeSpan.FromSeconds(30);
+        _vram.Start();
+        VramRunning = true;
+        VramText = "Reservando a memória de vídeo…";
+    }
+
+    private void TickVram()
+    {
+        if (_vram == null) return;
+        if (_vram.Failure != null || _vram.Completion.IsCompleted) { FinishVram(null); return; }
+        if (Now() > _vramUntil) { _vram.Stop(); FinishVram("O teste passou do tempo sem responder."); return; }
+        VramText = _vram.TestedGb > 0
+            ? $"{_vram.TestedGb:0.0} GB em teste · {_vram.Progress:P0} · {_vram.Errors} erro(s)"
+            : "Reservando a memória de vídeo…";
+    }
+
+    private void FinishVram(string? stopped)
+    {
+        var v = _vram;
+        _vram = null;
+        VramRunning = false;
+        if (v == null) return;
+        string gb = v.TestedGb > 0 ? $"{v.TestedGb:0.0} GB" : "a memória";
+        VramText = v.Errors > 0 ? $"REPROVADO: {v.Errors} erro(s) em {gb}. Se a memória da GPU tem overclock, volte um passo."
+                 : v.Failure != null ? v.Failure
+                 : stopped ?? (v.Result != null ? $"APROVADO: {gb} conferidos sem erro ({v.Result.Message})." : "O teste terminou sem resultado.");
+        v.Dispose();
+    }
+
+    // ------------------------------------------------------------ offset de clock (experimental, atrás da trava)
+
+    [RelayCommand]
+    private async Task ApplyOffset()
+    {
+        if (_offset == null || !Idle) return;
+        if (!await ConfirmRiskAsync()) return;
+        bool aboveSafe = _offset.Vendor == OcVendor.AmdGpu && OffsetMhz > OcLimits.AmdGpuMaxSafeOcMhz;
+        if (aboveSafe && !await _svc.Confirm("Acima da faixa segura", $"+{OffsetMhz} MHz passa da faixa segura (+{OcLimits.AmdGpuMaxSafeOcMhz}). Continuar?", "Continuar", "Cancelar"))
+            return;
+        var r = await Task.Run(() => _offset.Apply(new OcRequest(_offset.Vendor, OffsetMhz, aboveSafe)));
+        OffsetText = r.Message;
+        if (r.Status != OcStatus.Applied) return;
+        // Vigia: WHEA/TDR ou temperatura no limite desfazem; sem "está estável" em 2 min, desfaz também.
+        var (count, handle) = _svc.Whea();
+        _offsetWatch?.Dispose();
+        _offsetWhea?.Dispose();
+        _offsetWhea = handle;
+        _offsetWatch = new OcRollbackWatchdog(_offset, count ?? (() => 0));
+        _offsetWatch.RolledBack += reason => Avalonia.Threading.Dispatcher.UIThread.Post(() => { OffsetPending = false; OffsetText = "Offset desfeito: " + reason; });
+        _offsetWatch.StartBackgroundMonitor(TimeSpan.FromMinutes(2));
+        OffsetPending = true;
+        OffsetText += " Jogue ou rode o verificador e confirme em até 2 min, ou ele volta sozinho.";
+    }
+
+    [RelayCommand]
+    private void ConfirmOffset()
+    {
+        _offsetWatch?.Confirm();
+        OffsetPending = false;
+        OffsetText = "Offset mantido. O vigia continua: erro de hardware ou temperatura no limite desfazem o ajuste.";
+    }
+
+    [RelayCommand]
+    private async Task RestoreOffset()
+    {
+        if (_offset == null) return;
+        if (_offsetWatch != null) await _offsetWatch.StopBackgroundMonitorAsync();
+        var r = await Task.Run(_offset.Restore);
+        OffsetPending = false;
+        OffsetText = r.Message;
+    }
+
+    public void Dispose()
+    {
+        if (_verifying) { _verifyStoppedByUser = true; _stress?.Stop(); FinishVerify(); }
+        _vram?.Stop();
+        _vram?.Dispose();
+        _offsetWatch?.Dispose();
+        _offsetWhea?.Dispose();
+        _wheaHandle?.Dispose();
+        GC.SuppressFinalize(this);
+    }
+}

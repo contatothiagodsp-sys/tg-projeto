@@ -29,7 +29,12 @@ public static class BenchWorker
 
         try
         {
-            return req.Mode == GpuWorkerRequest.Game ? RunGame(req, stop.Token) : RunBurn(req, stop.Token);
+            return req.Mode switch
+            {
+                GpuWorkerRequest.Game => RunGame(req, stop.Token),
+                GpuWorkerRequest.Vram => RunVram(req, stop.Token),
+                _ => RunBurn(req, stop.Token),
+            };
         }
         catch (Exception ex)
         {
@@ -67,6 +72,23 @@ public static class BenchWorker
         if (burn.Error != null) { Emit(new GpuWorkerMessage("error", Message: burn.Error, Adapter: burn.AdapterUsed)); return 1; }
         if (burn.ClosedByUser) { Emit(new GpuWorkerMessage("closed", Frames: burn.Frames, Adapter: burn.AdapterUsed)); return 0; }
         Emit(new GpuWorkerMessage("result", Frames: burn.Frames, AvgFps: burn.AverageFps, Seconds: sw.Elapsed.TotalSeconds, Adapter: burn.AdapterUsed));
+        return 0;
+    }
+
+    private static int RunVram(GpuWorkerRequest req, CancellationToken ct)
+    {
+        var test = new VramTest { AdapterName = req.Adapter, Percent = req.VramPercent, Duration = TimeSpan.FromSeconds(req.Seconds) };
+        var sw = Stopwatch.StartNew();
+        var last = TimeSpan.Zero;
+        test.Run(ct, () =>
+        {
+            if (sw.Elapsed - last < TimeSpan.FromMilliseconds(500) && test.Errors == 0) return;
+            last = sw.Elapsed;
+            Emit(new GpuWorkerMessage("status", Progress: test.Progress, Adapter: test.AdapterUsed, Errors: test.Errors, TestedGb: test.TestedGb,
+                                                     Message: $"passada {test.Passes}"));
+        });
+        Emit(new GpuWorkerMessage("result", Seconds: sw.Elapsed.TotalSeconds, Adapter: test.AdapterUsed, Errors: test.Errors, TestedGb: test.TestedGb,
+                                  Message: $"{test.Passes} passada(s)"));
         return 0;
     }
 

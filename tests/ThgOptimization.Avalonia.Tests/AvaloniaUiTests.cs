@@ -530,7 +530,16 @@ public sealed class AvaloniaUiTests
             Assert.Equal("Rodando 01:00 de 30:00", page.FindControl<TextBlock>("TxtStressStatus")!.Text);
             Assert.True(page.FindControl<Button>("BtnStressStart")!.Command != null);
 
-            foreach (string tab in new[] { "TabStress", "TabBench", "TabDiag", "TabTools" })
+            page.FindControl<Button>("TabOc")!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            win.UpdateLayout();
+            Assert.True(page.FindControl<StackPanel>("PanelOc")!.IsVisible);
+            Assert.NotNull(page.FindControl<Button>("BtnOcVerify")!.Command);
+            Assert.NotNull(page.FindControl<Button>("BtnVram")!.Command);
+            page.Oc!.VerdictText = "ESTÁVEL · teste";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("ESTÁVEL · teste", page.FindControl<SelectableTextBlock>("TxtOcVerdict")!.Text);
+
+            foreach (string tab in new[] { "TabStress", "TabBench", "TabDiag", "TabOc", "TabTools" })
             {
                 page.FindControl<Button>(tab)!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 win.UpdateLayout();

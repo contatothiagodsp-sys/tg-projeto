@@ -228,10 +228,12 @@ Feito em 2026-12-10, sem subir a versão:
 - [ ] Rodar no PC real: medição e Lab A/B num jogo, gargalo ao vivo, Jogar… por uma loja que não seja a Steam, Analisar travamentos num PC que já caiu.
 
 ### Fase 3: Overclock com travas (3.4.0, ~1 a 2 semanas)
-- [ ] OC de GPU NVIDIA (NVML) com rollback automático, confirmação e teste de estabilidade integrado ao stress.
-- [ ] OC de GPU AMD (ADLX).
-- [ ] OC de CPU só depois, com tela, avisos e watchdog; até lá, fora do build.
-- [ ] Nova: teste de VRAM para validar OC de memória da GPU.
+Feito em 2026-12-10, sem subir a versão. Tela em `Testes › Overclock` (`OcViewModel`):
+- [x] OC de GPU NVIDIA (NVML): energia e teto por `GpuOcTransaction` (tudo ou nada, lê de volta), aceite de risco por placa (`OcRisk`), "manter?" em 20 s que volta sozinho, `OcWatchdog` armado a cada ajuste, 5 perfis e o perfil 1 ao abrir (cancelado por `OcWatchdog.BlockReason`). Verificador de estabilidade sobre o `StressTester` + burn no worker + WHEA/TDR; se falhar, a GPU volta ao padrão e o resultado entra em `BenchRecords` ("oc").
+- [~] Offset de clock NVIDIA (NVML) e AMD (ADLX) com `OcRollbackWatchdog`: ligado na tela, mas `OcGate.RealHardwareEnabled` continua `false`. Abrir só depois dos critérios de `OcGate.PendingCriteria` (teste em placa real de cada fabricante, retorno depois de TDR confirmado).
+- [x] OC de CPU continua fora: só o guia da BIOS (`OcBiosGuide`) e o `OcSetupAdvisor`.
+- [x] Nova: teste de VRAM (`VramTest`, modo `vram` do `--bench-worker`): compute shader que grava e confere blocos de 128 MB, padrão por endereço e passada, invertido a cada passada. Rodou aqui numa RX 9070 XT: 6,25 GB, 450 passadas em 10 s, 0 erros.
+- [ ] Rodar no PC real: energia/teto numa NVIDIA (aplicar, deixar o "manter?" expirar, reset, perfil ao abrir), verificador até o fim, e o vigia depois de uma queda de verdade.
 
 ### Fase 4: Ajustes e rede (3.5.0)
 - [ ] Ping de servidores e comparador de DNS.

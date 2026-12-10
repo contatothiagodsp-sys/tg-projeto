@@ -31,9 +31,50 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         PanelStress.DataContext = _stressVm;
         PanelBench.DataContext = _benchVm;
         PanelDiag.DataContext = _diagVm;
+        _ocVm = new OcViewModel(ctx.Settings, ctx.Settings.Save, OcFor(ctx, MainGpu(ctx), StressSensors.From(ctx.Monitor, MainGpuName)));
+        PanelOc.DataContext = _ocVm;
     }
 
     private readonly DiagnosticsViewModel? _diagVm;
+    private readonly OcViewModel? _ocVm;
+    private bool _ocLoaded;
+    internal OcViewModel? Oc => _ocVm;
+
+    private static GpuInfo? MainGpu(AppSessionContext ctx)
+    {
+        var gpus = ctx.Gpus;
+        if (gpus == null || gpus.Count == 0) return null;
+        return gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD" && !g.Name.Contains("Graphics", StringComparison.OrdinalIgnoreCase)) ?? gpus[0];
+    }
+
+#pragma warning disable THGOC001 // os provedores de offset passam pela trava OcGate antes de tocar no hardware
+    internal static OcServices OcFor(AppSessionContext ctx, GpuInfo? gpu, StressSensors sensors) => new(
+        Nvidia: () => gpu is { Vendor: "NVIDIA", NvmlHandle: var h } && h != IntPtr.Zero ? new Core.Oc.NvmlGpuTuningDevice(h) : null,
+        OffsetProvider: () => gpu switch
+        {
+            { Vendor: "NVIDIA", NvmlHandle: var h } when h != IntPtr.Zero => new Core.Oc.NvidiaGpuProvider(new Core.Oc.NvmlOcTransport(h), isSimulated: false),
+            { Vendor: "AMD" } => new Core.Oc.AmdGpuProvider(new Core.Oc.AmdAdlxOverdriveTransport(), isSimulated: false),
+            _ => null,
+        },
+        GpuName: gpu?.Name ?? "",
+        GpuVendor: gpu?.Vendor ?? "",
+        CpuName: ctx.CpuName,
+        Confirm: ctx.ConfirmAsync,
+        IsAdmin: () => SensorMonitor.IsElevated,
+        ArmWatchdog: Core.Oc.OcWatchdog.Arm,
+        DisarmWatchdog: Core.Oc.OcWatchdog.Disarm,
+        RecentErrors: () => OcCheck.ErrorsSince(DateTime.Now.AddDays(-7)),
+        Motherboard: OcCheck.Motherboard,
+        Backends: Core.Oc.OcSetupAdvisor.ProbeBackends,
+        GpuWorker: r => new GpuWorkerClient(r),
+        Whea: () =>
+        {
+            var m = new Core.Oc.HardwareErrorMonitor();
+            return (m.Subscribed ? () => m.Count : null, m);
+        },
+        Sensors: sensors,
+        NewStress: () => new StressTester());
+#pragma warning restore THGOC001
     internal StressViewModel? Stress => _stressVm;
     internal BenchViewModel? Bench => _benchVm;
     internal DiagnosticsViewModel? Diag => _diagVm;
@@ -61,6 +102,7 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
     {
         _stressVm?.Dispose();
         _benchVm?.Cancel();
+        _ocVm?.Dispose();
     }
 
     public void OnActivated() { }
@@ -70,6 +112,8 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         if (_ctx == null) return;
         _stressVm?.Tick();
         _benchVm?.Tick();
+        _ocVm?.Tick();
+        if (PanelOc.IsVisible && _ocVm?.Idle == true) _ocVm.UpdateState();
         if (PanelTools.IsVisible && _ctx.Frames.GetForegroundStats() is { } fg && fg.RecentFrameTimes.Length > 1)
             ChartFrametime.FrameTimesMs = fg.RecentFrameTimes.ToArray();
     }
@@ -80,8 +124,10 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         PanelBench.IsVisible = sender == TabBench;
         PanelTools.IsVisible = sender == TabTools;
         PanelDiag.IsVisible = sender == TabDiag;
+        PanelOc.IsVisible = sender == TabOc;
         if (sender == TabDiag) _diagVm?.RefreshDriverStatus();
-        foreach (var b in new[] { TabStress, TabBench, TabTools, TabDiag })
+        if (sender == TabOc && !_ocLoaded && _ocVm != null) { _ocLoaded = true; _ = _ocVm.LoadSlowAsync(); }
+        foreach (var b in new[] { TabStress, TabBench, TabTools, TabDiag, TabOc })
         {
             b.Classes.Remove("Active");
             if (b == sender) b.Classes.Add("Active");

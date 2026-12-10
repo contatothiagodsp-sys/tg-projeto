@@ -360,6 +360,22 @@ public partial class MainWindow : Window
             catch (Exception ex) { AppLog.Error("sensores", ex); }
         }
 
+        async Task AutoApplyOcProfileAsync()
+        {
+            // Perfil 1 de energia/teto da GPU NVIDIA, se o usuário pediu. Cancelado sozinho se o PC travou ou o driver caiu depois do último ajuste.
+            if (_settings.OcAutoProfile < 0 || !SensorMonitor.IsElevated) return;
+            var gpu = _ctx.Gpus?.FirstOrDefault(g => g.Vendor == "NVIDIA" && g.NvmlHandle != IntPtr.Zero);
+            if (gpu == null) return;
+            try
+            {
+                string? msg = await Task.Run(() => ViewModels.OcViewModel.AutoApply(_settings, new Core.Oc.NvmlGpuTuningDevice(gpu.NvmlHandle),
+                    Core.Oc.OcRisk.HardwareId(gpu.Vendor, gpu.Name), Core.Oc.OcWatchdog.BlockReason, Core.Oc.OcWatchdog.Arm, Core.Oc.OcWatchdog.Disarm));
+                _settings.Save();
+                if (msg != null) { AppLog.Info("oc", msg); ShowToast("Perfil de overclock", msg); }
+            }
+            catch (Exception ex) { AppLog.Error("oc", ex); }
+        }
+
         var gpuTask = Task.Run(() =>
         {
             try { _ctx.Gpus = GpuInfoCollector.Collect(); } catch (Exception ex) { AppLog.Warn("gpu", ex); }
@@ -371,6 +387,7 @@ public partial class MainWindow : Window
         });
 
         await Task.WhenAll(infoTask, sensorTask, gpuTask, cpuTask);
+        await AutoApplyOcProfileAsync();
 
         try
         {

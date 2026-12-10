@@ -10,10 +10,26 @@ public interface IGpuTuningDevice
     int ResetClocks();
 }
 
-public sealed class NvmlGpuTuningDevice : IGpuTuningDevice
+/// <summary>O que a tela precisa ler da placa além do que a transação grava.</summary>
+public interface IGpuTuningInfo : IGpuTuningDevice
+{
+    (uint Min, uint Max)? PowerConstraintsMw();
+    uint? PowerDefaultMw();
+    uint? MaxClockMhz();
+    double? TempC();
+    /// <summary>Volta energia e clock ao padrão. Códigos NVML de cada parte.</summary>
+    (int Power, int Clock) ResetToDefault() =>
+        (PowerDefaultMw() is uint def ? SetPowerLimitMw(def) : 3, ResetClocks());
+}
+
+public sealed class NvmlGpuTuningDevice : IGpuTuningInfo
 {
     private readonly IntPtr _device;
     public NvmlGpuTuningDevice(IntPtr device) => _device = device;
+    public (uint Min, uint Max)? PowerConstraintsMw() => Nvml.PowerConstraintsMw(_device);
+    public uint? PowerDefaultMw() => Nvml.PowerDefaultMw(_device);
+    public uint? MaxClockMhz() => Nvml.MaxClock(_device, Nvml.ClockGraphics);
+    public double? TempC() => Nvml.GpuTempC(_device);
     public uint? PowerLimitMw() => Nvml.PowerLimitMw(_device);
     public int SetPowerLimitMw(uint mw) => Nvml.SetPowerLimitMw(_device, mw);
     public uint? ClockMhz() => Nvml.Clock(_device, Nvml.ClockGraphics);
@@ -112,6 +128,23 @@ public static class OcClockState
     /// <summary>O teto guardado só vale se foi aplicado depois do último boot: reiniciar devolve a placa ao padrão.</summary>
     public static uint? RestoredCap(uint? savedCap, DateTime? savedAtUtc, DateTime bootTimeUtc) =>
         savedCap != null && savedAtUtc is DateTime at && at > bootTimeUtc ? savedCap : null;
+
+    /// <summary>Clock máximo baixo demais (leitura estranha do driver): a subtração daria a volta no uint e pediria um teto absurdo.</summary>
+    public const uint MinClockForCaps = 1000;
+
+    /// <summary>Opções de teto da placa: sem teto, leve (-300), equilibrado (-500), econômico (-800). Um teto em uso fora delas entra no fim.</summary>
+    public static List<(string Label, uint? Cap)> Choices(uint? maxClockMhz, uint? current)
+    {
+        var list = new List<(string Label, uint? Cap)> { ("Sem teto", null) };
+        if (maxClockMhz is uint max && max > MinClockForCaps)
+        {
+            list.Add(($"Leve · {max - 300} MHz", max - 300));
+            list.Add(($"Equilibrado · {max - 500} MHz", max - 500));
+            list.Add(($"Econômico · {max - 800} MHz", max - 800));
+        }
+        if (SelectedChip(list.Select(c => c.Cap).ToList(), current) < 0) list.Add(($"Em uso · {current} MHz", current));
+        return list;
+    }
 
     /// <summary>Índice em caps do teto em vigor. null em caps é "Sem teto". -1 = o teto em vigor não está entre as opções.</summary>
     public static int SelectedChip(IReadOnlyList<uint?> caps, uint? current)

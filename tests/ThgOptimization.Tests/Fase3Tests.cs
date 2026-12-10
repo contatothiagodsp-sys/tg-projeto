@@ -1,0 +1,212 @@
+#pragma warning disable THGOC001
+using ThgOptimization.Core.Benchmark;
+using ThgOptimization.Core.Oc;
+using ThgOptimization.ViewModels;
+using Xunit;
+
+namespace ThgOptimization.Tests;
+
+/// <summary>Fase 3: aba Overclock sem janela e sem hardware (placa NVIDIA simulada), teste de VRAM no protocolo do worker e guia da BIOS.</summary>
+public class Fase3Tests
+{
+    private sealed class SimGpu : IGpuTuningInfo
+    {
+        public uint Power = 250_000, Default = 250_000;
+        public uint? Cap;
+        public int Resets;
+        public (uint Min, uint Max)? PowerConstraintsMw() => (150_000, 350_000);
+        public uint? PowerDefaultMw() => Default;
+        public uint? MaxClockMhz() => 2800;
+        public double? TempC() => 60;
+        public uint? PowerLimitMw() => Power;
+        public int SetPowerLimitMw(uint mw) { Power = mw; return 0; }
+        public uint? ClockMhz() => Cap is uint c ? Math.Min(c, 1500) : 1500u;
+        public int LockClocks(uint minMhz, uint maxMhz) { Cap = maxMhz; return 0; }
+        public int ResetClocks() { Resets++; Cap = null; return 0; }
+    }
+
+    private sealed class Env
+    {
+        public readonly SimGpu Gpu = new();
+        public bool Admin = true, AcceptRisk = true;
+        public int Confirms, Arms, Disarms, Saves;
+        public DateTime Clock = new(2026, 12, 10, 12, 0, 0);
+
+        public OcServices Services(bool nvidia = true) => new(
+            () => nvidia ? Gpu : null, () => null, nvidia ? "NVIDIA GeForce RTX 4070" : "AMD Radeon RX 9070 XT", nvidia ? "NVIDIA" : "AMD", "AMD Ryzen 7 7800X3D",
+            (_, _, _, _) => { Confirms++; return Task.FromResult(AcceptRisk); },
+            () => Admin, () => Arms++, () => Disarms++,
+            () => new HardwareErrors(0, 0, null, null), () => ("Gigabyte Technology Co., Ltd.", "B650 AORUS ELITE AX"),
+            () => new OcBackends(false, false, false, false, false),
+            r => new GpuWorkerClient(r), () => (null, null),
+            new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""), () => new StressTester());
+
+        public OcViewModel Vm(AppSettings s, bool nvidia = true) =>
+            new(s, () => Saves++, Services(nvidia)) { Now = () => Clock, Wait = _ => { } };
+    }
+
+    [Fact]
+    public void Tela_le_a_placa_e_monta_as_opcoes_de_teto()
+    {
+        var e = new Env();
+        var vm = e.Vm(new AppSettings());
+        Assert.True(vm.HasNvidia);
+        Assert.Equal(150, vm.PowerMinW);
+        Assert.Equal(350, vm.PowerMaxW);
+        Assert.Equal(250, vm.PowerW);
+        Assert.Equal(new[] { "Sem teto", "Leve · 2500 MHz", "Equilibrado · 2300 MHz", "Econômico · 2000 MHz" }, vm.CapLabels);
+        Assert.Contains("250 W", vm.GpuState);
+        Assert.False(vm.HasOffset);
+    }
+
+    [Fact]
+    public void Sem_nvidia_mostra_o_conselho_e_nao_oferece_ajuste()
+    {
+        var vm = new Env().Vm(new AppSettings(), nvidia: false);
+        Assert.False(vm.HasNvidia);
+        Assert.False(string.IsNullOrWhiteSpace(vm.GpuState));
+    }
+
+    [Fact]
+    public async Task Aplicar_pede_o_aceite_uma_vez_e_volta_sozinho_sem_confirmacao()
+    {
+        var e = new Env();
+        var s = new AppSettings();
+        var vm = e.Vm(s);
+        vm.PowerW = 300;
+        vm.CapIndex = 2;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(1, e.Confirms);
+        Assert.True(s.OcRiskAccepted);
+        Assert.Equal(300_000u, e.Gpu.Power);
+        Assert.Equal(2300u, e.Gpu.Cap);
+        Assert.Equal(2300u, s.OcAppliedCapMhz);
+        Assert.Equal(1, e.Arms);
+        Assert.Equal(OcViewModel.KeepSeconds, vm.KeepCountdown);
+
+        // Sem resposta: o relógio passa do prazo e o ajuste anterior volta.
+        e.Clock = e.Clock.AddSeconds(OcViewModel.KeepSeconds + 1);
+        vm.Tick();
+        for (int i = 0; i < 100 && !(vm.Idle && e.Gpu.Power == 250_000); i++) await Task.Delay(20);
+        Assert.Equal(250_000u, e.Gpu.Power);
+        Assert.Null(e.Gpu.Cap);
+        Assert.False(vm.KeepVisible);
+        Assert.Equal(250, vm.PowerW);
+        Assert.Equal(0, vm.CapIndex);
+
+        // Segunda vez: aceite guardado, não pergunta de novo. Manter encerra a contagem.
+        vm.PowerW = 300;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(1, e.Confirms);
+        vm.KeepCommand.Execute(null);
+        Assert.False(vm.KeepVisible);
+        Assert.Equal(300_000u, e.Gpu.Power);
+    }
+
+    [Fact]
+    public async Task Sem_admin_ou_sem_aceite_nada_e_gravado()
+    {
+        var e = new Env { Admin = false };
+        var vm = e.Vm(new AppSettings());
+        vm.PowerW = 300;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Contains("administrador", vm.ResultText);
+        e.Admin = true;
+        e.AcceptRisk = false;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(250_000u, e.Gpu.Power);
+        Assert.Equal(0, e.Arms);
+    }
+
+    [Fact]
+    public async Task Reset_volta_ao_padrao_e_desarma_o_vigia()
+    {
+        var e = new Env();
+        var s = new AppSettings();
+        var vm = e.Vm(s);
+        vm.PowerW = 320; vm.CapIndex = 1;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        vm.ResetCommand.Execute(null);
+        Assert.Equal(250_000u, e.Gpu.Power);
+        Assert.Null(e.Gpu.Cap);
+        Assert.Null(s.OcAppliedCapMhz);
+        Assert.Equal(1, e.Disarms);
+        Assert.Equal(0, vm.CapIndex);
+    }
+
+    [Fact]
+    public async Task Perfis_salvam_aplicam_e_o_automatico_respeita_o_vigia()
+    {
+        var e = new Env();
+        var s = new AppSettings();
+        var vm = e.Vm(s);
+        vm.PowerW = 280; vm.CapIndex = 3;
+        vm.SaveProfileCommand.Execute("1");
+        Assert.Equal(new OcProfile(280, 2000), s.OcProfiles[0]);
+        Assert.Contains("1: 280 W · 2000 MHz", vm.ProfilesText);
+        await vm.LoadProfileCommand.ExecuteAsync("1");
+        Assert.Equal(280_000u, e.Gpu.Power);
+        Assert.Equal(2000u, e.Gpu.Cap);
+
+        vm.AutoProfile = true;
+        Assert.Equal(0, s.OcAutoProfile);
+        string id = OcRisk.HardwareId("NVIDIA", "NVIDIA GeForce RTX 4070");
+        var fresh = new SimGpu();
+        Assert.Contains("travou", OcViewModel.AutoApply(s, fresh, id, () => "o PC travou depois do último ajuste.", () => { }, () => { })!);
+        Assert.Equal(-1, s.OcAutoProfile);
+        Assert.Equal(250_000u, fresh.Power);
+
+        s.OcAutoProfile = 0;
+        int arms = 0;
+        OcViewModel.AutoApply(s, fresh, id, () => null, () => arms++, () => { });
+        Assert.Equal(280_000u, fresh.Power);
+        Assert.Equal(1, arms);
+        Assert.Contains("aceito de novo", OcViewModel.AutoApply(s, fresh, OcRisk.HardwareId("NVIDIA", "Outra placa"), () => null, () => { }, () => { })!);
+    }
+
+    [Fact]
+    public async Task Leituras_lentas_preenchem_erros_e_guia()
+    {
+        var vm = new Env().Vm(new AppSettings());
+        await vm.LoadSlowAsync();
+        Assert.Contains("Nenhum erro", vm.ErrorsText);
+        Assert.Contains("GIGABYTE", vm.GuideText);
+        Assert.Contains("Curve Optimizer", vm.GuideText);
+    }
+
+    [Fact]
+    public void Guia_da_bios_segue_a_placa_e_a_cpu()
+    {
+        Assert.Contains(OcBiosGuide.Steps("ASUSTeK COMPUTER INC.", "Ryzen 5 7600"), s => s.Where.Contains("AI Tweaker"));
+        Assert.Contains(OcBiosGuide.Steps("Micro-Star International", "Ryzen 5 7600"), s => s.Where.StartsWith("OC →"));
+        var intel = OcBiosGuide.Steps("Gigabyte", "Intel Core i7-14700K");
+        Assert.Contains(intel, s => s.Text.Contains("0x12B"));
+        Assert.DoesNotContain(intel, s => s.Title.Contains("PBO"));
+    }
+
+    [Fact]
+    public void Opcoes_de_teto_incluem_o_teto_em_uso_e_ignoram_clock_estranho()
+    {
+        Assert.Single(OcClockState.Choices(800, null));
+        var list = OcClockState.Choices(2800, 2100);
+        Assert.Equal(5, list.Count);
+        Assert.Equal(2100u, list[^1].Cap);
+        Assert.Equal(4, OcClockState.Choices(2800, 2300).Count);
+    }
+
+    [Fact]
+    public void Worker_de_vram_conversa_pelo_mesmo_protocolo()
+    {
+        var req = new GpuWorkerRequest(GpuWorkerRequest.Vram, Seconds: 120, Adapter: "RX 9070", VramPercent: 55);
+        Assert.Equal(req, GpuWorkerRequest.Parse(req.ToArgs()));
+        Assert.Equal(90, GpuWorkerRequest.Parse(new[] { "--bench-worker", "vram", "--pct", "99" })!.VramPercent);
+
+        var c = new GpuWorkerClient(req);
+        c.Feed(new GpuWorkerMessage("status", Progress: 0.5, Errors: 0, TestedGb: 6.25).Format());
+        Assert.Null(c.Failure);
+        Assert.StartsWith("VRAM 6", c.Status);
+        c.Feed(new GpuWorkerMessage("status", Progress: 0.6, Errors: 3, TestedGb: 6.25).Format());
+        Assert.Equal(3, c.Errors);
+        Assert.Contains("3 erro(s) na memória de vídeo", c.Failure);
+    }
+}

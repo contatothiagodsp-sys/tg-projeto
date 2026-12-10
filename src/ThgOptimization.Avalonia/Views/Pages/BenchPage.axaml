@@ -19,6 +19,7 @@
                     <Button x:Name="TabBench" Classes="TabChip" Content="Benchmarks" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabTools" Classes="TabChip" Content="Ferramentas" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabDiag" Classes="TabChip" Content="Diagnóstico" Margin="0,0,8,8" Click="Tab_Click" />
+                    <Button x:Name="TabOc" Classes="TabChip" Content="Overclock" Margin="0,0,8,8" Click="Tab_Click" />
                 </WrapPanel>
 
                 <!-- ============================== STRESS ============================== -->
@@ -234,6 +235,115 @@
                         </Border>
                     </Grid>
                     <Button x:Name="BtnOpenLast" Classes="Subtle" Content="Abrir o último arquivo gerado" Command="{Binding OpenLastCommand}" IsVisible="{Binding HasLastFile}" HorizontalAlignment="Left" />
+                </StackPanel>
+
+                <!-- ============================== OVERCLOCK ============================== -->
+                <StackPanel x:Name="PanelOc" Spacing="18" IsVisible="False" x:DataType="vm:OcViewModel">
+                    <Border Classes="HeroCard">
+                        <StackPanel Spacing="10">
+                            <TextBlock x:Name="TxtOcGpuTitle" Text="{Binding GpuTitle}" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <TextBlock Text="Limite de energia e teto de clock pela NVML oficial da NVIDIA. Tudo ou nada: o que o driver não confirmar volta na hora. Vale até reiniciar o PC." Classes="Muted" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtOcState" Text="{Binding GpuState}" TextWrapping="Wrap" FontSize="12.5" />
+                            <StackPanel Spacing="10" IsVisible="{Binding HasNvidia}">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <TextBlock Text="Limite de energia" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                    <Slider Grid.Column="1" x:Name="SldOcPower" Minimum="{Binding PowerMinW}" Maximum="{Binding PowerMaxW}" Value="{Binding PowerW}" IsEnabled="{Binding Idle}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding PowerText}" VerticalAlignment="Center" Margin="12,0,0,0" FontWeight="SemiBold" MinWidth="56" />
+                                </Grid>
+                                <WrapPanel Orientation="Horizontal">
+                                    <TextBlock Text="Teto de clock" VerticalAlignment="Center" Margin="0,0,12,8" />
+                                    <ComboBox x:Name="CmbOcCap" ItemsSource="{Binding CapLabels}" SelectedIndex="{Binding CapIndex}" MinWidth="220" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnOcApply" Classes="Primary" Content="Aplicar" Command="{Binding ApplyCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                                    <Button x:Name="BtnOcReset" Classes="Subtle" Content="Voltar ao padrão de fábrica" Command="{Binding ResetCommand}" Margin="0,0,8,8" />
+                                </WrapPanel>
+                                <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10" IsVisible="{Binding KeepVisible}">
+                                    <WrapPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding KeepCountdown, StringFormat='Manter este ajuste? Volta sozinho em {0} s.'}" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,12,0" />
+                                        <Button x:Name="BtnOcKeep" Classes="Primary" Content="Manter" Command="{Binding KeepCommand}" Margin="0,0,8,0" />
+                                        <Button Classes="Subtle" Content="Voltar agora" Command="{Binding RevertCommand}" />
+                                    </WrapPanel>
+                                </Border>
+                                <TextBlock x:Name="TxtOcResult" Text="{Binding ResultText}" TextWrapping="Wrap" />
+                                <TextBlock Text="PERFIS" Classes="SectionTitle" Margin="0,6,0,0" />
+                                <TextBlock Text="{Binding ProfilesText}" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <TextBlock Text="Salvar em" VerticalAlignment="Center" Margin="0,0,8,6" Classes="Muted" />
+                                    <Button Classes="Subtle" Content="1" Command="{Binding SaveProfileCommand}" CommandParameter="1" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="2" Command="{Binding SaveProfileCommand}" CommandParameter="2" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="3" Command="{Binding SaveProfileCommand}" CommandParameter="3" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="4" Command="{Binding SaveProfileCommand}" CommandParameter="4" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="5" Command="{Binding SaveProfileCommand}" CommandParameter="5" Margin="0,0,16,6" />
+                                    <TextBlock Text="Aplicar" VerticalAlignment="Center" Margin="0,0,8,6" Classes="Muted" />
+                                    <Button Classes="Subtle" Content="1" Command="{Binding LoadProfileCommand}" CommandParameter="1" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="2" Command="{Binding LoadProfileCommand}" CommandParameter="2" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="3" Command="{Binding LoadProfileCommand}" CommandParameter="3" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="4" Command="{Binding LoadProfileCommand}" CommandParameter="4" Margin="0,0,4,6" />
+                                    <Button Classes="Subtle" Content="5" Command="{Binding LoadProfileCommand}" CommandParameter="5" Margin="0,0,4,6" />
+                                </WrapPanel>
+                                <CheckBox IsChecked="{Binding AutoProfile}">
+                                    <TextBlock Text="Aplicar o perfil 1 ao abrir o tHg (cancelado sozinho se o PC travar ou o driver de vídeo cair depois de um ajuste)" TextWrapping="Wrap" />
+                                </CheckBox>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Classes="Card">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="VERIFICADOR DE ESTABILIDADE" Classes="SectionTitle" />
+                            <TextBlock Text="Stress com cada cálculo conferido, vigia de erros de hardware (WHEA) e da queda do driver de vídeo. Se falhar com a GPU ajustada pelo tHg, o ajuste volta ao padrão na hora." Classes="Muted" TextWrapping="Wrap" />
+                            <WrapPanel Orientation="Horizontal" IsEnabled="{Binding !VerifyRunning}">
+                                <ComboBox ItemsSource="{x:Static vm:OcViewModel.TargetLabels}" SelectedIndex="{Binding TargetIndex}" MinWidth="170" Margin="0,0,8,8" />
+                                <ComboBox ItemsSource="{x:Static vm:OcViewModel.DurationLabels}" SelectedIndex="{Binding DurationIndex}" MinWidth="100" Margin="0,0,8,8" />
+                                <TextBox Text="{Binding Label}" Watermark="Descrição (ex.: CO -20, 330 W)" MinWidth="220" Margin="0,0,8,8" />
+                            </WrapPanel>
+                            <Button x:Name="BtnOcVerify" Classes="Primary" Content="{Binding VerifyButtonText}" Command="{Binding VerifyCommand}" HorizontalAlignment="Left" />
+                            <TextBlock x:Name="TxtOcVerify" Text="{Binding VerifyStatus}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                            <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10"
+                                    IsVisible="{Binding VerdictText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                <SelectableTextBlock x:Name="TxtOcVerdict" Text="{Binding VerdictText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                            </Border>
+                            <TextBlock Text="{Binding HistoryText}" Classes="Muted" TextWrapping="Wrap" FontSize="12" />
+                        </StackPanel>
+                    </Border>
+
+                    <Grid ColumnDefinitions="*,*">
+                        <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="MEMÓRIA DE VÍDEO (VRAM)" Classes="SectionTitle" TextWrapping="Wrap" />
+                                <ComboBox ItemsSource="{x:Static vm:OcViewModel.VramDurationLabels}" SelectedIndex="{Binding VramDurationIndex}" IsEnabled="{Binding !VramRunning}" MinWidth="160" />
+                                <Button x:Name="BtnVram" Classes="Subtle" Content="{Binding VramButtonText}" Command="{Binding VramCommand}" HorizontalAlignment="Left" />
+                                <TextBlock x:Name="TxtVram" Text="{Binding VramText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="OFFSET DE CLOCK (EXPERIMENTAL)" Classes="SectionTitle" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding OffsetLimits}" Classes="Muted" TextWrapping="Wrap" IsVisible="{Binding HasOffset}" />
+                                <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasOffset}">
+                                    <Slider Minimum="0" Maximum="300" TickFrequency="15" IsSnapToTickEnabled="True" Value="{Binding OffsetMhz}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding OffsetMhz, StringFormat='+{0} MHz'}" VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="70" />
+                                </Grid>
+                                <WrapPanel Orientation="Horizontal" IsVisible="{Binding HasOffset}">
+                                    <Button x:Name="BtnOffset" Classes="Subtle" Content="Aplicar offset" Command="{Binding ApplyOffsetCommand}" Margin="0,0,8,8" />
+                                    <Button Classes="Primary" Content="Está estável" Command="{Binding ConfirmOffsetCommand}" IsVisible="{Binding OffsetConfirmVisible}" Margin="0,0,8,8" />
+                                    <Button Classes="Subtle" Content="Desfazer" Command="{Binding RestoreOffsetCommand}" Margin="0,0,8,8" />
+                                </WrapPanel>
+                                <TextBlock x:Name="TxtOffset" Text="{Binding OffsetText}" TextWrapping="Wrap" FontSize="12.5" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Border Classes="Card">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="ERROS DE HARDWARE RECENTES" Classes="SectionTitle" />
+                            <TextBlock x:Name="TxtOcErrors" Text="{Binding ErrorsText}" TextWrapping="Wrap" />
+                            <TextBlock Text="O QUE DÁ PARA AJUSTAR NESTE PC" Classes="SectionTitle" Margin="0,6,0,0" />
+                            <TextBlock Text="{Binding SetupText}" TextWrapping="Wrap" FontSize="12.5" />
+                            <SelectableTextBlock x:Name="TxtOcGuide" Text="{Binding GuideText}" TextWrapping="Wrap" FontSize="12.5" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </StackPanel>
         </Border>

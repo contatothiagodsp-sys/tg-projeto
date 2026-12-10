@@ -45,6 +45,9 @@ public class FeatureCatalogTests
         ("Jogos · Iniciar jogo e opções da Steam", "GameLauncher"),
         ("Testes · Por que meu PC travou?", "CrashDoctor"),
         ("Testes · Verificação depois de atualizar o driver", "DriverCheck"),
+        ("Testes · Overclock de GPU com volta automática", "GpuOcTransaction"),
+        ("Testes · Overclock: o que dá para ajustar neste PC", "OcSetupAdvisor"),
+        ("Testes · Guia de overclock na BIOS", "OcBiosGuide"),
         ("Testes · Relatório do sistema", "ReportBuilder"),
         ("Testes · Pacote de diagnóstico", "DiagnosticBundle"),
         ("Otimizar · TURBO", "GamerAudit"),
@@ -76,8 +79,8 @@ public class FeatureCatalogTests
     /// <summary>Core pronto, sem tela. Cada uma tem fase no plano de restauração.</summary>
     public static readonly (string Feature, string CoreType)[] Pending =
     {
-        ("Overclock de GPU (Fase 3)", "GpuOcTransaction"),
-        ("Assistente de overclock (Fase 3)", "OcSetupAdvisor"),
+
+
         ("Ping de servidores e DNS (Fase 4)", "NetExtra"),
         ("Monitor abaixo da taxa máxima (Fase 4)", "DisplayTuner"),
         ("VRR (Fase 4)", "VrrDetector"),

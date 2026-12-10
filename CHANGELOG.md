@@ -24,6 +24,16 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Histórico inteligente:** tendência do 1% low por jogo (melhorando, piorando ou estável) com gráfico, recomendações de cada sessão e relatório HTML da última sessão analisada.
 - **Iniciar jogo pela biblioteca (`Jogos › Biblioteca › Jogar…`):** perfil por jogo com modo de janela, resolução, taxa, argumentos, placa de vídeo dedicada, sem otimização de tela cheia e plano de desempenho, desfeito ao fechar o jogo. Na Steam, o app mostra a linha para colar nas Opções de inicialização, que só o próprio Steam grava com segurança.
 
+### Overclock com travas (Fase 3)
+Na `main`, sem versão nova. Só o teste de VRAM rodou num PC real (RX 9070 XT, 6,25 GB, 0 erros); nada foi aplicado numa placa NVIDIA.
+
+- **Nova aba `Testes › Overclock`:** limite de energia e teto de clock da placa NVIDIA (NVML oficial), aplicados como tudo ou nada: o que o driver não confirmar na leitura de volta é desfeito na hora. Aviso de risco na primeira vez em cada placa. Depois de aplicar, "Manter este ajuste?" por 20 s: sem resposta, volta ao anterior. Botão para voltar ao padrão de fábrica.
+- **Perfis:** 5 posições, e o perfil 1 pode ser aplicado ao abrir o app. Se o PC travou ou o driver de vídeo caiu depois do último ajuste, ele não é aplicado e a opção desliga sozinha.
+- **Verificador de estabilidade:** stress de CPU + RAM, GPU ou os três, de 5 a 30 min, com vigia de erros WHEA e quedas do driver. Se falhar com a GPU ajustada pelo tHg, o ajuste volta ao padrão na hora. Cada verificação fica no histórico com a descrição que você deu (ex.: "CO -20").
+- **Teste da memória de vídeo (VRAM):** grava e confere até 70% da VRAM em passadas com padrões diferentes, num processo separado (uma queda do driver derruba só o teste). Um erro já reprova: é o jeito de validar overclock de memória da placa.
+- **Offset de clock (NVIDIA e AMD)** aparece na aba, mas continua travado: falta o teste em placas reais de cada fabricante e a confirmação do retorno depois de uma queda do driver. A tela mostra o que falta.
+- **Guia de overclock na BIOS** para a sua placa-mãe e CPU (EXPO/XMP, PBO, Curve Optimizer, Eco Mode; Intel com o aviso de microcódigo), erros de hardware dos últimos 7 dias e o que dá para ajustar neste PC. Overclock de CPU pelo app continua fora.
+
 ## [3.1.3] - 2026-12-09
 
 ### Atalhos de volta, fans e LCD funcionando, Central de Restauração
