@@ -203,7 +203,7 @@ Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo c
 ### Fase 0: agora (1 a 2 dias)
 - [x] Corrigir os 5 defeitos do stress (seção 3) no `StressTester` e na `BenchPage`, com testes (`StressTesterTests`). Entraram também os presets de 10 min, 30 min e 2 h.
 - [x] CI: Dependabot, `dotnet list package --vulnerable`, `cargo-deny`, CodeQL (`seguranca.yml`, `dependabot.yml`, `agent-rs/deny.toml`).
-- [x] Job `aprovacao` com `environment: release` no `publicar.yml`. **Falta no GitHub:** marcar um revisor obrigatório no ambiente `release` (Settings › Environments); sem isso, o ambiente existe mas não segura nada.
+- [x] Job `aprovacao` com `environment: release` no `publicar.yml`. Ambiente `release` configurado em 2026-12-10: revisor obrigatório `contatothiagodsp-sys`, aceito só na `main` e em tags `v*`.
 - [x] Lista de funções × telas conferida por teste (`FeatureCatalogTests`), e `ResourceBudgetTests` de volta.
 - [ ] Rodar o `docs/roteiro-validacao-3.1.3.md` no PC real (depende do usuário).
 
