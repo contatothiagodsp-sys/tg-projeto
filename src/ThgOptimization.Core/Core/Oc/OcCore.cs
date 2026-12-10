@@ -58,6 +58,19 @@ public static class OcGate
 
     public static string? Block(bool isSimulated) =>
         isSimulated || RealHardwareEnabled || TestScope.Value ? null : "Overclock experimental desligado nesta versão: ainda não foi testado em hardware real.";
+
+    /// <summary>
+    /// Beta do offset de GPU: o usuário ligou de propósito, na aba Overclock, sabendo que não foi testado em hardware real.
+    /// Só abre NVIDIA e AMD; a CPU continua fechada. O app copia aqui o valor dos settings ao abrir e quando o usuário muda.
+    /// </summary>
+    public static volatile bool GpuBetaOptIn;
+
+    public static bool IsGpu(OcVendor vendor) => vendor is OcVendor.NvidiaGpu or OcVendor.AmdGpu;
+
+    /// <summary>Como <see cref="Block(bool)"/>, mas a GPU passa com o beta ligado.</summary>
+    public static string? Block(bool isSimulated, OcVendor vendor) =>
+        IsGpu(vendor) && GpuBetaOptIn ? null
+        : Block(isSimulated) is { } why && IsGpu(vendor) ? why + " Para testar mesmo assim, ligue o beta do offset na aba Overclock." : Block(isSimulated);
 }
 
 /// <summary>Limites rígidos da Seção 10.8. Nenhum provedor passa disso, nem com a trava aberta.</summary>
@@ -187,7 +200,7 @@ public abstract class OverclockProviderBase : IOverclockProvider
     {
         if (request.Vendor != Vendor) return new(OcStatus.Unsupported, $"Pedido de {request.Vendor} enviado ao provedor {Vendor}.");
         if (OcLimits.CheckValue(request) is string range) return new(OcStatus.RejectedByLimit, range);
-        if (OcGate.Block(IsSimulated) is string gate) return new(OcStatus.BlockedByGate, gate);
+        if (OcGate.Block(IsSimulated, Vendor) is string gate) return new(OcStatus.BlockedByGate, gate);
 
         lock (_io)
         {
@@ -223,7 +236,7 @@ public abstract class OverclockProviderBase : IOverclockProvider
 
     public OcResult Restore()
     {
-        if (OcGate.Block(IsSimulated) is string gate) return new(OcStatus.BlockedByGate, gate);
+        if (OcGate.Block(IsSimulated, Vendor) is string gate) return new(OcStatus.BlockedByGate, gate);
         lock (_io)
         {
             // Sem ajuste feito por este provedor, o valor em uso é do usuário ou de outro programa: não é para sobrescrever.

@@ -69,6 +69,29 @@ public class OcGateClosedTests
     [Fact]
     public void Criteria_to_open_are_written_down() => Assert.NotEmpty(OcGate.PendingCriteria);
 
+    /// <summary>Fica nesta classe de propósito: o beta é global, e os testes daqui (que contam com a trava fechada) não rodam ao mesmo tempo.</summary>
+    [Fact]
+    public void Gpu_beta_opens_only_the_gpu_and_closes_again()
+    {
+        try
+        {
+            OcGate.GpuBetaOptIn = true;
+            Assert.Null(OcGate.Block(isSimulated: false, OcVendor.NvidiaGpu));
+            Assert.Null(OcGate.Block(isSimulated: false, OcVendor.AmdGpu));
+            Assert.NotNull(OcGate.Block(isSimulated: false, OcVendor.AmdCpu));
+            Assert.NotNull(OcGate.Block(isSimulated: false, OcVendor.IntelCpu));
+            Assert.NotNull(OcGate.Block(isSimulated: false));
+            var io = new CountingNvml();
+            var p = new NvidiaGpuProvider(io, isSimulated: false);
+            Assert.Equal(OcStatus.Applied, p.Apply(new OcRequest(OcVendor.NvidiaGpu, 0)).Status);
+            Assert.True(io.Writes > 0);
+            Assert.Equal(OcStatus.Restored, p.Restore().Status);
+        }
+        finally { OcGate.GpuBetaOptIn = false; }
+        Assert.Contains("beta", OcGate.Block(isSimulated: false, OcVendor.NvidiaGpu));
+        Assert.False(OcGate.RealHardwareEnabled);
+    }
+
     [Fact]
     public void Pawnio_dispose_is_repeatable_and_later_calls_fail_quietly()
     {

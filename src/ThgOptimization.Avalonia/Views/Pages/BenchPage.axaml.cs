@@ -73,7 +73,8 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
             return (m.Subscribed ? () => m.Count : null, m);
         },
         Sensors: sensors,
-        NewStress: () => new StressTester());
+        NewStress: () => new StressTester(),
+        SetGpuBeta: on => Core.Oc.OcGate.GpuBetaOptIn = on);
 #pragma warning restore THGOC001
     internal StressViewModel? Stress => _stressVm;
     internal BenchViewModel? Bench => _benchVm;

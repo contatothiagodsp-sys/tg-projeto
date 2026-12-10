@@ -20,7 +20,7 @@ public sealed class NvmlOcTransport : INvmlOcTransport
     public NvmlOcTransport(IntPtr device) => _device = device;
     public int GetGpcOffset(out int mhz) => Nvml.GetGpcClkVfOffset(_device, out mhz);
     /// <summary>4 = NVML_ERROR_NO_PERMISSION. Com a trava fechada, a chamada nem chega à NVML.</summary>
-    public int SetGpcOffset(int mhz) => OcGate.Block(isSimulated: false) != null ? 4 : Nvml.SetGpcClkVfOffset(_device, mhz);
+    public int SetGpcOffset(int mhz) => OcGate.Block(isSimulated: false, OcVendor.NvidiaGpu) != null ? 4 : Nvml.SetGpcClkVfOffset(_device, mhz);
     public double? TempC() => Nvml.GpuTempC(_device);
 }
 
@@ -259,7 +259,7 @@ public sealed unsafe class AmdAdlxOverdriveTransport : IAmdOverdriveTransport, I
 
     public bool TrySetOffsetMhz(int mhz)
     {
-        if (OcGate.Block(isSimulated: false) is string gate) return Fail(gate);
+        if (OcGate.Block(isSimulated: false, OcVendor.AmdGpu) is string gate) return Fail(gate);
         lock (_gate)
         {
             if (TrySetOnce(mhz, out bool canRetry)) return true;

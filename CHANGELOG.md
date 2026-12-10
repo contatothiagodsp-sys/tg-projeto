@@ -31,7 +31,7 @@ Na `main`, sem versão nova. Só o teste de VRAM rodou num PC real (RX 9070 XT, 
 - **Perfis:** 5 posições, e o perfil 1 pode ser aplicado ao abrir o app. Se o PC travou ou o driver de vídeo caiu depois do último ajuste, ele não é aplicado e a opção desliga sozinha.
 - **Verificador de estabilidade:** stress de CPU + RAM, GPU ou os três, de 5 a 30 min, com vigia de erros WHEA e quedas do driver. Se falhar com a GPU ajustada pelo tHg, o ajuste volta ao padrão na hora. Cada verificação fica no histórico com a descrição que você deu (ex.: "CO -20").
 - **Teste da memória de vídeo (VRAM):** grava e confere até 70% da VRAM em passadas com padrões diferentes, num processo separado (uma queda do driver derruba só o teste). Um erro já reprova: é o jeito de validar overclock de memória da placa.
-- **Offset de clock (NVIDIA e AMD)** aparece na aba, mas continua travado: falta o teste em placas reais de cada fabricante e a confirmação do retorno depois de uma queda do driver. A tela mostra o que falta.
+- **Offset de clock (NVIDIA e AMD) em beta:** travado por padrão. O botão "Ligar o beta do offset" libera só a GPU, depois do aviso de risco e de um aviso próprio, porque ainda não foi testado em placas reais. Com o beta ligado, cada offset fica valendo por 2 min até você confirmar, e erro de hardware, queda do driver ou temperatura no limite desfazem sozinhos. Desligar o beta desfaz o offset antes de travar de novo. O overclock de CPU continua travado.
 - **Guia de overclock na BIOS** para a sua placa-mãe e CPU (EXPO/XMP, PBO, Curve Optimizer, Eco Mode; Intel com o aviso de microcódigo), erros de hardware dos últimos 7 dias e o que dá para ajustar neste PC. Overclock de CPU pelo app continua fora.
 
 ## [3.1.3] - 2026-12-09

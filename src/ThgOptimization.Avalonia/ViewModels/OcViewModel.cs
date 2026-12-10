@@ -23,7 +23,8 @@ public sealed record OcServices(
     Func<GpuWorkerRequest, GpuWorkerClient> GpuWorker,
     Func<(Func<int>? Count, IDisposable? Handle)> Whea,
     StressSensors Sensors,
-    Func<StressTester> NewStress);
+    Func<StressTester> NewStress,
+    Action<bool> SetGpuBeta);
 
 /// <summary>
 /// Aba Overclock: limite de energia e teto de clock da GPU NVIDIA (NVML, tudo ou nada, volta ao padrão ao reiniciar), com aviso de
@@ -107,9 +108,53 @@ public partial class OcViewModel : ObservableObject, IDisposable
     public string OffsetLimits => _offset?.Vendor == OcVendor.AmdGpu
         ? $"0 a +{OcLimits.AmdGpuMaxSafeOcMhz} MHz (até +{OcLimits.AmdGpuMaxOffsetMhz} com confirmação), abaixo de {OcLimits.AmdGpuMaxTempC:0} °C"
         : $"0 a +{OcLimits.NvidiaMaxOffsetMhz} MHz, abaixo de {OcLimits.NvidiaMaxTempC:0} °C";
-    public string GateText => OcGate.Block(isSimulated: false) is { } why
-        ? why + " Falta: " + string.Join(" ", OcGate.PendingCriteria.Select((c, i) => $"({i + 1}) {c}"))
-        : "Offset liberado nesta versão.";
+    public string GateText => OffsetBeta
+        ? "Beta ligado: o offset grava de verdade. Suba em passos pequenos (+30, +50, +75), rode o verificador a cada passo e confirme. Erro de hardware, queda do driver ou temperatura no limite desfazem sozinhos."
+        : "Travado: ainda não foi testado em hardware real. Falta: " + string.Join(" ", OcGate.PendingCriteria.Take(2).Select((c, i) => $"({i + 1}) {c}")) +
+          " Ligue o beta para testar por sua conta.";
+    public string OffsetBetaButtonText => OffsetBeta ? "Desligar o beta do offset" : "Ligar o beta do offset";
+
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(GateText), nameof(OffsetBetaButtonText))] private bool _offsetBeta;
+
+    /// <summary>
+    /// Liga ou desliga o beta. Ligar pede um aviso próprio, além do aceite de risco. Desligar primeiro desfaz o offset aplicado,
+    /// porque com a trava fechada o provedor não grava mais nada, nem a volta.
+    /// </summary>
+    [RelayCommand]
+    private async Task ToggleOffsetBeta()
+    {
+        if (_offset == null || !Idle) return;
+        if (OffsetBeta)
+        {
+            if (_offsetWatch != null) await _offsetWatch.StopBackgroundMonitorAsync();
+            var r = await Task.Run(_offset.Restore);
+            if (!r.Ok)
+            {
+                OffsetText = "O beta continua ligado: não foi possível desfazer o offset antes de travar. " + r.Message;
+                return;
+            }
+            SetOffsetBeta(false);
+            OffsetPending = false;
+            OffsetText = GateText;
+            return;
+        }
+        if (!await ConfirmRiskAsync()) return;
+        if (!await _svc.Confirm("Beta do offset de clock",
+                "Este ajuste ainda não foi testado em placas reais pelo tHg. Ele grava no driver de vídeo e, na AMD, pode continuar valendo até você desfazer ou reiniciar o driver. " +
+                "Se o app fechar com o offset aplicado, desfaça pelo software do fabricante (Adrenalin ou NVIDIA App). Ligar mesmo assim?",
+                "Ligar o beta", "Cancelar"))
+            return;
+        SetOffsetBeta(true);
+        OffsetText = GateText;
+    }
+
+    private void SetOffsetBeta(bool on)
+    {
+        _settings.Mutate(() => _settings.OcGpuOffsetBeta = on);
+        _save();
+        _svc.SetGpuBeta(on);
+        OffsetBeta = on;
+    }
 
     public OcViewModel(AppSettings settings, Action save, OcServices services)
     {
@@ -120,6 +165,8 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _offset = Safe(services.OffsetProvider);
         _currentCap = OcClockState.RestoredCap(settings.OcAppliedCapMhz, settings.OcAppliedCapAtUtc, BootTimeUtc());
         _autoProfile = settings.OcAutoProfile >= 0;
+        _offsetBeta = settings.OcGpuOffsetBeta;
+        services.SetGpuBeta(_offsetBeta);
         LoadGpu();
         RefreshProfiles();
         RefreshHistory();
@@ -510,6 +557,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private async Task ApplyOffset()
     {
         if (_offset == null || !Idle) return;
+        if (!OffsetBeta) { OffsetText = GateText; return; }
         if (!await ConfirmRiskAsync()) return;
         bool aboveSafe = _offset.Vendor == OcVendor.AmdGpu && OffsetMhz > OcLimits.AmdGpuMaxSafeOcMhz;
         if (aboveSafe && !await _svc.Confirm("Acima da faixa segura", $"+{OffsetMhz} MHz passa da faixa segura (+{OcLimits.AmdGpuMaxSafeOcMhz}). Continuar?", "Continuar", "Cancelar"))

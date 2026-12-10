@@ -294,6 +294,8 @@ public sealed class AppSettings
     public DateTime? OcAppliedCapAtUtc { get; set; }
     /// <summary>Placa para a qual o aviso foi aceito ("fabricante:modelo"). Outra placa pede o aceite de novo.</summary>
     public string? OcRiskHardwareId { get; set; }
+    /// <summary>Beta do offset de clock da GPU: libera o OcGate só para NVIDIA e AMD. Ligado pelo usuário, com aviso.</summary>
+    public bool OcGpuOffsetBeta { get; set; }
 
     // Fans (curvas da placa-mãe)
     public FanSettings Fans { get; set; } = new();
@@ -809,6 +811,7 @@ internal static class LegacySettingsMigration
         s.OcAutoProfile = -1;
         s.OcRiskAccepted = false;
         s.OcRiskHardwareId = null;
+        s.OcGpuOffsetBeta = false;
         s.LcdImage = null;
         s.LcdScreens = new();
         s.BoostSessionTweaks = new();

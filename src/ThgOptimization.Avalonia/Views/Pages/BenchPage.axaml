@@ -325,8 +325,10 @@
                                     <Slider Minimum="0" Maximum="300" TickFrequency="15" IsSnapToTickEnabled="True" Value="{Binding OffsetMhz}" />
                                     <TextBlock Grid.Column="1" Text="{Binding OffsetMhz, StringFormat='+{0} MHz'}" VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="70" />
                                 </Grid>
+                                <Button x:Name="BtnOffsetBeta" Classes="Subtle" Content="{Binding OffsetBetaButtonText}" Command="{Binding ToggleOffsetBetaCommand}"
+                                        IsVisible="{Binding HasOffset}" HorizontalAlignment="Left" />
                                 <WrapPanel Orientation="Horizontal" IsVisible="{Binding HasOffset}">
-                                    <Button x:Name="BtnOffset" Classes="Subtle" Content="Aplicar offset" Command="{Binding ApplyOffsetCommand}" Margin="0,0,8,8" />
+                                    <Button x:Name="BtnOffset" Classes="Subtle" Content="Aplicar offset" Command="{Binding ApplyOffsetCommand}" IsEnabled="{Binding OffsetBeta}" Margin="0,0,8,8" />
                                     <Button Classes="Primary" Content="Está estável" Command="{Binding ConfirmOffsetCommand}" IsVisible="{Binding OffsetConfirmVisible}" Margin="0,0,8,8" />
                                     <Button Classes="Subtle" Content="Desfazer" Command="{Binding RestoreOffsetCommand}" Margin="0,0,8,8" />
                                 </WrapPanel>

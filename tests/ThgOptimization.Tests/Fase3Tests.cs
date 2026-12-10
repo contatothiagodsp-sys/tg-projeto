@@ -25,21 +25,41 @@ public class Fase3Tests
         public int ResetClocks() { Resets++; Cap = null; return 0; }
     }
 
+    /// <summary>Provedor de offset simulado: o VM não sabe disso e passa pela tela inteira.</summary>
+    private sealed class FakeOffset : IOverclockProvider
+    {
+        public int Value, Restores;
+        public bool RestoreFails;
+        public OcVendor Vendor => OcVendor.AmdGpu;
+        public bool IsSimulated => true;
+        public OcTelemetry ReadTelemetry() => new(60, null);
+        public OcResult Apply(OcRequest r) { Value = r.Value; return new(OcStatus.Applied, $"Valor {r.Value} aplicado."); }
+        public OcResult Restore()
+        {
+            Restores++;
+            if (RestoreFails) return new(OcStatus.Failed, "driver não respondeu");
+            Value = 0;
+            return new(OcStatus.Restored, "Desfeito.");
+        }
+    }
+
     private sealed class Env
     {
         public readonly SimGpu Gpu = new();
+        public FakeOffset? Offset;
+        public bool BetaSet;
         public bool Admin = true, AcceptRisk = true;
         public int Confirms, Arms, Disarms, Saves;
         public DateTime Clock = new(2026, 12, 10, 12, 0, 0);
 
         public OcServices Services(bool nvidia = true) => new(
-            () => nvidia ? Gpu : null, () => null, nvidia ? "NVIDIA GeForce RTX 4070" : "AMD Radeon RX 9070 XT", nvidia ? "NVIDIA" : "AMD", "AMD Ryzen 7 7800X3D",
+            () => nvidia ? Gpu : null, () => Offset, nvidia ? "NVIDIA GeForce RTX 4070" : "AMD Radeon RX 9070 XT", nvidia ? "NVIDIA" : "AMD", "AMD Ryzen 7 7800X3D",
             (_, _, _, _) => { Confirms++; return Task.FromResult(AcceptRisk); },
             () => Admin, () => Arms++, () => Disarms++,
             () => new HardwareErrors(0, 0, null, null), () => ("Gigabyte Technology Co., Ltd.", "B650 AORUS ELITE AX"),
             () => new OcBackends(false, false, false, false, false),
             r => new GpuWorkerClient(r), () => (null, null),
-            new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""), () => new StressTester());
+            new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""), () => new StressTester(), on => BetaSet = on);
 
         public OcViewModel Vm(AppSettings s, bool nvidia = true) =>
             new(s, () => Saves++, Services(nvidia)) { Now = () => Clock, Wait = _ => { } };
@@ -172,6 +192,55 @@ public class Fase3Tests
         Assert.Contains("Nenhum erro", vm.ErrorsText);
         Assert.Contains("GIGABYTE", vm.GuideText);
         Assert.Contains("Curve Optimizer", vm.GuideText);
+    }
+
+    [Fact]
+    public async Task Beta_do_offset_pede_aviso_e_desfaz_antes_de_travar()
+    {
+        var e = new Env { Offset = new FakeOffset() };
+        var s = new AppSettings();
+        using var vm = e.Vm(s, nvidia: false);
+        Assert.True(vm.HasOffset);
+        Assert.False(vm.OffsetBeta);
+        Assert.Contains("Travado", vm.OffsetText);
+
+        // Travado: aplicar não chega ao provedor.
+        vm.OffsetMhz = 60;
+        await vm.ApplyOffsetCommand.ExecuteAsync(null);
+        Assert.Equal(0, e.Offset.Value);
+
+        // Ligar: aceite de risco + aviso do beta. Recusar o aviso não liga.
+        e.AcceptRisk = false;
+        await vm.ToggleOffsetBetaCommand.ExecuteAsync(null);
+        Assert.False(vm.OffsetBeta);
+        e.AcceptRisk = true;
+        await vm.ToggleOffsetBetaCommand.ExecuteAsync(null);
+        Assert.True(vm.OffsetBeta);
+        Assert.True(s.OcGpuOffsetBeta);
+        Assert.True(e.BetaSet);
+
+        await vm.ApplyOffsetCommand.ExecuteAsync(null);
+        Assert.Equal(60, e.Offset.Value);
+        Assert.True(vm.OffsetConfirmVisible);
+
+        // Desligar com a volta falhando: continua ligado, para dar para desfazer depois.
+        e.Offset.RestoreFails = true;
+        await vm.ToggleOffsetBetaCommand.ExecuteAsync(null);
+        Assert.True(vm.OffsetBeta);
+        Assert.Contains("continua ligado", vm.OffsetText);
+
+        e.Offset.RestoreFails = false;
+        await vm.ToggleOffsetBetaCommand.ExecuteAsync(null);
+        Assert.False(vm.OffsetBeta);
+        Assert.False(s.OcGpuOffsetBeta);
+        Assert.False(e.BetaSet);
+        Assert.Equal(0, e.Offset.Value);
+
+        // Ao abrir de novo, o beta vem dos settings.
+        s.OcGpuOffsetBeta = true;
+        using var again = e.Vm(s, nvidia: false);
+        Assert.True(again.OffsetBeta);
+        Assert.True(e.BetaSet);
     }
 
     [Fact]
