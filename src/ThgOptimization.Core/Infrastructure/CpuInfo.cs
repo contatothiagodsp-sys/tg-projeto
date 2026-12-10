@@ -106,20 +106,23 @@ public static class CpuInfo
         try
         {
             fixed (byte* p = buf)
-            {
                 if (!GetLogicalProcessorInformationEx(2, p, ref len)) return list;
-                for (uint off = 0; off + 20 <= len;)
-                {
-                    byte* e = p + off;
-                    int size = *(int*)(e + 4);
-                    if (size <= 0 || off + (uint)size > len) break;
-                    // CACHE_RELATIONSHIP: Level (byte) em +8, LineSize em +10, CacheSize (uint) em +12, Type em +16.
-                    int level = e[8], type = *(int*)(e + 16);
-                    uint bytes = *(uint*)(e + 12);
-                    var key = (level, type, bytes);
-                    seen[key] = seen.TryGetValue(key, out var c) ? c + 1 : 1;
-                    off += (uint)size;
-                }
+            // Lido como Span, com cada entrada conferida contra o tamanho devolvido e contra o buffer: nenhum campo vem de fora dela.
+            var data = buf.AsSpan(0, (int)Math.Min(len, (uint)buf.Length));
+            const int MinEntry = 20; // Relationship + Size + CACHE_RELATIONSHIP até o Type
+            for (int off = 0; data.Length - off >= MinEntry;)
+            {
+                var entry = data[off..];
+                int size = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(entry[4..]);
+                if (size < MinEntry || size > entry.Length) break;
+                entry = entry[..size];
+                // CACHE_RELATIONSHIP: Level (byte) em +8, LineSize em +10, CacheSize (uint) em +12, Type em +16.
+                int level = entry[8];
+                uint bytes = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(entry[12..]);
+                int type = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(entry[16..]);
+                var key = (level, type, bytes);
+                seen[key] = seen.TryGetValue(key, out var c) ? c + 1 : 1;
+                off += size;
             }
         }
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
