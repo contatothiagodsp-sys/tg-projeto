@@ -48,7 +48,8 @@ jobs:
         run: |
           cargo install cargo-deny --version 0.22.3 --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo deny --manifest-path agent-rs/Cargo.toml check --config agent-rs/deny.toml advisories bans licenses sources
+          # O deny.toml ao lado do Cargo.toml é achado sozinho.
+          cargo deny --manifest-path agent-rs/Cargo.toml check advisories bans licenses sources
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   codeql:
