@@ -18,6 +18,7 @@
                     <Button x:Name="TabStress" Classes="TabChip Active" Content="Stress" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabBench" Classes="TabChip" Content="Benchmarks" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabTools" Classes="TabChip" Content="Ferramentas" Margin="0,0,8,8" Click="Tab_Click" />
+                    <Button x:Name="TabDiag" Classes="TabChip" Content="Diagnóstico" Margin="0,0,8,8" Click="Tab_Click" />
                 </WrapPanel>
 
                 <!-- ============================== STRESS ============================== -->
@@ -187,6 +188,52 @@
                             <TextBlock x:Name="TxtLatency" Text="Mede quais drivers seguram a CPU via ETW do kernel." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
+                </StackPanel>
+
+                <!-- ============================== DIAGNÓSTICO ============================== -->
+                <StackPanel x:Name="PanelDiag" Spacing="18" IsVisible="False" x:DataType="vm:DiagnosticsViewModel">
+                    <Border Classes="HeroCard">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="POR QUE MEU PC TRAVOU?" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <TextBlock Text="Lê o registro do Windows (desligamentos inesperados, telas azuis, erros de hardware WHEA e quedas do driver de vídeo) e os minidumps, junta o que aconteceu antes de cada queda e diz a causa provável." Classes="Muted" TextWrapping="Wrap" />
+                            <WrapPanel Orientation="Horizontal">
+                                <Button x:Name="BtnCrash" Classes="Primary" Content="Analisar os últimos 30 dias" Command="{Binding AnalyzeCrashesCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,0" />
+                            </WrapPanel>
+                            <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10">
+                                <SelectableTextBlock x:Name="TxtCrash" Text="{Binding CrashText}" TextWrapping="Wrap" FontSize="12.5" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Classes="Card">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="DEPOIS DE ATUALIZAR O DRIVER DE VÍDEO" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtDriverStatus" Text="{Binding DriverStatusText}" Classes="Muted" TextWrapping="Wrap" />
+                            <Button x:Name="BtnDriverMeasure" Classes="Subtle" Content="Medir agora" Command="{Binding MeasureDriverCommand}" IsEnabled="{Binding Idle}" HorizontalAlignment="Left" />
+                            <SelectableTextBlock x:Name="TxtDriverResult" Text="{Binding DriverResultText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                                                 IsVisible="{Binding DriverResultText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Grid ColumnDefinitions="*,*">
+                        <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="RELATÓRIO DO SISTEMA" Classes="SectionTitle" TextWrapping="Wrap" />
+                                <TextBlock Text="Página HTML com sistema, placa de vídeo, sensores e benchmarks, sem números de série. Boa para mostrar o PC num fórum." Classes="Muted" TextWrapping="Wrap" />
+                                <Button x:Name="BtnReport" Classes="Subtle" Content="Gerar relatório" Command="{Binding SaveReportCommand}" IsEnabled="{Binding Idle}" HorizontalAlignment="Left" />
+                                <TextBlock x:Name="TxtReport" Text="{Binding ReportText}" Classes="Muted" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="PACOTE PARA O SUPORTE" Classes="SectionTitle" TextWrapping="Wrap" />
+                                <TextBox x:Name="TxtBundleDesc" Text="{Binding BundleDescription}" Watermark="Conte o que aconteceu (opcional)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="60" />
+                                <Button x:Name="BtnBundle" Classes="Subtle" Content="Montar pacote (ZIP)" Command="{Binding BuildBundleCommand}" IsEnabled="{Binding Idle}" HorizontalAlignment="Left" />
+                                <TextBlock x:Name="TxtBundle" Text="{Binding BundleText}" Classes="Muted" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                    <Button x:Name="BtnOpenLast" Classes="Subtle" Content="Abrir o último arquivo gerado" Command="{Binding OpenLastCommand}" IsVisible="{Binding HasLastFile}" HorizontalAlignment="Left" />
                 </StackPanel>
             </StackPanel>
         </Border>

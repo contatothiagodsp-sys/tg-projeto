@@ -44,6 +44,29 @@ public static class ReportBuilder
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    public static string Folder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "tHgOptimization", "Relatorios");
+
+    /// <summary>Monta o relatório com o que o app já leu e grava o HTML. Devolve o caminho.</summary>
+    public static string Save(ReportData d, string? folder = null)
+    {
+        folder ??= Folder;
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, $"relatorio-{d.Date:yyyyMMdd-HHmmss}.html");
+        File.WriteAllText(path, Html(d), new UTF8Encoding(true));
+        return path;
+    }
+
+    public static ReportData Collect(IEnumerable<InfoNode> system, IEnumerable<GpuInfo> gpus, IEnumerable<SensorRow> sensors,
+                                     IEnumerable<BenchRecord> benchmarks, string appVersion) => new()
+    {
+        AppVersion = appVersion,
+        System = system.Select(ToNode).Where(n => n != null).Cast<ReportNode>().ToList(),
+        Gpus = gpus.Select(g => new ReportGpu(g.Name, g.Subtitle, g.Sections.Select(ToNode).Where(n => n != null).Cast<ReportNode>().ToList())).ToList(),
+        Sensors = sensors.Where(r => !r.IsUnavailable).Select(r => new ReportSensor(r.Hardware, r.Category, r.Name, r.Value, r.Min, r.Max)).ToList(),
+        Benchmarks = benchmarks.OrderByDescending(b => b.Date).Take(30).Select(b => new ReportBench(b.Date, b.Test, b.Summary)).ToList(),
+    };
+
     public static string Json(ReportData d) => JsonSerializer.Serialize(new
     {
         gerado_em = d.Date.ToString("s"),

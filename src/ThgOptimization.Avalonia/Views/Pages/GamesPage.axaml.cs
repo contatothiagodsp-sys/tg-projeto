@@ -4,6 +4,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using ThgOptimization.Infrastructure;
 using ThgOptimization.Services;
+using ThgOptimization.ViewModels;
 
 namespace ThgOptimization.Views.Pages;
 
@@ -14,12 +15,32 @@ public partial class GamesPage : UserControl, ILazyPage
 
     public GamesPage() => InitializeComponent();
 
+    private readonly GameLabViewModel? _lab;
+    private readonly GameLaunchViewModel? _launch;
+    internal GameLabViewModel? Lab => _lab;
+    internal GameLaunchViewModel? Launch => _launch;
+
     public GamesPage(AppSessionContext ctx)
     {
         _ctx = ctx;
         InitializeComponent();
+        _lab = new GameLabViewModel(ctx.Settings, ctx.Settings.Save, LabServices(ctx));
+        _launch = new GameLaunchViewModel(ctx.Settings, ctx.Settings.Save);
+        PanelPresentMon.DataContext = _lab;
+        LaunchCard.DataContext = _launch;
         OnActivated();
     }
+
+    internal static GameLabServices LabServices(AppSessionContext ctx) => new(
+        Game: () => ctx.GameMode is { Active: true, ActiveGamePid: int pid } gm ? new ActiveGame(pid, gm.ActiveGameName ?? "jogo") : null,
+        Sample: () => BottleneckAnalyzer.Sample(ctx.Monitor, MainGpu(ctx), ctx.Frames.GetForegroundStats()),
+        Capture: (pid, duration, onFrames, frames, ct) => PresentMonTool.CaptureAsync(pid, duration, onFrames, ct, frames),
+        Captured: s => ctx.LastCapture = s,
+        Open: path => Unelevated.OpenInShell(path).Process?.Dispose());
+
+    /// <summary>A placa dedicada primeiro: é ela que o jogo usa.</summary>
+    private static GpuInfo? MainGpu(AppSessionContext ctx) =>
+        ctx.Gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD" && !g.Name.Contains("Graphics", StringComparison.OrdinalIgnoreCase)) ?? ctx.Gpus.FirstOrDefault();
 
     public void OnActivated()
     {
@@ -41,13 +62,21 @@ public partial class GamesPage : UserControl, ILazyPage
         RefreshBoostVisual();
         LoadLibrary();
         LoadIntel();
-        if (_ctx.LastCapture is { } last) TxtPmResult.Text = DescribeCapture(last);
+        if (_ctx.LastCapture is { } last && _lab != null)
+        {
+            _lab.ResultText = DescribeCapture(last);
+            _lab.LatencyText = Core.Benchmark.GameLab.LatencyText(last);
+        }
     }
 
     internal static string DescribeCapture(Core.Benchmark.PresentMonSummary s) =>
         $"{s.Application} ({s.Runtime}) · {s.AvgFps:0.0} FPS médios · 1% low {s.Low1Fps:0.0} FPS · Latência tela: {s.AvgDisplayLatencyMs:0.0} ms\nVeredito: {s.Verdict}";
 
-    public void OnTick() => RefreshBoostVisual();
+    public void OnTick()
+    {
+        RefreshBoostVisual();
+        _lab?.Tick();
+    }
 
     internal void RefreshBoostVisual()
     {
@@ -168,7 +197,13 @@ public partial class GamesPage : UserControl, ILazyPage
                                         new TextBlock { Text = System.IO.Path.GetFileName(g.ExePath ?? ""), Classes = { "Muted" }, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis }
                                     }
                                 },
-                                AssignCol(storePill, 1)
+                                AssignCol(new StackPanel
+                                {
+                                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                                    Spacing = 8,
+                                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                                    Children = { storePill, PlayButton(g) }
+                                }, 1)
                             }
                         }
                     });
@@ -178,38 +213,35 @@ public partial class GamesPage : UserControl, ILazyPage
 
     private static Control AssignCol(Control c, int col) { c[Grid.ColumnProperty] = col; return c; }
 
-    private async void BtnMeasurePm_Click(object? sender, RoutedEventArgs e)
+    private Button PlayButton(LibGame g)
     {
-        if (_ctx == null) return;
-        if (_ctx.GameMode is not { Active: true, ActiveGamePid: int pid })
+        var b = new Button { Classes = { "Subtle" }, Content = "Jogar…", Padding = new Thickness(10, 4) };
+        b.Click += (_, _) =>
         {
-            var key = GlobalHotkeys.Get(_ctx.Settings, HotkeyAction.Measure);
-            TxtPmStatus.Text = key.Disabled
-                ? "Abra um jogo com o GAME BOOST ativo para medir."
-                : $"Abra um jogo com o GAME BOOST ativo para medir, ou aperte {GlobalHotkeys.Text(key)} dentro de qualquer jogo.";
+            _launch?.Select(g);
+            PageScroll.Offset = Vector.Zero;
+        };
+        return b;
+    }
+
+    private void BtnIntelHtml_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_ctx?.Intelligence is not { } intel) return;
+        TxtIntelHtml.IsVisible = true;
+        if (intel.LastAnalysis is not { } a)
+        {
+            TxtIntelHtml.Text = "Nenhuma sessão analisada desde que o app abriu. Jogue com o GAME BOOST ligado e feche o jogo.";
             return;
         }
-        BtnMeasurePm.IsEnabled = false;
-        TxtPmStatus.Text = "Preparando Intel PresentMon…";
         try
         {
-            await PresentMonTool.EnsureAsync(CancellationToken.None);
-            TxtPmStatus.Text = "Capturando 30 s de frames…";
-            var summary = await PresentMonTool.CaptureAsync(pid, TimeSpan.FromSeconds(30),
-                frames => Avalonia.Threading.Dispatcher.UIThread.Post(() => TxtPmStatus.Text = $"{frames} frames capturados…"),
-                CancellationToken.None);
-            if (summary != null) _ctx.LastCapture = summary;
-            TxtPmResult.Text = summary != null ? DescribeCapture(summary) : "Nenhum frame capturado durante a janela.";
-            TxtPmStatus.Text = "Concluído.";
+            string path = Core.Intelligence.IntelligenceHtmlReport.Save(a.Report, Core.Intelligence.SessionHealthScore.Evaluate(a.Report), a.Learning, a.Recommendations, intel.Machine);
+            TxtIntelHtml.Text = $"Relatório salvo em {path}";
+            Unelevated.OpenInShell(path).Process?.Dispose();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            AppLog.Warn("presentmon", ex);
-            TxtPmStatus.Text = $"Falhou: {FriendlyError.Of(ex)}";
-        }
-        finally
-        {
-            BtnMeasurePm.IsEnabled = true;
+            TxtIntelHtml.Text = "Não consegui salvar: " + ex.Message;
         }
     }
 
@@ -218,6 +250,24 @@ public partial class GamesPage : UserControl, ILazyPage
     private void LoadIntel()
     {
         if (_ctx?.Intelligence == null) return;
+        TrendList.Children.Clear();
+        var trends = _ctx.Intelligence.Store.Read(d => d.Games.Values
+            .Where(g => g.History.Count > 0)
+            .OrderByDescending(g => g.LastPlayed ?? DateTime.MinValue)
+            .Take(8)
+            .Select(g => Core.Intelligence.GameTrend.Of(g.Name, g.History))
+            .ToList());
+        if (trends.Count == 0)
+            TrendList.Children.Add(new TextBlock { Text = "Sem sessões registradas ainda.", Classes = { "Muted" } });
+        foreach (var t in trends)
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,180") };
+            row.Children.Add(new TextBlock { Text = t.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
+            if (t.Low1Series.Length > 1)
+                row.Children.Add(AssignCol(new Controls.SparklineControl { Values = t.Low1Series, Height = 32 }, 1));
+            TrendList.Children.Add(row);
+        }
+
         IntelList.Children.Clear();
         var entries = _ctx.Intelligence.Store.Read(d => d.History.Take(15).ToList());
         if (entries.Count == 0)
@@ -238,6 +288,13 @@ public partial class GamesPage : UserControl, ILazyPage
                     {
                         new TextBlock { Text = $"{h.GameName} · {h.At.ToLocalTime():dd/MM HH:mm} ({h.Minutes:0.#} min)", FontWeight = FontWeight.SemiBold },
                         new TextBlock { Text = h.Headline, Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap },
+                        new TextBlock
+                        {
+                            Text = string.Join("\n", h.Recommendations.Take(3).Select(r => "→ " + r)),
+                            TextWrapping = TextWrapping.Wrap,
+                            FontSize = 12.5,
+                            IsVisible = h.Recommendations.Count > 0,
+                        },
                     }
                 }
             });

@@ -12,6 +12,18 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Teste por núcleo:** carga conferida em um núcleo por vez, no boost máximo, e aponta qual núcleo errou (para ajustar o Curve Optimizer).
 - **Benchmarks de volta:** render de CPU multi e single, CPU de jogo (simulação) e cena de jogo na GPU, com histórico, comparação com a nota anterior e a melhor, referência de PCs com a mesma peça e cartão PNG para compartilhar.
 
+### Medir e diagnosticar (Fase 2)
+Na `main`, sem versão nova e sem teste num PC real.
+
+- **Por que meu PC travou? (`Testes › Diagnóstico`):** lê 30 dias do registro do Windows (desligamento inesperado, tela azul, erros WHEA e quedas do driver de vídeo) e os minidumps, junta os eventos de cada queda e explica a causa provável em português, com o que fazer. Se um driver novo ou um ajuste automático veio pouco antes das quedas, o relatório aponta.
+- **Depois de atualizar o driver de vídeo:** guarda uma medição de referência com a versão do driver. Quando a versão muda, avisa, mede de novo e compara, junto com o 1% low dos jogos antes e depois da troca.
+- **Relatório do sistema (HTML) e pacote para o suporte (ZIP)** de volta, sem números de série e com nome de usuário e do PC trocados por marcadores.
+- **Gargalo ao vivo (`Jogos › Medir e comparar`):** uma leitura por segundo do que segura o FPS (GPU, CPU ou um núcleo, memória de vídeo, RAM, temperatura), com a distribuição da sessão e exportação em CSV.
+- **Latência do clique à tela** na medição de 30 s do PresentMon: usa os marcadores do jogo (Reflex) quando existem; sem eles, mostra a parte da CPU à tela e diz isso.
+- **Performance Lab A/B de volta:** capturas de 30 s alternando A e B no mesmo jogo, teste estatístico (a diferença é real ou ruído?), histórico e relatório HTML.
+- **Histórico inteligente:** tendência do 1% low por jogo (melhorando, piorando ou estável) com gráfico, recomendações de cada sessão e relatório HTML da última sessão analisada.
+- **Iniciar jogo pela biblioteca (`Jogos › Biblioteca › Jogar…`):** perfil por jogo com modo de janela, resolução, taxa, argumentos, placa de vídeo dedicada, sem otimização de tela cheia e plano de desempenho, desfeito ao fechar o jogo. Na Steam, o app mostra a linha para colar nas Opções de inicialização, que só o próprio Steam grava com segurança.
+
 ## [3.1.3] - 2026-12-09
 
 ### Atalhos de volta, fans e LCD funcionando, Central de Restauração

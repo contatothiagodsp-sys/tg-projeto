@@ -194,6 +194,9 @@ public sealed class AppSettings
     /// <summary>Medições do Validador Rápido (Antes × Depois) na página Bench.</summary>
     public Core.Benchmark.QuickValidationSnapshot? QuickValidationBefore { get; set; }
     public Core.Benchmark.QuickValidationSnapshot? QuickValidationAfter { get; set; }
+    /// <summary>Medição de referência da verificação pós-driver e a versão do driver de vídeo em que ela foi feita.</summary>
+    public Core.Benchmark.QuickValidationSnapshot? DriverBaselineSnapshot { get; set; }
+    public string? DriverBaseline { get; set; }
     /// <summary>Teste aberto no Lab: fechar o app no meio não perde as capturas já feitas.</summary>
     public string? BenchLabExperimentId { get; set; }
     /// <summary>Modificadores do atalho de captura do Lab (MOD_*). 0 = padrão Ctrl+Shift; 0x8000 = nenhum.</summary>
@@ -628,6 +631,8 @@ public sealed class AppSettings
         public List<Core.Benchmark.AbComparison> AbComparisons { get; set; } = new();
         public Core.Benchmark.QuickValidationSnapshot? QuickValidationBefore { get; set; }
         public Core.Benchmark.QuickValidationSnapshot? QuickValidationAfter { get; set; }
+        public Core.Benchmark.QuickValidationSnapshot? DriverBaselineSnapshot { get; set; }
+        public string? DriverBaseline { get; set; }
         public string? BenchLabExperimentId { get; set; }
         public LatencyResult? LastLatency { get; set; }
         public DateTime? TurboAppliedAt { get; set; }
@@ -652,6 +657,7 @@ public sealed class AppSettings
         BenchRuns = c.BenchRuns, BenchRecords = c.BenchRecords, Captures = c.Captures,
         BenchLabTweakRun = c.BenchLabTweakRun, BenchLabSessions = c.BenchLabSessions, AbComparisons = c.AbComparisons,
         QuickValidationBefore = c.QuickValidationBefore, QuickValidationAfter = c.QuickValidationAfter,
+        DriverBaselineSnapshot = c.DriverBaselineSnapshot, DriverBaseline = c.DriverBaseline,
         BenchLabExperimentId = c.BenchLabExperimentId, LastLatency = c.LastLatency,
         TurboAppliedAt = c.TurboAppliedAt, GameSessions = c.GameSessions, IntelligenceAutoActions = c.IntelligenceAutoActions,
     };
@@ -690,6 +696,8 @@ public sealed class AppSettings
         s.AbComparisons = d.AbComparisons ?? new();
         s.QuickValidationBefore = d.QuickValidationBefore;
         s.QuickValidationAfter = d.QuickValidationAfter;
+        s.DriverBaselineSnapshot = d.DriverBaselineSnapshot;
+        s.DriverBaseline = d.DriverBaseline;
         s.BenchLabExperimentId = d.BenchLabExperimentId;
         s.LastLatency = d.LastLatency;
         s.TurboAppliedAt = d.TurboAppliedAt;

@@ -181,7 +181,34 @@ public sealed class BottleneckSession
     public int Count => _samples.Count;
     public bool Done => DateTime.Now - Start >= Duration;
 
-    public void Add(LoadSample s) => _samples.Add((s, s.Classify()));
+    private readonly List<DateTime> _times = new();
+
+    public void Add(LoadSample s) => Add(s, DateTime.Now);
+
+    public void Add(LoadSample s, DateTime at)
+    {
+        _samples.Add((s, s.Classify()));
+        _times.Add(at);
+    }
+
+    public Limiter? Last => _samples.Count == 0 ? null : _samples[^1].Limiter;
+
+    /// <summary>Uma linha por segundo, com ponto decimal e vírgula separando: abre no Excel e no CapFrameX.</summary>
+    public string Csv()
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string F(double? v) => v is double d && double.IsFinite(d) ? d.ToString("0.#", inv) : "";
+        var sb = new System.Text.StringBuilder("hora,limite,fps,gpu_carga,cpu_total,cpu_nucleo_max,nucleo,vram_pct,ram_pct,gpu_temp,cpu_temp\n");
+        for (int i = 0; i < _samples.Count; i++)
+        {
+            var (s, l) = _samples[i];
+            sb.Append(_times[i].ToString("HH:mm:ss", inv)).Append(',').Append(l).Append(',')
+              .Append(F(s.Fps)).Append(',').Append(F(s.GpuLoad)).Append(',').Append(F(s.CpuTotal)).Append(',').Append(F(s.CpuMaxCore)).Append(',')
+              .Append((s.BusiestCore ?? "").Replace(',', ' ')).Append(',').Append(F(s.VramPct)).Append(',').Append(F(s.RamPct)).Append(',')
+              .Append(F(s.GpuTemp)).Append(',').Append(F(s.CpuTemp)).Append('\n');
+        }
+        return sb.ToString();
+    }
 
     public IReadOnlyList<(Limiter Limiter, double Pct)> Distribution() =>
         _samples.GroupBy(x => x.Limiter)

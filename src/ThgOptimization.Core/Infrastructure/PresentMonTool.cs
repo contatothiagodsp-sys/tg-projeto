@@ -69,7 +69,7 @@ public static class PresentMonTool
     /// Mede um processo por <paramref name="duration"/>. Devolve o resumo, ou null se o processo não apresentou frames.
     /// <paramref name="onFrames"/> recebe a contagem a cada segundo, para a tela mostrar o andamento.
     /// </summary>
-    public static async Task<PresentMonSummary?> CaptureAsync(int pid, TimeSpan duration, Action<int>? onFrames, CancellationToken ct)
+    public static async Task<PresentMonSummary?> CaptureAsync(int pid, TimeSpan duration, Action<int>? onFrames, CancellationToken ct, List<double>? frameTimesMs = null)
     {
         await EnsureAsync(ct);
         int seconds = Math.Clamp((int)Math.Round(duration.TotalSeconds), 5, 600);
@@ -110,6 +110,7 @@ public static class PresentMonTool
                 if (parser == null) { parser = PresentMonCsvParser.FromHeader(line); continue; }
                 if (!parser.TryParse(line, out var f, out int linePid) || (linePid != 0 && linePid != pid)) continue;
                 frames.Add(f);
+                frameTimesMs?.Add(f.MsBetweenPresents);
                 if (app.Length == 0) app = parser.Application(line) ?? "";
                 if (lastReport.ElapsedMilliseconds >= 1000) { onFrames?.Invoke(frames.Count); lastReport.Restart(); }
             }

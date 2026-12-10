@@ -196,6 +196,44 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public void GamesPage_tabs_fit_and_bind_lab_and_launcher()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new GamesPage(ctx);
+        var win = new Window { Width = 980, Height = 640, Content = page };
+        win.Show();
+        try
+        {
+            foreach (string tab in new[] { "TabLib", "TabIntel", "TabBoost", "TabPresentMon" })
+            {
+                page.FindControl<Button>(tab)!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                win.UpdateLayout();
+                var scroll = page.FindControl<ScrollViewer>("PageScroll")!;
+                Assert.True(scroll.Extent.Width <= scroll.Viewport.Width + 1, $"{tab} overflowed: {scroll.Extent.Width} > {scroll.Viewport.Width}");
+            }
+            Assert.NotNull(page.FindControl<Button>("BtnMeasurePm")!.Command);
+            Assert.NotNull(page.FindControl<Button>("BtnLabA")!.Command);
+
+            page.Lab!.ToggleLiveCommand.Execute(null);
+            page.Lab.AddLive(new LoadSample(98, 40, 60, "Core #2", 50, 40, 70, 65, false, 140));
+            Dispatcher.UIThread.RunJobs();
+            Assert.StartsWith("GPU no limite", page.FindControl<TextBlock>("TxtLiveTitle")!.Text);
+
+            page.Launch!.Select(new LibGame { Store = "Steam", Id = "730", Name = "Counter-Strike 2" });
+            page.Launch.WinModeIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("-fullscreen", page.FindControl<SelectableTextBlock>("TxtLaunchArgs")!.Text);
+            Assert.Contains("Opções de inicialização da Steam", page.FindControl<SelectableTextBlock>("TxtLaunchArgs")!.Text);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void Auxiliary_windows_and_sparkline_construct_and_measure_cleanly()
     {
         var spark = new SparklineControl
@@ -492,7 +530,7 @@ public sealed class AvaloniaUiTests
             Assert.Equal("Rodando 01:00 de 30:00", page.FindControl<TextBlock>("TxtStressStatus")!.Text);
             Assert.True(page.FindControl<Button>("BtnStressStart")!.Command != null);
 
-            foreach (string tab in new[] { "TabStress", "TabBench", "TabTools" })
+            foreach (string tab in new[] { "TabStress", "TabBench", "TabDiag", "TabTools" })
             {
                 page.FindControl<Button>(tab)!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 win.UpdateLayout();
@@ -502,6 +540,13 @@ public sealed class AvaloniaUiTests
             Assert.True(page.FindControl<StackPanel>("PanelTools")!.IsVisible);
             Assert.False(page.FindControl<StackPanel>("PanelStress")!.IsVisible);
             Assert.NotNull(page.FindControl<Button>("BtnGpuBench")!.Command);
+
+            // Diagnóstico: os botões vêm do ViewModel e o texto acompanha.
+            Assert.NotNull(page.FindControl<Button>("BtnCrash")!.Command);
+            Assert.NotNull(page.FindControl<Button>("BtnBundle")!.Command);
+            page.Diag!.CrashText = "2 queda(s) nos últimos 30 dias.";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("2 queda(s) nos últimos 30 dias.", page.FindControl<SelectableTextBlock>("TxtCrash")!.Text);
         }
         finally
         {

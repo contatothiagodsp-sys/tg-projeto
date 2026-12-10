@@ -27,12 +27,27 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         // os limites do teste ou o fechamento do app (MainWindow descarta as páginas).
         _stressVm = new StressViewModel(StressSensors.From(ctx.Monitor, MainGpuName), ctx.ConfirmAsync);
         _benchVm = new BenchViewModel(ctx.Settings, ctx.Settings.Save, () => ctx.CpuName, MainGpuName);
+        _diagVm = new DiagnosticsViewModel(ctx.Settings, ctx.Settings.Save, DiagnosticsFor(ctx));
         PanelStress.DataContext = _stressVm;
         PanelBench.DataContext = _benchVm;
+        PanelDiag.DataContext = _diagVm;
     }
 
+    private readonly DiagnosticsViewModel? _diagVm;
     internal StressViewModel? Stress => _stressVm;
     internal BenchViewModel? Bench => _benchVm;
+    internal DiagnosticsViewModel? Diag => _diagVm;
+
+    internal static DiagnosticsServices DiagnosticsFor(AppSessionContext ctx) => new(
+        Crash: changes => Core.Diagnostics.CrashDoctor.Run(changes),
+        Validate: () => QuickSystemValidator.Run("Driver", ctx.BoostActive, 0, ctx.Tweaks.Count, 0, null, CancellationToken.None),
+        CurrentDriver: () => Core.Intelligence.UpdateRegression.Fingerprint().Driver,
+        Journal: () => ctx.Intelligence?.Store.Read(d => d.Journal.ToList()) ?? new List<Core.Intelligence.ActionRecord>(),
+        SystemReport: () => ReportBuilder.Save(ReportBuilder.Collect(ctx.SystemInfo, ctx.Gpus, ctx.Monitor.Rows.ToList(),
+                                                                     ctx.Settings.CopyList(s => s.BenchRecords), AppUpdater.Current.ToString())),
+        Bundle: (desc, ct) => Infrastructure.DiagnosticBundle.BuildAsync(ctx.Settings, ctx.Monitor, ctx.Gpus,
+                                                                         ctx.SystemInfo.Select(ReportBuilder.ToNode).Where(n => n != null).Cast<ReportNode>().ToList(), desc, ct),
+        Open: path => Unelevated.OpenInShell(path).Process?.Dispose());
 
     /// <summary>A placa dedicada primeiro: é nela que o teste de GPU tem de rodar.</summary>
     private string MainGpuName()
@@ -64,7 +79,9 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         PanelStress.IsVisible = sender == TabStress;
         PanelBench.IsVisible = sender == TabBench;
         PanelTools.IsVisible = sender == TabTools;
-        foreach (var b in new[] { TabStress, TabBench, TabTools })
+        PanelDiag.IsVisible = sender == TabDiag;
+        if (sender == TabDiag) _diagVm?.RefreshDriverStatus();
+        foreach (var b in new[] { TabStress, TabBench, TabTools, TabDiag })
         {
             b.Classes.Remove("Active");
             if (b == sender) b.Classes.Add("Active");

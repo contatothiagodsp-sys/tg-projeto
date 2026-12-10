@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
+             xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
              x:Class="ThgOptimization.Views.Pages.GamesPage">
     <ScrollViewer x:Name="PageScroll"
                   HorizontalScrollBarVisibility="Disabled"
@@ -19,7 +20,7 @@
                 <WrapPanel Orientation="Horizontal">
                     <Button x:Name="TabBoost" Classes="TabChip Active" Content="GAME BOOST &amp; Modo Jogo" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabLib" Classes="TabChip" Content="Biblioteca" Margin="0,0,8,8" Click="Tab_Click" />
-                    <Button x:Name="TabPresentMon" Classes="TabChip" Content="Gargalo (PresentMon)" Margin="0,0,8,8" Click="Tab_Click" />
+                    <Button x:Name="TabPresentMon" Classes="TabChip" Content="Medir e comparar" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabIntel" Classes="TabChip" Content="Histórico inteligente" Margin="0,0,8,8" Click="Tab_Click" />
                 </WrapPanel>
 
@@ -149,42 +150,115 @@
             </StackPanel>
 
             <!-- Aba 2: Biblioteca -->
-            <Border x:Name="PanelLib" Classes="Card" IsVisible="False">
-                <StackPanel Spacing="12">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock x:Name="TxtLibCount" Text="Biblioteca de jogos instalada" Classes="SectionTitle" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar lista" Click="BtnScanGames_Click" />
-                    </Grid>
-                    <UniformGrid x:Name="LibList" Columns="2" Margin="-6,0,-6,0" />
-                </StackPanel>
-            </Border>
+            <StackPanel x:Name="PanelLib" Spacing="16" IsVisible="False">
+                <Border x:Name="LaunchCard" Classes="HeroCard" x:DataType="vm:GameLaunchViewModel">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="INICIAR JOGO" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtLaunchTitle" Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal" IsEnabled="{Binding HasGame}">
+                            <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.WinModeLabels}" SelectedIndex="{Binding WinModeIndex}" MinWidth="150" Margin="0,0,8,8" />
+                            <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.ResolutionLabels}" SelectedIndex="{Binding ResolutionIndex}" MinWidth="140" Margin="0,0,8,8" />
+                            <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.RefreshLabels}" SelectedIndex="{Binding RefreshIndex}" MinWidth="110" Margin="0,0,8,8" />
+                            <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.StyleLabels}" SelectedIndex="{Binding StyleIndex}" MinWidth="130" Margin="0,0,8,8" ToolTip.Tip="Formato dos argumentos de cada engine" />
+                            <TextBox Text="{Binding Extra}" Watermark="Argumentos extras (ex.: -novid)" MinWidth="220" Margin="0,0,8,8" />
+                        </WrapPanel>
+                        <WrapPanel Orientation="Horizontal" IsEnabled="{Binding HasGame}">
+                            <CheckBox Content="Placa de vídeo dedicada" IsChecked="{Binding GpuHigh}" Margin="0,0,18,8" />
+                            <CheckBox Content="Sem otimização de tela cheia" IsChecked="{Binding DisableFso}" Margin="0,0,18,8" />
+                            <CheckBox Content="Plano de desempenho enquanto joga" IsChecked="{Binding HighPerfPlan}" Margin="0,0,18,8" />
+                        </WrapPanel>
+                        <SelectableTextBlock x:Name="TxtLaunchArgs" Text="{Binding ArgsText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnPlay" Classes="Primary" Content="Jogar" Command="{Binding PlayCommand}" IsEnabled="{Binding HasGame}" Margin="0,0,8,0" />
+                            <Button Classes="Subtle" Content="Parar de acompanhar" Command="{Binding StopWatchingCommand}" IsVisible="{Binding Running}" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtLaunchStatus" Text="{Binding StatusText}" Classes="Muted" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+                <Border Classes="Card">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock x:Name="TxtLibCount" Text="Biblioteca de jogos instalada" Classes="SectionTitle" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Classes="Subtle" Content="Atualizar lista" Click="BtnScanGames_Click" />
+                        </Grid>
+                        <UniformGrid x:Name="LibList" Columns="2" Margin="-6,0,-6,0" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
 
-            <!-- Aba 3: PresentMon -->
-            <Border x:Name="PanelPresentMon" Classes="Card" IsVisible="False">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Medição profunda com Intel PresentMon 2.6.1 (DirectX, Vulkan e OpenGL)" Classes="SectionTitle" />
-                    <TextBlock Text="Baixa o PresentMon oficial (SHA-256 conferido) na primeira execução e mede GPU Busy, FPS real exibido, 1% low, latência e engasgos por 30 segundos no jogo aberto." Classes="Muted" TextWrapping="Wrap" />
-                    <Grid ColumnDefinitions="Auto,*">
-                        <Button x:Name="BtnMeasurePm" Classes="Primary" Content="MEDIR 30 s (JOGO ATIVO)" Click="BtnMeasurePm_Click" />
-                        <TextBlock Grid.Column="1" x:Name="TxtPmStatus" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
-                    </Grid>
-                    <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14">
-                        <TextBlock x:Name="TxtPmResult" Text="Nenhuma captura realizada nesta sessão." FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" />
-                    </Border>
-                </StackPanel>
-            </Border>
+            <!-- Aba 3: Medir e comparar -->
+            <StackPanel x:Name="PanelPresentMon" Spacing="16" IsVisible="False" x:DataType="vm:GameLabViewModel">
+                <Border Classes="HeroCard">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="GARGALO AO VIVO" Classes="SectionTitle" />
+                        <TextBlock Text="Uma leitura por segundo de GPU, CPU (e o núcleo mais ocupado), memória de vídeo, RAM e temperaturas, enquanto você joga." Classes="Muted" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnLive" Classes="Primary" Content="{Binding LiveButtonText}" Command="{Binding ToggleLiveCommand}" Margin="0,0,8,0" />
+                            <Button x:Name="BtnLiveCsv" Classes="Subtle" Content="Exportar CSV" Command="{Binding ExportLiveCommand}" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtLiveTitle" Text="{Binding LiveTitle}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding LiveAdvice}" Classes="Muted" TextWrapping="Wrap" />
+                        <SelectableTextBlock x:Name="TxtLiveDist" Text="{Binding LiveDistribution}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="Card">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Medição profunda com Intel PresentMon 2.6.1 (DirectX, Vulkan e OpenGL)" Classes="SectionTitle" TextWrapping="Wrap" />
+                        <TextBlock Text="Baixa o PresentMon oficial (SHA-256 conferido) na primeira execução e mede GPU Busy, 1% low, engasgos e a latência do clique à tela por 30 segundos no jogo aberto." Classes="Muted" TextWrapping="Wrap" />
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnMeasurePm" Classes="Primary" Content="MEDIR 30 s (JOGO ATIVO)" Command="{Binding MeasureCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,0" />
+                            <Button Classes="Subtle" Content="Cancelar" Command="{Binding CancelCommand}" IsVisible="{Binding Busy}" />
+                        </WrapPanel>
+                        <TextBlock x:Name="TxtPmStatus" Text="{Binding StatusText}" Classes="Muted" TextWrapping="Wrap" />
+                        <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14">
+                            <StackPanel Spacing="8">
+                                <SelectableTextBlock x:Name="TxtPmResult" Text="{Binding ResultText}" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" />
+                                <TextBlock x:Name="TxtLatency" Text="{Binding LatencyText}" TextWrapping="Wrap" FontWeight="SemiBold"
+                                           IsVisible="{Binding LatencyText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="Card">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="PERFORMANCE LAB A/B" Classes="SectionTitle" />
+                        <TextBlock Text="Prova se uma mudança ajudou: capture 30 s sem ela (A), aplique, capture com ela (B) e repita alternando, sempre no mesmo trecho do jogo. O app testa se a diferença é real ou ruído." Classes="Muted" TextWrapping="Wrap" />
+                        <Grid ColumnDefinitions="*,*">
+                            <TextBox Text="{Binding LabelA}" Watermark="Nome do A" Margin="0,0,7,0" />
+                            <TextBox Grid.Column="1" Text="{Binding LabelB}" Watermark="Nome do B" Margin="7,0,0,0" />
+                        </Grid>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnLabA" Classes="Primary" Content="Capturar A" Command="{Binding CaptureACommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                            <Button x:Name="BtnLabB" Classes="Primary" Content="Capturar B" Command="{Binding CaptureBCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                            <Button Classes="Subtle" Content="Relatório HTML" Command="{Binding SaveLabReportCommand}" Margin="0,0,8,8" />
+                            <Button Classes="Subtle" Content="Novo teste" Command="{Binding NewTestCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding LabCounts}" Classes="Muted" />
+                        <SelectableTextBlock x:Name="TxtLab" Text="{Binding LabText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                        <TextBlock Text="{Binding LabHistory}" Classes="Muted" TextWrapping="Wrap" FontSize="12" />
+                        <Button Classes="Subtle" Content="Abrir o último arquivo salvo" Command="{Binding OpenLastCommand}" IsVisible="{Binding HasLastFile}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
 
             <!-- Aba 4: Intelligence -->
             <Border x:Name="PanelIntel" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="12">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Últimas sessões e diagnósticos automáticos" Classes="SectionTitle" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar histórico" Click="BtnRefreshIntel_Click" />
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                        <TextBlock Text="Últimas sessões e diagnósticos automáticos" Classes="SectionTitle" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Grid.Column="1" x:Name="BtnIntelHtml" Classes="Subtle" Content="Relatório HTML da última sessão" Click="BtnIntelHtml_Click" Margin="0,0,8,0" />
+                        <Button Grid.Column="2" Classes="Subtle" Content="Atualizar histórico" Click="BtnRefreshIntel_Click" />
                     </Grid>
+                    <TextBlock x:Name="TxtIntelHtml" Text="" Classes="Muted" TextWrapping="Wrap" IsVisible="False" />
                     <Grid ColumnDefinitions="*,*">
                         <TextBlock Text="Linha do tempo recente (FPS e engasgos)" Classes="Muted" VerticalAlignment="Center" />
                     </Grid>
                     <ctrl:SessionTimelineControl x:Name="TimelineChart" Height="96" />
+                    <TextBlock Text="TENDÊNCIA POR JOGO (1% LOW)" Classes="SectionTitle" />
+                    <StackPanel x:Name="TrendList" Spacing="8" />
+                    <TextBlock Text="SESSÕES" Classes="SectionTitle" />
                     <StackPanel x:Name="IntelList" Spacing="8" />
                 </StackPanel>
             </Border>

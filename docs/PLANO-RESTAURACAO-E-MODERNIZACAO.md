@@ -218,12 +218,14 @@ Feito em 2026-12-10, sem subir a versão (continua 3.1.3 até o pedido de public
 - [ ] Rodar no PC real: stress com GPU, cena de jogo, teste por núcleo e o cartão. Só a cena e o stress de GPU rodaram aqui, pelos testes com `THG_GPU_LIVE=1`.
 
 ### Fase 2: Medir e diagnosticar (3.3.0, ~1 semana)
-- [ ] Performance Lab A/B (`BenchLabFlow`) com tela.
-- [ ] Gargalo ao vivo junto com o PresentMon; exportar CSV.
-- [ ] Relatório HTML do Intelligence, perfis por jogo com tendência, recomendações.
-- [ ] Relatório do sistema (`ReportBuilder`) e pacote de diagnóstico.
-- [ ] Iniciar jogo pela biblioteca, com opções da Steam.
-- [ ] Novas: latência do clique à tela, "Por que meu PC travou?", verificação depois de atualizar driver.
+Feito em 2026-12-10, sem subir a versão:
+- [x] Performance Lab A/B (`BenchLabFlow`) com tela em `Jogos › Medir e comparar`. As capturas são do PresentMon (30 s, frame a frame), viram `BenchmarkSession` por `GameLab.Session` e passam pelo `FrameTimeStatistics`. O fluxo antigo de "testar um ajuste" (`LabTweakRun`, reverter o ajuste sozinho) não voltou: A e B são feitos à mão.
+- [x] Gargalo ao vivo (1 leitura/s, `BottleneckSession`) com distribuição e CSV, na mesma aba da medição do PresentMon.
+- [x] Relatório HTML do Intelligence (só a última sessão analisada desde que o app abriu), tendência do 1% low por jogo (`GameTrend`) com gráfico e recomendações de cada sessão.
+- [x] Relatório do sistema (`ReportBuilder.Save`) e pacote de diagnóstico, em `Testes › Diagnóstico`.
+- [x] Iniciar jogo pela biblioteca (`GameLaunchViewModel` + `GameLauncher`). Na Steam a linha de argumentos é mostrada para colar nas Opções de inicialização: o app não escreve no `localconfig.vdf`, que o Steam sobrescreve.
+- [x] Novas: latência do clique à tela (`GameLab.LatencyText`, marcadores Reflex quando o jogo tem), "Por que meu PC travou?" (`CrashDoctor`: eventos 41, 6008, 1001, WHEA, TDR e minidumps) e verificação depois de atualizar o driver (`DriverCheck`, referência em `DriverBaseline`).
+- [ ] Rodar no PC real: medição e Lab A/B num jogo, gargalo ao vivo, Jogar… por uma loja que não seja a Steam, Analisar travamentos num PC que já caiu.
 
 ### Fase 3: Overclock com travas (3.4.0, ~1 a 2 semanas)
 - [ ] OC de GPU NVIDIA (NVML) com rollback automático, confirmação e teste de estabilidade integrado ao stress.
