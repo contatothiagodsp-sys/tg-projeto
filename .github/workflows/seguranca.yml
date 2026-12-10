@@ -1,0 +1,77 @@
+name: Segurança
+
+# Dependências com vulnerabilidade conhecida (NuGet e Rust), política de fontes e licenças do agente (cargo-deny) e
+# análise estática do código (CodeQL para C#, Rust e os próprios workflows). Roda em todo push, em pull requests e toda
+# segunda-feira, porque uma vulnerabilidade nova aparece sem que o código mude.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencias:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pacotes NuGet vulneráveis (diretos e transitivos)
+        shell: pwsh
+        run: |
+          dotnet restore tHgOptimization.sln -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = dotnet list tHgOptimization.sln package --vulnerable --include-transitive 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out -match 'has the following vulnerable packages|tem os seguintes pacotes vulneráveis') {
+            Write-Host "::error::Há pacote NuGet com vulnerabilidade conhecida (veja a lista acima)."
+            exit 1
+          }
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: cargo-deny (vulnerabilidades, fontes, licenças) no ThgAgent
+        shell: pwsh
+        run: |
+          cargo install cargo-deny --version 0.22.3 --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo deny --manifest-path agent-rs/Cargo.toml check --config agent-rs/deny.toml advisories bans licenses sources
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [csharp, rust, actions]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # Sem compilar: o projeto é net10.0-windows e o ThgAgent só linka no Windows; o modo "none" lê o código-fonte.
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}

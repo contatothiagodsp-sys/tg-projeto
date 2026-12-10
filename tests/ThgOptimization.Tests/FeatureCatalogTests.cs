@@ -1,0 +1,118 @@
+using System.Text.RegularExpressions;
+
+namespace ThgOptimization.Tests;
+
+/// <summary>
+/// Contrato de funções × telas. Na 2.5.0 o app trocou de interface e dezenas de funções sumiram da tela sem nenhum teste
+/// quebrar, porque o Core continuou inteiro. Aqui cada função que o usuário usa aponta para a classe do Core que a faz:
+/// se a interface Avalonia deixar de usar essa classe, a função saiu da tela, e o teste reprova.
+///
+/// "Pendentes" são funções com o Core pronto e sem tela (docs/PLANO-RESTAURACAO-E-MODERNIZACAO.md). Quando uma ganhar
+/// tela, o teste pede para movê-la para "Na tela", e daí em diante ela também fica protegida.
+/// </summary>
+public class FeatureCatalogTests
+{
+    /// <summary>Função → classe do Core que a interface tem de usar.</summary>
+    public static readonly (string Feature, string CoreType)[] OnScreen =
+    {
+        ("Testes · Validador antes × depois", "QuickSystemValidator"),
+        ("Testes · RAM latência e banda", "MemoryBench"),
+        ("Testes · Disco", "DiskBench"),
+        ("Testes · Latência DPC/ISR", "LatencyTest"),
+        ("Testes · Stress CPU e RAM", "StressTester"),
+        ("Testes · Erros de hardware (WHEA) no stress", "HardwareErrorMonitor"),
+        ("Jogos · Biblioteca", "GameLibrary"),
+        ("Jogos · GAME BOOST", "GamerBoostOrchestrator"),
+        ("Jogos · Modo Jogo automático", "GameModeEngine"),
+        ("Jogos · Medição com PresentMon", "PresentMonTool"),
+        ("Jogos · FPS e overlay", "FrameMonitor"),
+        ("Jogos · Histórico inteligente", "IntelligenceService"),
+        ("Otimizar · TURBO", "GamerAudit"),
+        ("Otimizar · SHIELD", "SecurityAudit"),
+        ("Otimizar · Ajustes do Windows", "WindowsTweaks"),
+        ("Otimizar · Limpeza", "WindowsCleanup"),
+        ("Otimizar · Inicialização", "StartupManager"),
+        ("Otimizar · Instalar apps", "AppInstaller"),
+        ("Otimizar · Drivers", "DriverManager"),
+        ("Otimizar · DDU", "DduCleaner"),
+        ("Otimizar · Restaurar", "RecoveryCenter"),
+        ("Otimizar · Limpar RAM em espera", "Optimizer"),
+        ("Meu PC · Sensores", "SensorMonitor"),
+        ("Meu PC · Sistema", "SystemInfoCollector"),
+        ("Meu PC · Placa de vídeo", "GpuInfoCollector"),
+        ("Meu PC · S.M.A.R.T.", "DiskHealth"),
+        ("Meu PC · Bateria", "BatteryInfo"),
+        ("Meu PC · Rede", "NetworkTest"),
+        ("Meu PC · Fans", "FanControlEngine"),
+        ("Periféricos · RGB", "RgbEngine"),
+        ("Periféricos · LCD Studio", "LcdStudio"),
+        ("Periféricos · USB", "UsbInventory"),
+        ("Periféricos · Portas COM fantasmas", "UsbCleaner"),
+        ("Configurações · Atualização", "AppUpdater"),
+        ("Configurações · Atalhos globais", "GlobalHotkeys"),
+        ("Configurações · Cofre", "CryptoVault"),
+    };
+
+    /// <summary>Core pronto, sem tela. Cada uma tem fase no plano de restauração.</summary>
+    public static readonly (string Feature, string CoreType)[] Pending =
+    {
+        ("Overclock de GPU (Fase 3)", "GpuOcTransaction"),
+        ("Assistente de overclock (Fase 3)", "OcSetupAdvisor"),
+        ("Gargalo ao vivo (Fase 2)", "BottleneckAnalyzer"),
+        ("Performance Lab A/B (Fase 2)", "BenchLabFlow"),
+        ("Relatório de benchmark (Fase 2)", "BenchmarkReport"),
+        ("Relatório HTML do Intelligence (Fase 2)", "IntelligenceHtmlReport"),
+        ("Relatório do sistema (Fase 2)", "ReportBuilder"),
+        ("Pacote de diagnóstico (Fase 2)", "DiagnosticBundle"),
+        ("Iniciar jogo e opções da Steam (Fase 2)", "GameLauncher"),
+        ("Ping de servidores e DNS (Fase 4)", "NetExtra"),
+        ("Monitor abaixo da taxa máxima (Fase 4)", "DisplayTuner"),
+        ("VRR (Fase 4)", "VrrDetector"),
+        ("Guia X3D (Fase 4)", "X3dGuardian"),
+        ("Guia de RAM (Fase 4)", "RamTuningGuide"),
+        ("HAGS (Fase 4)", "HagsAdvisor"),
+        ("Perfis do driver NVIDIA (Fase 4)", "NvDriverProfiles"),
+        ("Competitivo (Fase 4)", "CompetitiveProfiles"),
+        ("Página GPU-Z (Fase 4)", "GpuSpecDb"),
+        ("Razer Chroma (Fase 4)", "RazerChromaBackend"),
+    };
+
+    private static readonly Lazy<string> UiSource = new(() =>
+        string.Join("\n", Directory.EnumerateFiles(RepoText.AvaloniaRoot, "*.*", SearchOption.AllDirectories)
+            .Where(p => (p.EndsWith(".cs") || p.EndsWith(".axaml"))
+                        && !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
+                        && !p.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Select(File.ReadAllText)));
+
+    private static readonly Lazy<string> CoreSource = new(() =>
+        string.Join("\n", Directory.EnumerateFiles(RepoText.CoreRoot, "*.cs", SearchOption.AllDirectories)
+            .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
+            .Select(File.ReadAllText)));
+
+    private static bool UiUses(string type) => Regex.IsMatch(UiSource.Value, $@"\b{type}\b");
+
+    public static IEnumerable<object[]> OnScreenData => OnScreen.Select(f => new object[] { f.Feature, f.CoreType });
+    public static IEnumerable<object[]> PendingData => Pending.Select(f => new object[] { f.Feature, f.CoreType });
+
+    [Theory]
+    [MemberData(nameof(OnScreenData))]
+    public void Funcao_continua_na_tela(string feature, string coreType)
+    {
+        Assert.True(UiUses(coreType), $"\"{feature}\" saiu da tela: a interface não usa mais {coreType}. Se foi de propósito, tire-a do catálogo e registre no plano.");
+    }
+
+    [Theory]
+    [MemberData(nameof(PendingData))]
+    public void Funcao_pendente_ainda_existe_no_core_e_esta_listada_certo(string feature, string coreType)
+    {
+        Assert.Matches($@"(class|record|struct)\s+{coreType}\b", CoreSource.Value);
+        Assert.False(UiUses(coreType), $"\"{feature}\" ganhou tela: mova {coreType} de Pending para OnScreen em FeatureCatalogTests.");
+    }
+
+    [Fact]
+    public void Catalogo_sem_repeticao()
+    {
+        var all = OnScreen.Concat(Pending).Select(f => f.CoreType).ToList();
+        Assert.Equal(all.Count, all.Distinct().Count());
+    }
+}

@@ -1,0 +1,28 @@
+# Pull requests semanais com atualizações de dependências. Vulnerabilidade conhecida abre PR na hora (alertas do GitHub).
+# Os PRs rodam o build.yml e o seguranca.yml antes de qualquer merge; nada é publicado sem passar pela main.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      avalonia:
+        patterns: ["Avalonia*"]
+      microsoft:
+        patterns: ["Microsoft.*", "System.*"]
+
+  - package-ecosystem: cargo
+    directory: "/agent-rs"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3

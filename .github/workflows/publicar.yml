@@ -22,7 +22,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Decide antes do build se este push vai virar release estável (latest ou tag). Só nesse caso o job "aprovacao" espera
+  # alguém aprovar no ambiente "release" do GitHub; pushes sem versão nova e o canal beta seguem direto.
+  versao:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      estavel: ${{ steps.v.outputs.estavel }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: v
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [xml]$p = Get-Content Directory.Build.props
+          $ver = ($p.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+          $estavel = 'false'
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $estavel = 'true' }
+          elseif ($env:GITHUB_REF -eq 'refs/heads/main') {
+            $atual = gh release view latest --repo $env:GITHUB_REPOSITORY --json name --jq .name 2>$null
+            $global:LASTEXITCODE = 0
+            if (-not ($atual -and $atual.EndsWith("tHg Optimization $ver"))) { $estavel = 'true' }
+          }
+          Write-Host "Versão $ver · release estável: $estavel"
+          "estavel=$estavel" >> $env:GITHUB_OUTPUT
+
+  aprovacao:
+    needs: versao
+    if: ${{ needs.versao.outputs.estavel == 'true' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment: release
+    steps:
+      - run: echo "Release estável aprovada no ambiente 'release'."
+
   build:
+    needs: [versao, aprovacao]
+    if: ${{ always() && needs.versao.result == 'success' && (needs.aprovacao.result == 'success' || needs.aprovacao.result == 'skipped') }}
     runs-on: windows-latest
     env:
       # Só um sim/não no job: o certificado em si entra apenas nos dois passos de assinatura, e nenhum outro passo

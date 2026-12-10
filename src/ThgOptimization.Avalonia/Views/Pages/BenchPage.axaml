@@ -40,11 +40,17 @@
                 <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
                     <StackPanel Spacing="10">
                         <TextBlock Text="STRESS CPU &amp; RAM" Classes="SectionTitle" TextWrapping="Wrap" />
+                        <TextBlock Text="Confere cada cálculo da CPU e cada passada da RAM e para no primeiro erro, no erro de hardware (WHEA) ou a 95 °C na CPU." Classes="Muted" TextWrapping="Wrap" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
+                            <ComboBox x:Name="CmbStressDuration" SelectedIndex="1" MinWidth="150">
+                                <ComboBoxItem Content="Rápido · 10 min" />
+                                <ComboBoxItem Content="Padrão · 30 min" />
+                                <ComboBoxItem Content="Longo · 2 h" />
+                            </ComboBox>
                             <Button x:Name="BtnStressStart" Classes="Primary" Content="Iniciar Stress (CPU+RAM)" Click="BtnStressStart_Click" />
                             <Button x:Name="BtnStressStop" Classes="Subtle" Content="Parar" IsEnabled="False" Click="BtnStressStop_Click" />
                         </StackPanel>
-                        <TextBlock x:Name="TxtStressStatus" Text="Parado" Classes="Muted" TextWrapping="Wrap" />
+                        <TextBlock x:Name="TxtStressStatus" Text="Parado" Classes="Muted" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
                     </StackPanel>
                 </Border>
             </Grid>

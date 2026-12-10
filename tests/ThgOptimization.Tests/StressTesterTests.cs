@@ -1,0 +1,185 @@
+using System.Diagnostics;
+
+namespace ThgOptimization.Tests;
+
+/// <summary>
+/// O stress precisa reprovar quando acha erro e parar quando não pode proteger o PC. Cada teste usa 1 thread de CPU e
+/// 8 MB de RAM, para não pesar na máquina que roda a suíte.
+/// </summary>
+public class StressTesterTests
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
+
+    private static StressTester Small() => new() { CpuThreadsOverride = 1, RamBytesOverride = 8L << 20, SensorLossGrace = TimeSpan.FromSeconds(1) };
+
+    private static bool WaitUntil(Func<bool> condition)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < Wait)
+        {
+            if (condition()) return true;
+            Thread.Sleep(50);
+        }
+        return condition();
+    }
+
+    [Fact]
+    public void Lote_de_cpu_da_sempre_o_mesmo_resultado()
+    {
+        var a = CpuKernel.Run(CpuKernel.NewState());
+        var state = CpuKernel.NewState();
+        Assert.Equal(a, CpuKernel.Run(state));
+        Assert.Equal(a, CpuKernel.Run(state)); // o mesmo estado reaproveitado recomeça do zero
+        Assert.Equal(a, CpuKernel.Reference);
+    }
+
+    [Fact]
+    public void Lote_de_cpu_e_sensivel_a_um_bit()
+    {
+        // O mapa logístico do lote é caótico: um erro no último bit no meio do caminho não some, muda o fim.
+        double a = 0.3, b = Math.BitIncrement(0.3);
+        for (int i = 0; i < CpuKernel.Passes; i++)
+        {
+            a = Math.FusedMultiplyAdd(-a, a, a) * 3.99;
+            b = Math.FusedMultiplyAdd(-b, b, b) * 3.99;
+        }
+        Assert.NotEqual(a, b);
+        Assert.InRange(a, 0, 1);
+    }
+
+    [Fact]
+    public void Cpu_conferida_sem_erro_conta_lotes()
+    {
+        using var s = Small();
+        s.Start(cpu: true, ram: false, cpuTemp: () => 50);
+        Assert.True(WaitUntil(() => s.CpuBatches >= 3));
+        s.Stop();
+        var snap = s.Snapshot();
+        Assert.Equal(0, snap.CpuErrors);
+        Assert.False(snap.Failed);
+        Assert.Null(snap.StopReason);
+        Assert.StartsWith("Interrompido", snap.Summary());
+    }
+
+    [Fact]
+    public void Erro_de_calculo_na_cpu_reprova_e_para()
+    {
+        using var s = Small();
+        s.Start(cpu: true, ram: false, cpuTemp: () => 50);
+        Assert.True(WaitUntil(() => s.CpuBatches >= 1));
+        s.InjectCpuError = true;
+        Assert.True(WaitUntil(() => !s.Running));
+        var snap = s.Snapshot();
+        Assert.Equal(1, snap.CpuErrors);
+        Assert.True(snap.Failed);
+        Assert.Contains("erro de cálculo na CPU", snap.StopReason);
+        Assert.StartsWith("REPROVADO", snap.Summary());
+    }
+
+    [Fact]
+    public void Erro_na_ram_aparece_reprova_e_para()
+    {
+        using var s = Small();
+        s.InjectRamError = true;
+        s.Start(cpu: false, ram: true, cpuTemp: () => 50);
+        Assert.True(WaitUntil(() => !s.Running));
+        var snap = s.Snapshot();
+        Assert.Equal(1, snap.MemoryErrors);
+        Assert.True(snap.Failed);
+        Assert.Contains("memória RAM", snap.StopReason);
+        Assert.Contains("RAM: 0 passada(s), 1 erro(s)", snap.Summary());
+    }
+
+    [Fact]
+    public void Ram_sem_erro_conta_passadas()
+    {
+        using var s = Small();
+        s.Start(cpu: false, ram: true, cpuTemp: () => 50);
+        Assert.True(WaitUntil(() => s.MemoryPasses >= 2));
+        s.Stop();
+        Assert.Equal(0, s.MemoryErrors);
+        Assert.Equal(0, s.MemoryAllocatedBytes); // devolvida ao parar
+    }
+
+    [Fact]
+    public void Sem_sensor_o_teste_fica_limitado_a_5_minutos()
+    {
+        using var s = Small();
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromHours(2), cpuTemp: () => null);
+        Assert.False(s.ThermalProtection);
+        Assert.Equal(StressTester.NoSensorMaxDuration, s.MaxDuration);
+        s.Stop();
+        Assert.Contains("limitado a 5 min", s.Snapshot().Summary());
+    }
+
+    [Fact]
+    public void Com_sensor_vale_a_duracao_escolhida()
+    {
+        using var s = Small();
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromHours(2), cpuTemp: () => 60);
+        Assert.True(s.ThermalProtection);
+        Assert.Equal(TimeSpan.FromHours(2), s.MaxDuration);
+        s.Stop();
+    }
+
+    [Fact]
+    public void Sensor_que_some_no_meio_para_o_teste()
+    {
+        using var s = Small();
+        double? temp = 60;
+        s.Start(cpu: true, ram: false, cpuTemp: () => temp);
+        Assert.True(s.ThermalProtection);
+        temp = null;
+        Assert.True(WaitUntil(() => !s.Running));
+        Assert.Contains("temperatura da CPU sumiu", s.AutoStoppedReason);
+    }
+
+    [Fact]
+    public void Corte_termico_da_cpu()
+    {
+        using var s = Small();
+        double temp = 60;
+        s.Start(cpu: true, ram: false, cpuTemp: () => temp);
+        temp = 96;
+        Assert.True(WaitUntil(() => !s.Running));
+        Assert.Contains("Corte térmico: CPU", s.AutoStoppedReason);
+        Assert.Equal(96, s.Snapshot().MaxCpuTempC);
+    }
+
+    [Fact]
+    public void Erro_whea_reprova_e_para()
+    {
+        using var s = Small();
+        int errors = 0;
+        s.Start(cpu: true, ram: false, cpuTemp: () => 60, hardwareErrors: () => errors);
+        errors = 2;
+        Assert.True(WaitUntil(() => !s.Running));
+        var snap = s.Snapshot();
+        Assert.Equal(2, snap.HardwareErrors);
+        Assert.True(snap.Failed);
+        Assert.Contains("WHEA: 2 erro(s)", snap.Summary());
+    }
+
+    [Fact]
+    public void Tempo_maximo_conclui_aprovado()
+    {
+        using var s = Small();
+        s.Start(cpu: true, ram: true, maxDuration: TimeSpan.FromSeconds(1), cpuTemp: () => 60, hardwareErrors: () => 0);
+        Assert.True(WaitUntil(() => !s.Running));
+        var summary = s.Snapshot().Summary();
+        Assert.StartsWith("APROVADO", summary);
+        Assert.Contains("WHEA: nenhum erro", summary);
+    }
+
+    [Fact]
+    public void Linha_ao_vivo_mostra_tempo_temperatura_e_erros()
+    {
+        var snap = new StressSnapshot(true, TimeSpan.FromSeconds(75), TimeSpan.FromMinutes(30), true, 1200, 0, 3, 0, 2L << 30, 0, true, 71.5, null);
+        var line = snap.LiveLine(70.2, 142);
+        Assert.Contains("Rodando 01:15 de 30:00", line);
+        Assert.Contains($"CPU 70{Sep}2 °C (máx. 71{Sep}5)", line);
+        Assert.Contains("0 erros", line);
+    }
+
+    private static char Sep => System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];
+}

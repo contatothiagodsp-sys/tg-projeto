@@ -1,36 +1,129 @@
+using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace ThgOptimization;
 
-/// <summary>Gera carga sintética de CPU (todos os threads) e/ou RAM (escrita + verificação), com corte térmico e duração máxima.</summary>
+/// <summary>Retrato do teste para a tela e para o resumo final. Erros são contados desde o início do teste.</summary>
+public sealed record StressSnapshot(
+    bool Running,
+    TimeSpan Elapsed,
+    TimeSpan MaxDuration,
+    bool ThermalProtection,
+    long CpuBatches,
+    long CpuErrors,
+    long MemoryPasses,
+    long MemoryErrors,
+    long MemoryAllocatedBytes,
+    int HardwareErrors,
+    bool WheaWatched,
+    double? MaxCpuTempC,
+    string? StopReason)
+{
+    public long TotalErrors => CpuErrors + MemoryErrors + (HardwareErrors == int.MaxValue ? 0 : HardwareErrors);
+    public bool Failed => TotalErrors > 0;
+
+    private static string Clock(TimeSpan t) => $"{(int)t.TotalMinutes:00}:{t.Seconds:00}";
+
+    /// <summary>Linha ao vivo da tela: tempo, temperatura, lotes conferidos, passadas de RAM e erros.</summary>
+    public string LiveLine(double? cpuTempC, double? cpuPowerW)
+    {
+        var parts = new List<string> { $"Rodando {Clock(Elapsed)} de {Clock(MaxDuration)}" };
+        parts.Add(cpuTempC is double t ? $"CPU {t:0.#} °C" + (MaxCpuTempC is double m ? $" (máx. {m:0.#})" : "") : "CPU sem temperatura");
+        if (cpuPowerW is double w) parts.Add($"{w:0.#} W");
+        if (CpuBatches > 0) parts.Add($"{CpuBatches:N0} lotes de CPU conferidos");
+        if (MemoryAllocatedBytes > 0) parts.Add($"RAM {MemoryAllocatedBytes / 1073741824.0:0.#} GB · {MemoryPasses} passada(s)");
+        parts.Add(TotalErrors == 0 ? "0 erros" : $"{TotalErrors} ERRO(S)");
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>Resumo final: veredito primeiro, depois os números.</summary>
+    public string Summary()
+    {
+        string verdict = Failed ? "REPROVADO" : StopReason?.StartsWith("Concluído", StringComparison.Ordinal) == true ? "APROVADO" : "Interrompido";
+        var lines = new List<string> { $"{verdict} · {Clock(Elapsed)} de teste" };
+        if (StopReason is { } r) lines.Add(r);
+        lines.Add($"CPU: {CpuBatches:N0} lotes conferidos, {CpuErrors} erro(s)" + (MaxCpuTempC is double m ? $" · máx. {m:0.#} °C" : ""));
+        if (MemoryPasses > 0 || MemoryErrors > 0) lines.Add($"RAM: {MemoryPasses} passada(s), {MemoryErrors} erro(s)");
+        lines.Add(!WheaWatched ? "WHEA: não vigiado nesta sessão" : HardwareErrors switch
+        {
+            int.MaxValue => "WHEA: não foi possível vigiar",
+            > 0 => $"WHEA: {HardwareErrors} erro(s) de hardware",
+            _ => "WHEA: nenhum erro de hardware registrado",
+        });
+        if (!ThermalProtection) lines.Add("Sem sensor de temperatura: teste limitado a 5 min e sem corte térmico.");
+        return string.Join("\n", lines);
+    }
+}
+
+/// <summary>
+/// Gera carga de CPU (todos os threads) e/ou RAM (escrita + verificação), com corte térmico, duração máxima e parada no
+/// primeiro erro. A carga de CPU calcula um resultado conhecido (mapa logístico em FMA de 256 bits + xorshift de inteiros) e
+/// confere cada lote: undervolt ou Curve Optimizer instável costuma errar conta antes de travar o PC, e é isso que o teste pega.
+/// </summary>
 public sealed class StressTester : IDisposable
 {
     public const double DefaultCpuTempCutoffC = 95.0;
     public const double DefaultGpuTempCutoffC = 88.0;
     public static readonly TimeSpan DefaultMaxDuration = TimeSpan.FromMinutes(30);
 
+    /// <summary>Sem leitura de temperatura não há corte térmico: o teste fica limitado a 5 minutos.</summary>
+    public static readonly TimeSpan NoSensorMaxDuration = TimeSpan.FromMinutes(5);
+
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
     private readonly List<Thread> _threads = new();
-    private long _memErrors;
-    private long _memPasses;
-    private volatile string? _autoStoppedReason;
+    private readonly Stopwatch _clock = new();
+    private long _memErrors, _memPasses, _cpuErrors, _cpuBatches;
+    private int _hwErrors;
+    private double _maxCpuTemp = double.NaN;
+    private string? _autoStoppedReason;
+    private TimeSpan _maxDuration;
+    private bool _wheaWatched;
+
+    /// <summary>Quanto tempo a leitura de temperatura pode sumir no meio do teste antes de ele parar.</summary>
+    internal TimeSpan SensorLossGrace { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>Só nos testes: limita os threads de CPU e o tamanho da RAM usada.</summary>
+    internal int? CpuThreadsOverride { get; init; }
+    internal long? RamBytesOverride { get; init; }
+    /// <summary>Só nos testes: estraga o próximo lote de CPU ou a próxima passada de RAM.</summary>
+    internal volatile bool InjectCpuError, InjectRamError;
 
     public bool Running { get { lock (_gate) return _cts != null; } }
-    public string? AutoStoppedReason => _autoStoppedReason;
+    public string? AutoStoppedReason => Volatile.Read(ref _autoStoppedReason);
     public long MemoryErrors => Interlocked.Read(ref _memErrors);
     public long MemoryPasses => Interlocked.Read(ref _memPasses);
+    public long CpuErrors => Interlocked.Read(ref _cpuErrors);
+    public long CpuBatches => Interlocked.Read(ref _cpuBatches);
     public long MemoryAllocatedBytes { get; private set; }
+    /// <summary>False quando o teste começou sem leitura de temperatura da CPU.</summary>
+    public bool ThermalProtection { get; private set; }
+    public TimeSpan MaxDuration => _maxDuration;
 
-    /// <param name="cpu">Carga em todos os processadores lógicos.</param>
+    public StressSnapshot Snapshot()
+    {
+        double max = Volatile.Read(ref _maxCpuTemp);
+        return new StressSnapshot(Running, _clock.Elapsed, _maxDuration, ThermalProtection, CpuBatches, CpuErrors, MemoryPasses,
+            MemoryErrors, MemoryAllocatedBytes, Volatile.Read(ref _hwErrors), _wheaWatched, double.IsNaN(max) ? null : max, AutoStoppedReason);
+    }
+
+    /// <summary>A temperatura da CPU pode ser lida agora? Sem ela, a tela pede confirmação antes de começar.</summary>
+    public static bool HasTemperature(Func<double?>? cpuTemp)
+    {
+        try { return cpuTemp?.Invoke() is double t && t > 0 && t < 150; }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); return false; }
+    }
+
+    /// <param name="cpu">Carga em todos os processadores lógicos, com o resultado conferido.</param>
     /// <param name="ram">Aloca uma fração da RAM livre e grava/verifica padrões continuamente.</param>
     /// <param name="ramFraction">Fração da memória livre a usar (0.1 a 0.9).</param>
-    /// <param name="maxDuration">Tempo máximo de execução contínua (padrão 30 min).</param>
-    /// <param name="cpuTemp">Leitor opcional da temperatura da CPU (°C) para corte de segurança a 95 °C.</param>
-    /// <param name="gpuTemp">Leitor opcional da temperatura da GPU (°C) para corte de segurança a 88 °C.</param>
+    /// <param name="maxDuration">Tempo máximo de execução contínua (padrão 30 min; 5 min sem sensor de temperatura).</param>
+    /// <param name="cpuTemp">Leitor da temperatura da CPU (°C) para o corte a 95 °C.</param>
+    /// <param name="gpuTemp">Leitor opcional da temperatura da GPU (°C) para o corte a 88 °C.</param>
+    /// <param name="hardwareErrors">Erros WHEA desde o início (HardwareErrorMonitor.Count). Qualquer erro para o teste.</param>
     public void Start(bool cpu, bool ram, double ramFraction = 0.6, TimeSpan? maxDuration = null,
-                      Func<double?>? cpuTemp = null, Func<double?>? gpuTemp = null)
+                      Func<double?>? cpuTemp = null, Func<double?>? gpuTemp = null, Func<int>? hardwareErrors = null)
     {
         lock (_gate)
         {
@@ -39,53 +132,103 @@ public sealed class StressTester : IDisposable
             var token = _cts.Token;
             Interlocked.Exchange(ref _memErrors, 0);
             Interlocked.Exchange(ref _memPasses, 0);
-            _autoStoppedReason = null;
+            Interlocked.Exchange(ref _cpuErrors, 0);
+            Interlocked.Exchange(ref _cpuBatches, 0);
+            Volatile.Write(ref _hwErrors, 0);
+            Volatile.Write(ref _maxCpuTemp, double.NaN);
+            Volatile.Write(ref _autoStoppedReason, null);
             MemoryAllocatedBytes = 0;
+            _wheaWatched = hardwareErrors != null;
 
-            int cpuThreads = Environment.ProcessorCount;
+            ThermalProtection = HasTemperature(cpuTemp);
+            var cap = maxDuration ?? DefaultMaxDuration;
+            if (!ThermalProtection && cap > NoSensorMaxDuration) cap = NoSensorMaxDuration;
+            _maxDuration = cap;
+            _clock.Restart();
+
+            int cpuThreads = CpuThreadsOverride ?? Environment.ProcessorCount;
             // Com RAM ativa, reserva um thread para o worker de memória.
-            if (cpu && ram && cpuThreads > 1) cpuThreads--;
+            if (cpu && ram && cpuThreads > 1 && CpuThreadsOverride == null) cpuThreads--;
 
             if (cpu)
+            {
+                // O resultado de referência sai antes da carga, com o processador frio.
+                ulong expected = CpuKernel.Reference;
                 for (int i = 0; i < cpuThreads; i++)
                 {
-                    int seed = i;
-                    StartThread(() => CpuWorker(token, seed), $"Stress CPU {seed}");
+                    int id = i;
+                    StartThread(() => CpuWorker(token, expected), $"Stress CPU {id}");
                 }
+            }
 
             if (ram)
             {
-                long bytes = (long)(FreePhysicalMemory() * Math.Clamp(ramFraction, 0.1, 0.9));
+                long bytes = RamBytesOverride ?? (long)(FreePhysicalMemory() * Math.Clamp(ramFraction, 0.1, 0.9));
                 MemoryAllocatedBytes = bytes;
                 StartThread(() => RamWorker(token, bytes), "Stress RAM");
             }
 
-            var cap = maxDuration ?? DefaultMaxDuration;
-            StartThread(() => WatchdogWorker(token, cap, cpuTemp, gpuTemp), "Stress Watchdog");
+            StartThread(() => WatchdogWorker(token, cap, cpuTemp, gpuTemp, hardwareErrors), "Stress Watchdog");
         }
     }
 
-    private void WatchdogWorker(CancellationToken token, TimeSpan cap, Func<double?>? cpuTemp, Func<double?>? gpuTemp)
+    /// <summary>Guarda só o primeiro motivo e para o teste fora do thread que achou o problema.</summary>
+    private void Fail(string reason)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (Interlocked.CompareExchange(ref _autoStoppedReason, reason, null) == null)
+            _ = Task.Run(Stop);
+    }
+
+    private void WatchdogWorker(CancellationToken token, TimeSpan cap, Func<double?>? cpuTemp, Func<double?>? gpuTemp, Func<int>? hardwareErrors)
+    {
+        var sw = Stopwatch.StartNew();
+        TimeSpan? sensorLostAt = null;
         while (!token.WaitHandle.WaitOne(500))
         {
             if (sw.Elapsed >= cap)
             {
-                _autoStoppedReason = $"Tempo máximo de segurança atingido ({cap.TotalMinutes:0.#} min).";
-                _ = Task.Run(Stop);
+                Fail(ThermalProtection
+                    ? $"Concluído: tempo máximo atingido ({cap.TotalMinutes:0.#} min)."
+                    : $"Concluído: {cap.TotalMinutes:0.#} min, o limite sem sensor de temperatura.");
                 return;
             }
-            if (cpuTemp?.Invoke() is double ct && ct >= DefaultCpuTempCutoffC)
+            double? ct = null;
+            try { ct = cpuTemp?.Invoke(); }
+            catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
+            if (ct is double t && t > 0)
             {
-                _autoStoppedReason = $"Corte térmico: CPU atingiu {ct:0.#} °C (limite {DefaultCpuTempCutoffC:0} °C).";
-                _ = Task.Run(Stop);
-                return;
+                sensorLostAt = null;
+                double prev = Volatile.Read(ref _maxCpuTemp);
+                if (double.IsNaN(prev) || t > prev) Volatile.Write(ref _maxCpuTemp, t);
+                if (t >= DefaultCpuTempCutoffC)
+                {
+                    Fail($"Corte térmico: CPU atingiu {t:0.#} °C (limite {DefaultCpuTempCutoffC:0} °C).");
+                    return;
+                }
+            }
+            else if (ThermalProtection)
+            {
+                sensorLostAt ??= sw.Elapsed;
+                if (sw.Elapsed - sensorLostAt.Value >= SensorLossGrace)
+                {
+                    Fail("Parado por segurança: a leitura de temperatura da CPU sumiu durante o teste.");
+                    return;
+                }
             }
             if (gpuTemp?.Invoke() is double gt && gt >= DefaultGpuTempCutoffC)
             {
-                _autoStoppedReason = $"Corte térmico: GPU atingiu {gt:0.#} °C (limite {DefaultGpuTempCutoffC:0} °C).";
-                _ = Task.Run(Stop);
+                Fail($"Corte térmico: GPU atingiu {gt:0.#} °C (limite {DefaultGpuTempCutoffC:0} °C).");
+                return;
+            }
+            int hw = 0;
+            try { hw = hardwareErrors?.Invoke() ?? 0; }
+            catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
+            if (hw > 0)
+            {
+                Volatile.Write(ref _hwErrors, hw);
+                Fail(hw == int.MaxValue
+                    ? "Parado: não foi possível vigiar os erros de hardware (WHEA) do Windows."
+                    : $"REPROVADO: o Windows registrou {hw} erro(s) de hardware (WHEA ou reinício do driver de vídeo) durante o teste.");
                 return;
             }
         }
@@ -106,9 +249,11 @@ public sealed class StressTester : IDisposable
             _threads.Clear();
         }
         cts.Cancel();
-        // O worker de RAM confere o cancelamento a cada 1 MB: sai em milissegundos e libera os blocos no finally.
-        foreach (var t in threads) t.Join(10_000);
+        // O worker de RAM confere o cancelamento a cada 1 MB e o de CPU a cada lote (poucos ms): saem rápido.
+        foreach (var t in threads)
+            if (t != Thread.CurrentThread) t.Join(10_000);
         cts.Dispose();
+        _clock.Stop();
         MemoryAllocatedBytes = 0;
         MemoryRelease.Trim();
     }
@@ -121,28 +266,21 @@ public sealed class StressTester : IDisposable
         t.Start();
     }
 
-    private static void CpuWorker(CancellationToken token, int seed)
+    private void CpuWorker(CancellationToken token, ulong expected)
     {
-        // Mistura ponto flutuante (FMA/sqrt/sin) e inteiros sobre um buffer que cabe no cache L1/L2.
-        var buf = new double[4096];
-        for (int i = 0; i < buf.Length; i++) buf[i] = i + seed + 1;
-        ulong x = (ulong)(seed + 1) * 0x9E3779B97F4A7C15UL;
-
+        var state = CpuKernel.NewState();
         while (!token.IsCancellationRequested)
         {
-            for (int rep = 0; rep < 64; rep++)
+            ulong got = CpuKernel.Run(state);
+            if (InjectCpuError) { InjectCpuError = false; got ^= 1; }
+            Interlocked.Increment(ref _cpuBatches);
+            if (got != expected)
             {
-                for (int i = 0; i < buf.Length; i++)
-                {
-                    double v = buf[i];
-                    v = Math.FusedMultiplyAdd(v, 1.0000001, 0.5);
-                    v = Math.Sqrt(v * v + 1.0) + Math.Sin(v) * 1e-3;
-                    buf[i] = v > 1e12 ? i + 1 : v;
-
-                    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-                }
+                Interlocked.Increment(ref _cpuErrors);
+                int lp = Thread.GetCurrentProcessorId();
+                Fail($"REPROVADO: erro de cálculo na CPU (processador lógico {lp}). O ajuste atual (undervolt, Curve Optimizer, clock ou RAM) não está estável.");
+                return;
             }
-            if (x == 0) buf[0] = 0; // evita que o JIT elimine o cálculo inteiro
         }
     }
 
@@ -152,7 +290,7 @@ public sealed class StressTester : IDisposable
     /// </summary>
     private unsafe void RamWorker(CancellationToken token, long totalBytes)
     {
-        const long chunkBytes = 128L << 20;
+        long chunkBytes = Math.Min(128L << 20, Math.Max(1L << 20, totalBytes));
         const long check = 128 * 1024; // confere o cancelamento a cada 1 MB
         var chunks = new List<NativeBuffer>();
         try
@@ -182,6 +320,8 @@ public sealed class StressTester : IDisposable
                         if ((i & (check - 1)) == 0 && token.IsCancellationRequested) return;
                     }
                 }
+                if (InjectRamError) { InjectRamError = false; chunks[0].Longs[0] ^= 1; }
+                long passErrors = 0;
                 foreach (var c in chunks)
                 {
                     long* p = c.Longs; long n = c.Count, errs = 0;
@@ -190,8 +330,14 @@ public sealed class StressTester : IDisposable
                         if (p[i] != (pattern ^ i)) errs++;
                         if ((i & (check - 1)) == 0 && token.IsCancellationRequested) break;
                     }
-                    if (errs > 0) Interlocked.Add(ref _memErrors, errs);
+                    passErrors += errs;
                     if (token.IsCancellationRequested) return;
+                }
+                if (passErrors > 0)
+                {
+                    Interlocked.Add(ref _memErrors, passErrors);
+                    Fail($"REPROVADO: {passErrors} erro(s) na memória RAM na passada {pass}. Perfil EXPO/XMP, timings ou tensão da RAM não estão estáveis.");
+                    return;
                 }
                 Interlocked.Increment(ref _memPasses);
             }
@@ -223,4 +369,68 @@ public sealed class StressTester : IDisposable
         catch (Exception swallowed) { Infrastructure.AppLog.Debug("stresstester", swallowed); }
         return 1L << 30;
     }
+}
+
+/// <summary>
+/// Lote de carga com resposta conhecida. Ponto flutuante: mapa logístico x ← r·(x − x²) com FMA em vetores de 256 bits
+/// (AVX2/FMA quando o processador tem; o resultado é o mesmo sem eles, porque FMA arredonda uma vez só em qualquer caminho).
+/// O mapa é caótico: um único bit errado se espalha e muda o resultado. Inteiros: xorshift em 4 vias de 64 bits.
+/// O conjunto cabe no L1/L2 (16 KB + 32 B), para a carga ficar nos núcleos e não na RAM.
+/// </summary>
+internal static class CpuKernel
+{
+    internal const int Vectors = 512;   // 512 × 4 doubles = 16 KB
+    internal const int Passes = 2048;
+    private const double R = 3.99;
+
+    private static readonly Lazy<ulong> _reference = new(() => Run(NewState()));
+    internal static ulong Reference => _reference.Value;
+
+    internal sealed class State
+    {
+        public readonly Vector256<double>[] X = new Vector256<double>[Vectors];
+        public Vector256<ulong> S;
+    }
+
+    internal static State NewState() => new();
+
+    /// <summary>Recomeça do mesmo ponto a cada lote: todo lote tem de dar o mesmo número.</summary>
+    internal static ulong Run(State st)
+    {
+        var x = st.X;
+        for (int i = 0; i < x.Length; i++)
+        {
+            int k = i * 4;
+            x[i] = Vector256.Create(Seed(k), Seed(k + 1), Seed(k + 2), Seed(k + 3));
+        }
+        var s = Vector256.Create(0x9E3779B97F4A7C15UL, 0xBF58476D1CE4E5B9UL, 0x94D049BB133111EBUL, 0xD6E8FEB86659FD93UL);
+        var r = Vector256.Create(R);
+
+        for (int pass = 0; pass < Passes; pass++)
+        {
+            for (int i = 0; i < x.Length; i++)
+            {
+                var v = x[i];
+                // v − v² com um arredondamento só, depois × r.
+                v = Vector256.FusedMultiplyAdd(-v, v, v) * r;
+                x[i] = v;
+            }
+            s ^= Vector256.ShiftLeft(s, 13);
+            s ^= Vector256.ShiftRightLogical(s, 7);
+            s ^= Vector256.ShiftLeft(s, 17);
+        }
+        st.S = s;
+
+        ulong h = 0xCBF29CE484222325UL;
+        for (int i = 0; i < x.Length; i++)
+        {
+            var bits = x[i].AsUInt64();
+            for (int l = 0; l < 4; l++) h = (h ^ bits.GetElement(l)) * 0x100000001B3UL;
+        }
+        for (int l = 0; l < 4; l++) h = (h ^ s.GetElement(l)) * 0x100000001B3UL;
+        return h;
+    }
+
+    /// <summary>Ponto inicial entre 0,1 e 0,9, diferente em cada via e igual em todo lote.</summary>
+    private static double Seed(int k) => 0.1 + 0.8 * ((k * 0.6180339887498949) % 1.0);
 }

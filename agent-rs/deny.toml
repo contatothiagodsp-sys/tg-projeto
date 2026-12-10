@@ -1,0 +1,23 @@
+# Política de dependências do ThgAgent (cargo-deny), conferida pelo .github/workflows/seguranca.yml.
+# O agente roda elevado: dependência com vulnerabilidade conhecida, de fonte fora do crates.io ou com licença
+# fora da lista reprova o CI.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Unlicense"]
+confidence-threshold = 0.9
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

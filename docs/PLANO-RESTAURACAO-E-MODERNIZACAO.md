@@ -201,10 +201,10 @@ Nada disto existia na 2.4.0. Cada item já tem lugar numa fase do plano (seção
 Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo canal beta e pelo roteiro no PC real.** Depois da 2.4.0 saíram oito versões (2.5.0 a 3.1.3) em cerca de 27 horas, e nenhuma foi aberta num PC real.
 
 ### Fase 0: agora (1 a 2 dias)
-- [ ] Corrigir os 5 defeitos do stress (seção 3) no `StressTester` e na `BenchPage`, com testes.
-- [ ] CI: Dependabot, `dotnet list package --vulnerable`, `cargo-deny`, CodeQL.
-- [ ] Ambiente `release` com aprovação manual no `publicar.yml`.
-- [ ] Lista de funções × telas conferida por teste, e `ResourceBudgetTests` de volta.
+- [x] Corrigir os 5 defeitos do stress (seção 3) no `StressTester` e na `BenchPage`, com testes (`StressTesterTests`). Entraram também os presets de 10 min, 30 min e 2 h.
+- [x] CI: Dependabot, `dotnet list package --vulnerable`, `cargo-deny`, CodeQL (`seguranca.yml`, `dependabot.yml`, `agent-rs/deny.toml`).
+- [x] Job `aprovacao` com `environment: release` no `publicar.yml`. **Falta no GitHub:** marcar um revisor obrigatório no ambiente `release` (Settings › Environments); sem isso, o ambiente existe mas não segura nada.
+- [x] Lista de funções × telas conferida por teste (`FeatureCatalogTests`), e `ResourceBudgetTests` de volta.
 - [ ] Rodar o `docs/roteiro-validacao-3.1.3.md` no PC real (depende do usuário).
 
 ### Fase 1: Testes completos (3.2.0, ~1 semana)
