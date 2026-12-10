@@ -2,10 +2,10 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
-## [Não publicado]
+## [3.2.0] - 2026-12-10
 
 ### Testes completos de volta: stress de GPU, benchmarks e teste por núcleo
-Na `main`, sem versão nova e sem teste num PC real.
+Publicada primeiro no canal beta, para conferir num PC real antes de virar a versão estável.
 
 - **Stress de GPU de volta:** a carga de pelos da 2.4.0 (estilo FurMark), agora num processo separado. Se o driver de vídeo cair, só ele fecha, o app continua e o teste sai REPROVADO. Corte a 88 °C na GPU; sem leitura de temperatura, no máximo 5 min.
 - **Tela de Stress nova:** CPU, RAM e GPU juntos ou separados, fração da RAM, duração, gráfico de temperatura, registro, resumo com veredito e relatório de throttling (térmico, limite de potência ou outro). O botão Validar EXPO/XMP roda só a RAM por 30 min.

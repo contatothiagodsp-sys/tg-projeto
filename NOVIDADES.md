@@ -1,3 +1,12 @@
+## tHg Optimization 3.2.0 beta
+
+**Stress de GPU, benchmarks e teste por núcleo de volta (3.2.0)**
+Versão de teste: só chega a quem ligou "Receber versões de teste (beta)" em Configurações.
+- **Stress de GPU:** volta a carga pesada na placa de vídeo, agora numa janela de outro processo. Se o driver de vídeo cair, o tHg continua aberto e o teste sai REPROVADO. Corta a 88 °C na GPU.
+- **Tela de Stress nova:** CPU, RAM e GPU juntos ou separados, gráfico de temperatura, registro e resumo com veredito. No fim, diz se houve queda de clock por calor ou por limite de potência. O botão Validar EXPO/XMP testa só a memória por 30 min.
+- **Teste por núcleo:** testa um núcleo de cada vez no clock máximo e aponta qual errou, para ajustar o Curve Optimizer.
+- **Benchmarks de volta:** render de CPU (multi e single), CPU de jogo e cena de jogo na GPU, com histórico, comparação com a nota anterior, referência de PCs com a mesma peça e cartão em imagem para compartilhar.
+
 ## tHg Optimization 3.1.2
 
 **Interface corrigida, sem cortes no fim das listas e visual uniforme (3.1.2)**
