@@ -78,6 +78,10 @@ internal static class Program
             ev.SetObserved();
         };
 
+        // Processo da GPU (stress e cena de jogo): sem janela do app, sem instância única. Uma queda do driver derruba só ele.
+        if (args.Length > 0 && args[0] == Core.Benchmark.GpuWorkerRequest.Flag)
+            return BenchWorker.Main(args);
+
         if (args.Contains("--ddu-worker"))
         {
             if (!ProtectedFolderReady(out _)) return 0;

@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ThgOptimization.Core\ThgOptimization.Core.csproj" />
+    <ProjectReference Include="..\ThgOptimization.Bench\ThgOptimization.Bench.csproj" />
   </ItemGroup>
 
   <ItemGroup>

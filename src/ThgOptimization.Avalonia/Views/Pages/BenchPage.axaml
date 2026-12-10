@@ -1,78 +1,194 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
+             xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
              x:Class="ThgOptimization.Views.Pages.BenchPage">
-    <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+    <ScrollViewer x:Name="PageScroll"
+                  HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
                   AllowAutoHide="False">
         <Border Padding="28,20,28,32">
             <StackPanel Spacing="18" MaxWidth="1360">
                 <StackPanel Spacing="4">
                     <TextBlock Text="Testes e Benchmarks" Classes="PageTitle" />
-                    <TextBlock Text="Validador Antes × Depois, RAM (latência e banda), stress com corte térmico, disco e engasgos de drivers (DPC/ISR)" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock Text="Stress de CPU, RAM e GPU com cada cálculo conferido, teste por núcleo, benchmarks com histórico e as ferramentas de medição" Classes="Muted" TextWrapping="Wrap" />
                 </StackPanel>
 
-                <Border Classes="HeroCard">
-                    <StackPanel Spacing="12">
-                        <TextBlock Text="VALIDADOR ANTES × DEPOIS" Classes="SectionTitle" TextWrapping="Wrap" />
-                        <TextBlock Text="Mede resposta single-thread da CPU, jitter do agendador (p99), banda e latência real de RAM fora do L3 (256 MB X3D-safe) e resolution do timer." Classes="Muted" TextWrapping="Wrap" />
-                        <Grid ColumnDefinitions="Auto,Auto,*">
-                            <Button x:Name="BtnValBefore" Classes="Subtle" Content="Medir ANTES" Click="BtnValBefore_Click" />
-                            <Button Grid.Column="1" x:Name="BtnValAfter" Classes="Primary" Content="Medir DEPOIS e comparar" Margin="10,0,0,0" Click="BtnValAfter_Click" />
-                            <TextBlock Grid.Column="2" x:Name="TxtValStatus" Text="" Margin="10,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
-                        </Grid>
-                        <ctrl:FrametimeChartControl x:Name="ChartFrametime" Height="110" />
-                    <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10">
-                        <TextBlock x:Name="TxtValResult" Text="Execute 'Medir ANTES' antes de aplicar otimizações e 'Medir DEPOIS' em seguida." FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
+                <WrapPanel Orientation="Horizontal">
+                    <Button x:Name="TabStress" Classes="TabChip Active" Content="Stress" Margin="0,0,8,8" Click="Tab_Click" />
+                    <Button x:Name="TabBench" Classes="TabChip" Content="Benchmarks" Margin="0,0,8,8" Click="Tab_Click" />
+                    <Button x:Name="TabTools" Classes="TabChip" Content="Ferramentas" Margin="0,0,8,8" Click="Tab_Click" />
+                </WrapPanel>
+
+                <!-- ============================== STRESS ============================== -->
+                <StackPanel x:Name="PanelStress" Spacing="18" x:DataType="vm:StressViewModel">
+                    <Border Classes="HeroCard">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="STRESS" Classes="SectionTitle" />
+                            <TextBlock Text="Confere cada cálculo da CPU e cada passada da RAM, roda a GPU num processo separado e para no primeiro erro, no erro de hardware (WHEA), na queda do driver de vídeo, a 95 °C na CPU ou a 88 °C na GPU." Classes="Muted" TextWrapping="Wrap" />
+                            <WrapPanel Orientation="Horizontal" IsEnabled="{Binding CanEdit}">
+                                <CheckBox Content="CPU" IsChecked="{Binding Cpu}" Margin="0,0,18,8" />
+                                <CheckBox Content="RAM" IsChecked="{Binding Ram}" Margin="0,0,8,8" />
+                                <ComboBox ItemsSource="{x:Static vm:StressViewModel.RamLabels}" SelectedIndex="{Binding RamFractionIndex}" IsEnabled="{Binding Ram}" MinWidth="140" Margin="0,0,18,8" />
+                                <CheckBox Content="GPU" IsChecked="{Binding Gpu}" Margin="0,0,8,8" />
+                                <ComboBox ItemsSource="{x:Static vm:StressViewModel.GpuResolutionLabels}" SelectedIndex="{Binding GpuResolutionIndex}" IsEnabled="{Binding Gpu}" MinWidth="160" Margin="0,0,8,8" />
+                                <ComboBox ItemsSource="{x:Static vm:StressViewModel.GpuIntensityLabels}" SelectedIndex="{Binding GpuIntensityIndex}" IsEnabled="{Binding Gpu}" MinWidth="100" Margin="0,0,18,8" />
+                                <ComboBox ItemsSource="{x:Static vm:StressViewModel.DurationLabels}" SelectedIndex="{Binding DurationIndex}" MinWidth="150" Margin="0,0,8,8" />
+                            </WrapPanel>
+                            <WrapPanel Orientation="Horizontal">
+                                <Button x:Name="BtnStressStart" Classes="Primary" Content="Iniciar stress" Command="{Binding StartCommand}" IsEnabled="{Binding CanEdit}" Margin="0,0,8,8" />
+                                <Button x:Name="BtnStressStop" Classes="Subtle" Content="Parar" Command="{Binding StopCommand}" IsEnabled="{Binding Running}" Margin="0,0,8,8" />
+                                <Button x:Name="BtnRamValidate" Classes="Subtle" Content="Validar EXPO/XMP (só RAM, 30 min)" Command="{Binding ValidateRamCommand}" IsEnabled="{Binding CanEdit}" Margin="0,0,8,8" />
+                            </WrapPanel>
+                            <TextBlock x:Name="TxtStressStatus" Text="{Binding StatusText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="13" />
+                            <Grid ColumnDefinitions="*,*">
+                                <StackPanel Spacing="4" Margin="0,0,7,0">
+                                    <TextBlock Text="Temperatura da CPU" Classes="Muted" FontSize="12" />
+                                    <ctrl:SparklineControl Values="{Binding CpuTempSeries}" Height="60" Stroke="{DynamicResource Accent}" MinFloor="30" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="4" Margin="7,0,0,0" IsVisible="{Binding Gpu}">
+                                    <TextBlock Text="Temperatura da GPU" Classes="Muted" FontSize="12" />
+                                    <ctrl:SparklineControl Values="{Binding GpuTempSeries}" Height="60" Stroke="{DynamicResource Good}" MinFloor="30" />
+                                </StackPanel>
+                            </Grid>
+                            <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10"
+                                    IsVisible="{Binding SummaryText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                <StackPanel Spacing="8">
+                                    <SelectableTextBlock x:Name="TxtStressSummary" Text="{Binding SummaryText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                                    <TextBlock Text="{Binding ThrottleText}" TextWrapping="Wrap" Classes="Muted" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Grid ColumnDefinitions="*,*">
+                        <Border Classes="Card" Margin="0,0,7,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="TESTE POR NÚCLEO" Classes="SectionTitle" />
+                                <TextBlock Text="Carga conferida em um núcleo de cada vez. Só com um núcleo ocupado ele chega ao boost máximo, que é onde o Curve Optimizer ou o undervolt agressivo erra." Classes="Muted" TextWrapping="Wrap" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <ComboBox ItemsSource="{x:Static vm:StressViewModel.PerCoreLabels}" SelectedIndex="{Binding PerCoreIndex}" MinWidth="160" Margin="0,0,8,8" />
+                                    <Button x:Name="BtnPerCore" Classes="Primary" Content="Testar núcleos" Command="{Binding RunPerCoreCommand}" Margin="0,0,8,8" />
+                                    <Button Classes="Subtle" Content="Parar" Command="{Binding StopPerCoreCommand}" IsEnabled="{Binding PerCoreRunning}" Margin="0,0,8,8" />
+                                </WrapPanel>
+                                <SelectableTextBlock Text="{Binding PerCoreText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="REGISTRO" Classes="SectionTitle" />
+                                <SelectableTextBlock Text="{Binding LogText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="{DynamicResource Muted}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+
+                <!-- ============================== BENCHMARKS ============================== -->
+                <StackPanel x:Name="PanelBench" Spacing="18" IsVisible="False" x:DataType="vm:BenchViewModel">
+                    <Border Classes="HeroCard">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="BENCHMARKS" Classes="SectionTitle" />
+                            <TextBlock Text="Mesma cena e mesma carga em todo teste: a nota é comparável entre execuções e com a referência de PCs com a mesma peça." Classes="Muted" TextWrapping="Wrap" />
+                            <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding Busy}">
+                                <ProgressBar Value="{Binding Progress}" Minimum="0" Maximum="1" Height="6" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Classes="Subtle" Content="Cancelar" Command="{Binding CancelCommand}" Margin="10,0,0,0" />
+                            </Grid>
+                            <TextBlock Text="{Binding ProgressText}" Classes="Muted" IsVisible="{Binding Busy}" />
+                            <TextBlock Text="{Binding ShareText}" Classes="Muted" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+                        <Border Classes="Card" Margin="0,0,7,14">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="CPU · RENDER" Classes="SectionTitle" />
+                                <TextBlock Text="Path tracer de CPU no modelo do Cinebench, imagem de 960×540 com 1024 amostras por pixel." Classes="Muted" TextWrapping="Wrap" />
+                                <WrapPanel Orientation="Horizontal" IsEnabled="{Binding Idle}">
+                                    <Button x:Name="BtnCpuMulti" Classes="Primary" Content="Multi-core" Command="{Binding RunCpuMultiCommand}" Margin="0,0,8,8" />
+                                    <Button Classes="Subtle" Content="Single-core (alguns minutos)" Command="{Binding RunCpuSingleCommand}" Margin="0,0,8,8" />
+                                </WrapPanel>
+                                <SelectableTextBlock Text="{Binding CpuMultiText}" TextWrapping="Wrap" />
+                                <SelectableTextBlock Text="{Binding CpuSingleText}" TextWrapping="Wrap" Classes="Muted" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="Subtle Compact" Content="Compartilhar multi" Command="{Binding SaveCardCommand}" CommandParameter="cpu-mult" Margin="0,0,8,0" />
+                                    <Button Classes="Subtle Compact" Content="Compartilhar single" Command="{Binding SaveCardCommand}" CommandParameter="cpu-single" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="Card" Margin="7,0,0,14">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="CPU DE JOGO · SIMULAÇÃO" Classes="SectionTitle" />
+                                <TextBlock Text="30 mil unidades com física, colisão e IA por frame, com a thread principal em série como num jogo de verdade. Nota = FPS médio." Classes="Muted" TextWrapping="Wrap" />
+                                <Button x:Name="BtnSim" Classes="Primary" Content="Rodar (20 s)" Command="{Binding RunSimCommand}" IsEnabled="{Binding Idle}" HorizontalAlignment="Left" />
+                                <SelectableTextBlock Text="{Binding SimText}" TextWrapping="Wrap" />
+                                <Button Classes="Subtle Compact" Content="Compartilhar" Command="{Binding SaveCardCommand}" CommandParameter="sim" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Classes="Card" Margin="0,0,7,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="GPU · CENA DE JOGO" Classes="SectionTitle" />
+                                <TextBlock Text="Vale com 40 mil árvores, sombras em tempo real, água e HDR, por 60 s. Roda numa janela de outro processo: se o driver cair, o app continua." Classes="Muted" TextWrapping="Wrap" />
+                                <WrapPanel Orientation="Horizontal" IsEnabled="{Binding Idle}">
+                                    <ComboBox ItemsSource="{x:Static vm:BenchViewModel.GpuResolutionLabels}" SelectedIndex="{Binding GpuResolutionIndex}" MinWidth="130" Margin="0,0,8,8" />
+                                    <Button x:Name="BtnGpuBench" Classes="Primary" Content="Rodar cena de jogo" Command="{Binding RunGpuCommand}" Margin="0,0,8,8" />
+                                </WrapPanel>
+                                <SelectableTextBlock Text="{Binding GpuText}" TextWrapping="Wrap" />
+                                <Button Classes="Subtle Compact" Content="Compartilhar" Command="{Binding SaveCardCommand}" CommandParameter="gpu" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="HISTÓRICO" Classes="SectionTitle" />
+                                <SelectableTextBlock Text="{Binding HistoryText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="{DynamicResource Muted}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+
+                <!-- ============================== FERRAMENTAS ============================== -->
+                <StackPanel x:Name="PanelTools" Spacing="18" IsVisible="False">
+                    <Border Classes="HeroCard">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="VALIDADOR ANTES × DEPOIS" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <TextBlock Text="Mede resposta single-thread da CPU, jitter do agendador (p99), banda e latência real de RAM fora do L3 (256 MB X3D-safe) e resolution do timer." Classes="Muted" TextWrapping="Wrap" />
+                            <Grid ColumnDefinitions="Auto,Auto,*">
+                                <Button x:Name="BtnValBefore" Classes="Subtle" Content="Medir ANTES" Click="BtnValBefore_Click" />
+                                <Button Grid.Column="1" x:Name="BtnValAfter" Classes="Primary" Content="Medir DEPOIS e comparar" Margin="10,0,0,0" Click="BtnValAfter_Click" />
+                                <TextBlock Grid.Column="2" x:Name="TxtValStatus" Text="" Margin="10,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
+                            </Grid>
+                            <ctrl:FrametimeChartControl x:Name="ChartFrametime" Height="110" />
+                            <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,10">
+                                <TextBlock x:Name="TxtValResult" Text="Execute 'Medir ANTES' antes de aplicar otimizações e 'Medir DEPOIS' em seguida." FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Grid ColumnDefinitions="*,*">
+                        <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="MEMÓRIA RAM (SIMD AVX2)" Classes="SectionTitle" TextWrapping="Wrap" />
+                                <Button x:Name="BtnRamBench" Classes="Primary" Content="Medir latência e banda" Click="BtnRamBench_Click" />
+                                <TextBlock x:Name="TxtRamBench" Text="Aguardando execução" Classes="Muted" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="BENCHMARK DE DISCO" Classes="SectionTitle" TextWrapping="Wrap" />
+                                <Button x:Name="BtnDiskBench" Classes="Subtle" Content="Testar disco do sistema (128 MB)" Click="BtnDiskBench_Click" />
+                                <TextBlock x:Name="TxtDiskBench" Text="Aguardando execução" Classes="Muted" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Border Classes="Card">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="LATÊNCIA DPC / ISR (15 s)" Classes="SectionTitle" TextWrapping="Wrap" />
+                            <Button x:Name="BtnLatency" Classes="Subtle" Content="Medir engasgos de drivers" Click="BtnLatency_Click" />
+                            <TextBlock x:Name="TxtLatency" Text="Mede quais drivers seguram a CPU via ETW do kernel." Classes="Muted" TextWrapping="Wrap" />
+                        </StackPanel>
                     </Border>
                 </StackPanel>
-            </Border>
-
-            <Grid ColumnDefinitions="*,*">
-                <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="MEMÓRIA RAM (SIMD AVX2)" Classes="SectionTitle" TextWrapping="Wrap" />
-                        <Button x:Name="BtnRamBench" Classes="Primary" Content="Medir latência e banda" Click="BtnRamBench_Click" />
-                        <TextBlock x:Name="TxtRamBench" Text="Aguardando execução" Classes="Muted" TextWrapping="Wrap" />
-                    </StackPanel>
-                </Border>
-
-                <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="STRESS CPU &amp; RAM" Classes="SectionTitle" TextWrapping="Wrap" />
-                        <TextBlock Text="Confere cada cálculo da CPU e cada passada da RAM e para no primeiro erro, no erro de hardware (WHEA) ou a 95 °C na CPU." Classes="Muted" TextWrapping="Wrap" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <ComboBox x:Name="CmbStressDuration" SelectedIndex="1" MinWidth="150">
-                                <ComboBoxItem Content="Rápido · 10 min" />
-                                <ComboBoxItem Content="Padrão · 30 min" />
-                                <ComboBoxItem Content="Longo · 2 h" />
-                            </ComboBox>
-                            <Button x:Name="BtnStressStart" Classes="Primary" Content="Iniciar Stress (CPU+RAM)" Click="BtnStressStart_Click" />
-                            <Button x:Name="BtnStressStop" Classes="Subtle" Content="Parar" IsEnabled="False" Click="BtnStressStop_Click" />
-                        </StackPanel>
-                        <TextBlock x:Name="TxtStressStatus" Text="Parado" Classes="Muted" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-
-            <Grid ColumnDefinitions="*,*">
-                <Border Grid.Column="0" Classes="Card" Margin="0,0,7,0">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="BENCHMARK DE DISCO" Classes="SectionTitle" TextWrapping="Wrap" />
-                        <Button x:Name="BtnDiskBench" Classes="Subtle" Content="Testar disco do sistema (128 MB)" Click="BtnDiskBench_Click" />
-                        <TextBlock x:Name="TxtDiskBench" Text="Aguardando execução" Classes="Muted" TextWrapping="Wrap" />
-                    </StackPanel>
-                </Border>
-
-                <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="LATÊNCIA DPC / ISR (15 s)" Classes="SectionTitle" TextWrapping="Wrap" />
-                        <Button x:Name="BtnLatency" Classes="Subtle" Content="Medir engasgos de drivers" Click="BtnLatency_Click" />
-                        <TextBlock x:Name="TxtLatency" Text="Mede quais drivers seguram a CPU via ETW do kernel." Classes="Muted" TextWrapping="Wrap" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-        </StackPanel>
+            </StackPanel>
         </Border>
     </ScrollViewer>
 </UserControl>

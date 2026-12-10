@@ -486,7 +486,10 @@ public sealed class SensorMonitor : IDisposable
         ApplyNativeRow("native/cpu/clock", "CPU · Clock dos Núcleos", SensorType.Clock, null, n.ClockFailed);
         ApplyNativeRow("native/cpu/load", "CPU · Carga Total", SensorType.Load, n.LoadPercent, n.LoadFailed);
         _nativeCpuLoad = n.LoadFailed ? null : n.LoadPercent;
+        _nativeClockAvg = n.ClockFailed ? null : n.ClockAvgMhz;
     }
+
+    private float? _nativeClockAvg;
 
     /// <summary>Linha só enquanto a biblioteca não entrega aquele valor: quando ela volta a ler, a reserva sai da lista.</summary>
     private void ApplyNativeRow(string id, string name, SensorType type, float? value, bool unavailable)
@@ -558,6 +561,13 @@ public sealed class SensorMonitor : IDisposable
     /// <summary>Consumo do pacote da CPU em W.</summary>
     public float? CpuPower { get; private set; }
 
+    /// <summary>Clock médio dos núcleos da CPU em MHz ("Core #N" da biblioteca ou, sem ela, o do Windows). Base do relatório de throttling.</summary>
+    public float? CpuClockMhz { get; private set; }
+
+    /// <summary>"Core #1" sim; "Bus Speed" e "Core #1 (Effective)" não.</summary>
+    internal static bool IsCoreClockSensor(string name) =>
+        name.StartsWith("Core #", StringComparison.OrdinalIgnoreCase) && !name.Contains("Effective", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Tensão dos núcleos da CPU em V. Null se nenhum sensor informa.</summary>
     public float? CpuVcore { get; private set; }
 
@@ -585,6 +595,7 @@ public sealed class SensorMonitor : IDisposable
     private void UpdateSummary()
     {
         float? cpuTemp = null, cpuTempMax = null, cpuLoad = null, cpuPower = null;
+        float clockSum = 0; int clockCount = 0;
         float? dGpuTemp = null, dGpuCore = null, dGpuHotspot = null, dGpuLoad = null;
         float? iGpuTemp = null, iGpuCore = null, iGpuHotspot = null, iGpuLoad = null;
         float? vcoreCpu = null, vcoreBoard = null, vsocCpu = null, vsocBoard = null;
@@ -608,6 +619,7 @@ public sealed class SensorMonitor : IDisposable
                 }
                 else if (cpuLoad == null && r.Type == SensorType.Load && r.Name == "CPU Total") cpuLoad = r.RawValue;
                 else if (cpuPower == null && r.Type == SensorType.Power && r.Name.Contains("Package")) cpuPower = r.RawValue;
+                else if (r.Type == SensorType.Clock && r.RawValue is > 0 and var mhz && IsCoreClockSensor(r.Name)) { clockSum += mhz; clockCount++; }
             }
             else if (r.HardwareType is HardwareType.GpuAmd or HardwareType.GpuNvidia or HardwareType.GpuIntel)
             {
@@ -632,6 +644,7 @@ public sealed class SensorMonitor : IDisposable
         CpuTemperature = cpuTemp ?? cpuTempMax;
         CpuLoad = cpuLoad ?? _nativeCpuLoad;
         CpuPower = cpuPower;
+        CpuClockMhz = clockCount > 0 ? clockSum / clockCount : _nativeClockAvg;
         CpuVcore = vcoreCpu ?? vcoreBoard;
         CpuVsoc = vsocCpu ?? vsocBoard;
         float? gpuTemp = dGpuTemp ?? iGpuTemp;

@@ -208,12 +208,14 @@ Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo c
 - [ ] Rodar o `docs/roteiro-validacao-3.1.3.md` no PC real (depende do usuário).
 
 ### Fase 1: Testes completos (3.2.0, ~1 semana)
-- [ ] Projeto `ThgBench` (processo separado) com Vortice 3.8.x.
-- [ ] Restaurar `GpuBurn`, `BenchRenderer`, `GameSimBench`, `GpuGameBench` e `ReferenceBenchmarks` do commit `286e8ae`.
-- [ ] Nova tela de Stress: componentes, % de RAM, limites, duração, painel ao vivo, gráfico, registro, validação EXPO/XMP e WHEA.
-- [ ] Nova tela de Benchmarks: CPU, GPU, simulação, memória/carregamento, disco, com histórico e comparação.
-- [ ] Primeiros ViewModels de verdade (`StressViewModel`, `BenchViewModel`) com testes headless.
-- [ ] Novas: teste por núcleo, relatório de throttling, presets de duração, cartão para compartilhar, comparação com PCs iguais.
+Feito em 2026-12-10, sem subir a versão (continua 3.1.3 até o pedido de publicar):
+- [x] Projeto `ThgOptimization.Bench` com Vortice 3.8.3 (só Direct3D 11). Roda como processo separado do próprio exe (`tHgOptimization.exe --bench-worker`), sem um segundo exe: o portátil continua um arquivo só. Fala por linhas `THG {json}` e para com `stop`; a queda do processo vira REPROVADO.
+- [x] Restaurados `GpuBurn`, `GpuGameBench` (no projeto Bench), `BenchRenderer`, `GameSimBench` e `ReferenceBenchmarks` (no Core). `GpuRtBench` (D3D12 + DXC) ficou de fora.
+- [x] Tela de Stress: CPU, RAM (30 a 75%), GPU (resolução e intensidade), duração, linha ao vivo, gráfico de temperatura da CPU e da GPU, registro, resumo, Validar EXPO/XMP e WHEA. Limites fixos (95 °C na CPU, 88 °C na GPU): ainda não dá para mudar.
+- [x] Tela de Benchmarks: render de CPU multi e single, CPU de jogo, cena de GPU (1080p e 1440p), com histórico, comparação com a anterior e a melhor, referência de PCs iguais e cartão. RAM e disco entram no histórico pela aba Ferramentas. Teste de carregamento não entrou.
+- [x] `StressViewModel` e `BenchViewModel` com testes sem janela; a página só troca abas e roda as ferramentas antigas.
+- [x] Novas: teste por núcleo (`PerCoreTest`), relatório de throttling (`ThrottleAnalyzer`, com o clock da CPU agora no `SensorMonitor`), presets de duração, cartão PNG (`ShareCard`, em Imagens), comparação com PCs iguais.
+- [ ] Rodar no PC real: stress com GPU, cena de jogo, teste por núcleo e o cartão. Só a cena e o stress de GPU rodaram aqui, pelos testes com `THG_GPU_LIVE=1`.
 
 ### Fase 2: Medir e diagnosticar (3.3.0, ~1 semana)
 - [ ] Performance Lab A/B (`BenchLabFlow`) com tela.

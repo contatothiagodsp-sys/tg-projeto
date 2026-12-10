@@ -2,6 +2,16 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [Não publicado]
+
+### Testes completos de volta: stress de GPU, benchmarks e teste por núcleo
+Na `main`, sem versão nova e sem teste num PC real.
+
+- **Stress de GPU de volta:** a carga de pelos da 2.4.0 (estilo FurMark), agora num processo separado. Se o driver de vídeo cair, só ele fecha, o app continua e o teste sai REPROVADO. Corte a 88 °C na GPU; sem leitura de temperatura, no máximo 5 min.
+- **Tela de Stress nova:** CPU, RAM e GPU juntos ou separados, fração da RAM, duração, gráfico de temperatura, registro, resumo com veredito e relatório de throttling (térmico, limite de potência ou outro). O botão Validar EXPO/XMP roda só a RAM por 30 min.
+- **Teste por núcleo:** carga conferida em um núcleo por vez, no boost máximo, e aponta qual núcleo errou (para ajustar o Curve Optimizer).
+- **Benchmarks de volta:** render de CPU multi e single, CPU de jogo (simulação) e cena de jogo na GPU, com histórico, comparação com a nota anterior e a melhor, referência de PCs com a mesma peça e cartão PNG para compartilhar.
+
 ## [3.1.3] - 2026-12-09
 
 ### Atalhos de volta, fans e LCD funcionando, Central de Restauração

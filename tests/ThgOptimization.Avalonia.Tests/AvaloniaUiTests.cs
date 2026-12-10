@@ -473,6 +473,43 @@ public sealed class AvaloniaUiTests
         }
     }
 
+    /// <summary>As três abas de Testes cabem na janela mínima, e o texto da tela vem dos ViewModels (binding de verdade).</summary>
+    [AvaloniaFact]
+    public void BenchPage_tabs_fit_and_show_viewmodel_state()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new BenchPage(ctx);
+        var win = new Window { Width = 980, Height = 640, Content = page };
+        win.Show();
+        try
+        {
+            win.UpdateLayout();
+            Assert.Equal("Parado", page.FindControl<TextBlock>("TxtStressStatus")!.Text);
+            page.Stress!.StatusText = "Rodando 01:00 de 30:00";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Rodando 01:00 de 30:00", page.FindControl<TextBlock>("TxtStressStatus")!.Text);
+            Assert.True(page.FindControl<Button>("BtnStressStart")!.Command != null);
+
+            foreach (string tab in new[] { "TabStress", "TabBench", "TabTools" })
+            {
+                page.FindControl<Button>(tab)!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                win.UpdateLayout();
+                var scroll = page.FindControl<ScrollViewer>("PageScroll")!;
+                Assert.True(scroll.Extent.Width <= scroll.Viewport.Width + 1, $"{tab} overflowed: {scroll.Extent.Width} > {scroll.Viewport.Width}");
+            }
+            Assert.True(page.FindControl<StackPanel>("PanelTools")!.IsVisible);
+            Assert.False(page.FindControl<StackPanel>("PanelStress")!.IsVisible);
+            Assert.NotNull(page.FindControl<Button>("BtnGpuBench")!.Command);
+        }
+        finally
+        {
+            win.Close();
+            page.Dispose();
+        }
+    }
+
     [AvaloniaFact]
     public void DialogWindow_and_BenchPage_chart_respect_bounds()
     {
