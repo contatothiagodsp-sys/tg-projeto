@@ -1,0 +1,207 @@
+# Plano de restauração e modernização (pós 3.1.3)
+
+Levantamento feito em 2026-12-10 sobre a `main` em `4fe1289` (3.1.3). Fontes: `git` (commits `924264c`, `d865db4`, `286e8ae`, `09bd908`), o workflow `medir.yml` (execuções 43257102935 e 48206811355) e o código atual.
+
+## 1. O que aconteceu de verdade
+
+A perda de funções não começou na 3.0.0. Ela aconteceu em três passos, todos em 2026-12-08:
+
+| Hora | Versão | O que mudou |
+|---|---|---|
+| 12:26 | **2.4.0** | Última versão com a interface completa em WPF (`tHgOptimization.csproj`). |
+| 13:28 | **2.5.0** | A release passou a publicar o app Avalonia novo (`AvaloniaApp/`), que tinha 7 páginas e uma fração das funções. O WPF continuou no repositório, mas parou de ser distribuído. **Foi aqui que o usuário perdeu as funções.** |
+| 13:45 | 2.5.1 | Ajustes visuais no app Avalonia. |
+| ~21:30 | **3.0.0** (`09bd908`) | Apagou o WPF que já não era distribuído: 159 arquivos removidos, **−35.322 / +8.171 linhas**. |
+| 22:21 a 22:58 | 3.0.1 e 3.1.0 | Segurança e correções. |
+
+### Composição das 35.322 linhas apagadas
+
+| Bloco | Linhas | Natureza |
+|---|---:|---|
+| Interface WPF (`MainWindow.xaml` e 45 parciais `MainWindow.*.cs`, gráficos, diálogos) | ~23.000 | Código de tela. A tela nova precisa ser reescrita, não copiada. |
+| Motores de teste de GPU e CPU (`GpuBurn`, `GpuGameBench`, `GpuRtBench`, `GameSimBench`, `BenchRenderer`, `ReferenceBenchmarks`) | ~2.600 | **Independentes de WPF**: criam a própria janela Win32 e usam Vortice. Dá para restaurar quase sem mudança. |
+| Drivers seriais de terceiros (`Drivers/` CH340, CP210x, FTDI, Arduino: `.inf`, `.sys`, `.dll`) | ~2.200 + binários | Binários de fabricantes dentro do repositório. |
+| Testes removidos junto com as telas | ~2.900 | Testes de renderização WPF, `ResourceBudgetTests`, `SchedulerTweakTests` etc. |
+| Outros (`NistThreatGuardian`, `SchedulerTweak`, `HowManyFpsClient`, `MakerDrivers`, `GameCatalog`, agente C# antigo) | ~2.000 | Ver decisões abaixo. |
+
+As 8.171 linhas novas são o agente em Rust (~1.900), a infraestrutura de IPC e confiança (`AgentIpc`, `BinaryTrust`, `VerifiedLaunch`), controles Skia (`FanCurveEditorControl`, `FrametimeChartControl`, `SessionTimelineControl`) e testes de segurança.
+
+**Diagnóstico:** o Core (~40 mil linhas) foi quase todo preservado. O que se perdeu foi a **tela** (de ~23 mil para ~3,7 mil linhas) e os **motores de GPU**. Muita coisa existe e está testada no Core, mas ninguém consegue usar.
+
+## 2. Inventário: o que temos, o que perdemos e o que fazer
+
+Legenda: ✅ existe na 3.1.3 · 🟡 parcial · ❌ perdido · **Trazer** · **Não trazer** · **Rever**
+
+### Testes e benchmarks
+
+| Função (2.4.0) | Hoje | Decisão | Por quê |
+|---|---|---|---|
+| Stress CPU/RAM/GPU configurável (componentes, % de RAM, limites, duração, painel ao vivo, gráfico de 5 min, registro) | 🟡 um botão CPU+RAM, tudo fixo | **Trazer, melhorado** | Veja a seção 3. |
+| Validar EXPO/XMP (80% da RAM, 15 min) | ❌ | **Trazer** | Uso real e frequente. |
+| Stress de GPU estilo FurMark (`GpuBurn`, D3D11) | ❌ | **Trazer** | Motor intacto no git; falta só o Vortice e a tela. |
+| Benchmark de CPU estilo Cinebench (`BenchRenderer`) | ❌ | **Trazer** | Sem dependências. |
+| Cena de jogo na GPU (`GpuGameBench`, 1080p/1440p/4K) | ❌ | **Trazer** | Motor intacto. |
+| Simulação de jogo na CPU (`GameSimBench`) | ❌ | **Trazer** | Sem dependências. |
+| Ray tracing DXR 1.1 (`GpuRtBench`, D3D12 + DXC) | ❌ | **Trazer depois** | Puxa `dxcompiler.dll` (vários MB); entra como componente opcional. |
+| Referências medidas (`ReferenceBenchmarks`, comparação com outros PCs) | ❌ | **Trazer** | Dá sentido à nota. |
+| Performance Lab A/B com IC 95% (`BenchLabFlow`, `BenchmarkSession`, `BenchmarkReport`) | ❌ sem tela (Core existe) | **Trazer** | É o que prova que um ajuste ajuda. |
+| Validador antes × depois, RAM SIMD, disco, DPC/ISR | ✅ | Manter | |
+| Carregamento de mapa (parte do `MemoryBench`) | 🟡 | **Trazer** junto com os benchmarks | |
+
+### Overclock e hardware
+
+| Função | Hoje | Decisão | Por quê |
+|---|---|---|---|
+| OC de GPU NVIDIA (limite de energia, trava de clock, rollback com watchdog) | ❌ sem tela (`OcCore`, `NvidiaGpuProvider`, `GpuOcTransaction`, `OcWatchdog` existem) | **Trazer primeiro** | NVML é oficial e reversível. |
+| OC de GPU AMD (ADLX) | ❌ sem tela | **Trazer em seguida** | |
+| OC de CPU AMD/Intel (SMU/MSR via PawnIO) | ❌ sem tela | **Rever** | Maior risco. Até ganhar tela com travas, tirar a escrita em SMU/MSR do build. |
+| Página GPU-Z (`GpuSpecDb`: chip, shaders, ROPs, TFLOPS) | 🟡 a aba existe, o banco não é usado | **Trazer** | |
+| Erros de hardware WHEA (`HardwareErrorMonitor`) | ❌ sem tela | **Trazer** dentro do stress e do OC | |
+| Sensores, fans, S.M.A.R.T., energia/bateria, RAM por módulo | ✅ | Manter | Fans voltaram na 3.1.3, ainda sem teste físico. |
+
+### Jogos e Intelligence
+
+| Função | Hoje | Decisão | Por quê |
+|---|---|---|---|
+| Gargalo ao vivo (`BottleneckAnalyzer`) | 🟡 só a medição com PresentMon | **Trazer** e juntar com o PresentMon | |
+| Diagnóstico por sessão, saúde 0–100, relatório HTML (`DiagnosisEngine`, `IntelligenceHtmlReport`) | 🟡 a aba "Histórico inteligente" existe, sem relatório | **Trazer** o relatório e as recomendações | |
+| Perfis por jogo com gráfico de tendência | ❌ | **Trazer** | |
+| Iniciar jogo e opções da Steam (`GameLauncher`, `Vdf`) | 🟡 a biblioteca lista, mas não abre o jogo | **Trazer** | |
+| Perfis pro no driver NVIDIA (`NvDriverProfiles`) | ❌ sem tela | **Trazer** por jogo | |
+| Competitivo (`CompetitiveProfiles`, afinidade de IRQ etc.) | ❌ sem tela | **Rever** | Só os itens reversíveis e medidos, dentro de Ajustes › Avançados. |
+| FPS estimado em 32 jogos e cliente HowManyFPS | ❌ | **Não trazer** | Tabela envelhece rápido; a API exige credencial paga. O medido (PresentMon) é melhor. |
+| Overlay, GAME BOOST, biblioteca, PresentMon, histórico | ✅ | Manter | |
+| Exportar frametime em CSV | ❌ | **Trazer** (barato) | |
+
+### Otimizar, rede e relatórios
+
+| Função | Hoje | Decisão | Por quê |
+|---|---|---|---|
+| Ping de servidores de jogo e comparador de DNS (`NetExtra`) | ❌ sem tela | **Trazer** | Barato e útil. |
+| Monitor abaixo da taxa máxima, VRR, HDR (`DisplayTuner`, `VrrDetector`) | ❌ sem tela | **Trazer** dentro do TURBO | |
+| Guias X3D, BIOS, RAM, HAGS, timer (`X3dGuardian`, `RamTuningGuide`, `HagsAdvisor`, `TimerMeasurement`) | ❌ sem tela | **Trazer** como "Guias" no TURBO | |
+| Relatório exportável HTML/JSON (`ReportBuilder`) e pacote de diagnóstico (`DiagnosticBundle`) | ❌ sem tela | **Trazer** | Essencial para suporte. |
+| TURBO, SHIELD, ajustes, limpeza, inicialização, apps, drivers, DDU, restauração | ✅ | Manter | |
+| Gráfico de área CPU × GPU (1/5/15 min) no Início | ❌ | **Trazer depois** | Baixa prioridade. |
+| `SchedulerTweak` (Win32PrioritySeparation) | ❌ | **Não trazer** | Efeito não comprovado; só volta se o Lab A/B mostrar ganho. |
+| `NistThreatGuardian` (varredura de processos, conexões, hosts, persistência) | ❌ | **Não trazer** como estava | É um antivírus caseiro: gera falso positivo e duplica o Defender. A checagem de integridade do próprio tHg e do arquivo hosts pode ir para o SHIELD. |
+
+### Periféricos
+
+| Função | Hoje | Decisão | Por quê |
+|---|---|---|---|
+| RGB OpenRGB + Lian Li, LCD Studio, USB/COM, fantasmas | ✅ | Manter | LCD voltou na 3.1.3, ainda sem teste físico. |
+| Corsair iCUE e Razer Chroma (`CorsairBackend`, `RazerChromaBackend`) | ❌ sem tela | **Rever** | O OpenRGB cobre a maior parte da Corsair; o Razer Chroma vale manter. |
+| Drivers seriais embutidos (CH340, CP210x, FTDI, Arduino) | ❌ | **Não trazer** os binários | Redistribuir `.sys` de terceiros traz risco de licença e de cadeia de suprimentos. Se voltar, só diagnóstico e link para o instalador oficial. |
+
+## 3. Teste de estresse: defeitos atuais
+
+1. `StressTester` conta `MemoryErrors`, mas nenhuma tela lê esse número: o teste acha o erro e não avisa.
+2. A carga de CPU (`CpuWorker`) não confere os próprios cálculos. Undervolt e Curve Optimizer instáveis costumam errar conta antes de travar; o `GamerAudit` manda usar este teste justamente para isso.
+3. Sem leitura de temperatura (PawnIO ausente), o watchdog não corta nada, em silêncio.
+4. A tela promete corte a 88 °C na GPU, mas não existe carga na GPU.
+5. Carga escalar (`Math.Sin`, `Math.Sqrt`): esquenta menos que uma carga AVX2/FMA.
+
+**Correção:** carga AVX2/FMA com resultado conhecido conferido por núcleo; erros de RAM e de CPU no painel; contagem de WHEA no resultado; recusar (ou exigir confirmação e limitar a 5 min) quando não houver sensor; GPU vinda do `GpuBurn`.
+
+## 4. Desempenho: antes × depois
+
+Mesma máquina do GitHub Actions (Windows Server 2025, 4 núcleos, 16 GB, sem GPU), mesmo script (`medir.yml`), média das rodadas 1 a 3:
+
+| Medida | 2.0.0 (WPF) | 3.0.1 (Avalonia) | Diferença |
+|---|---:|---:|---:|
+| Janela visível | ~1.150 ms | ~1.455 ms | **+0,3 s (pior)** |
+| Memória em uso (WS) | ~262 MB | ~190 MB | **−27%** |
+| Memória privada | ~146 MB | ~95 MB | **−35%** |
+| CPU parada | ~0,7% | ~1,2% | pior, mas dentro do ruído |
+| Tamanho do `.exe` portátil | 211 MB | 122 MB | **−42%** |
+
+**Leitura honesta:**
+- A memória caiu e o `.exe` ficou menor, mas boa parte disso é **ter menos função**, não ser mais eficiente. O agente Rust roda em outro processo e não entra nessa conta.
+- A janela ficou mais lenta para aparecer, e a CPU parada não melhorou.
+- A comparação pega a 2.0.0, não a 2.4.0, e a 3.0.1, não a 3.1.3. Não existe medição da 2.4.0 nem da 3.1.x.
+- As metas de `docs/auditoria-consumo.md` (80 MB parado, primeira pintura abaixo de 1,5 s) continuam **não cumpridas**.
+- Ninguém mediu o desempenho dentro de jogo (overlay, GAME BOOST) entre as versões.
+
+**Ação:** estender o `medir.yml` para medir também o agente e comparar contra uma versão fixa (2.4.0 compilada do git), não só contra a `latest`.
+
+## 5. Tecnologia: onde estamos e para onde ir
+
+### Interface: manter Avalonia e atualizar para a 12
+
+| Opção | Ganho | Custo e risco | Veredito |
+|---|---|---|---|
+| **Avalonia 12.x** (hoje 11.2.5) | Correções, desempenho, suporte a .NET 10, manutenção ativa | Mudanças de API entre 11 e 12; bem menor que reescrever | **Recomendado** |
+| WinUI 3 / Windows App SDK | Visual nativo do Windows 11 (Mica) | Reescrever a tela de novo; empacotamento mais complicado com app elevado | Não: repetiria a perda da 2.5.0 |
+| Tauri / interface web + Rust | Interface moderna em HTML | Reescrever ~40 mil linhas de Core em C# | Não |
+| Native AOT no app inteiro | Abertura e memória bem menores | `System.Management` (WMI), `TraceEvent` e partes do LibreHardwareMonitor não são compatíveis | **Meta de longo prazo**, depois de tirar o WMI |
+
+O problema maior não é a biblioteca, é a **arquitetura da tela**: são 8 bindings no projeto todo, `ViewModels.cs` com 108 linhas e a lógica nos code-behind (`OptimizePage` 873 linhas, `MainWindow` 870). Com ViewModels de verdade (CommunityToolkit.Mvvm, que já está no projeto), uma troca de framework no futuro não apaga função, e as telas ganham testes headless.
+
+### Demais peças
+
+| Peça | Hoje | Recomendação |
+|---|---|---|
+| .NET | 10 (LTS até nov/2028) | Manter. A .NET 11 (nov/2026) é STS: pular e mirar a .NET 12 LTS. |
+| `Microsoft.Extensions.DependencyInjection` | 8.0.1 | Subir para 10.x, igual ao runtime. |
+| P/Invoke | `DllImport` escrito à mão em muitos arquivos | Migrar aos poucos para **CsWin32** (gerado e conferido). |
+| WMI (`System.Management`) | Vários coletores | Trocar por chamadas nativas (o `NativeSystemInfo` já começou). Destrava o AOT. |
+| GPU (stress e benchmarks) | Ausente | **Vortice 3.8.x** (.NET 10) num processo separado `ThgBench.exe`: se o driver de vídeo resetar (TDR), a interface não cai. |
+| Sensores | LibreHardwareMonitorLib 0.9.6 + PawnIO | Manter; acompanhar a 0.9.7. |
+| PresentMon | CLI com CSV | Avaliar a API de serviço do PresentMon para métricas ao vivo sem arquivo. |
+| Agente Rust | crate `windows` 0.58; não compila localmente | Subir para a versão atual da crate; usar o alvo `x86_64-pc-windows-msvc` no PC de desenvolvimento. |
+
+### Segurança
+
+| Item | Situação | Ação |
+|---|---|---|
+| Autenticidade da atualização | App sem assinatura; o SHA-256 vem da mesma API que entrega o arquivo | Assinar um manifesto da versão com ECDSA P-256 (nativo no .NET) usando uma chave guardada fora do GitHub, com a chave pública fixa no app. Não depende de certificado comprado. |
+| Assinatura de código | Sem certificado | O Azure Artifact Signing aceita pessoa física só nos EUA e no Canadá. Como o repositório é público e MIT, pedir o **SignPath Foundation** (grátis para código aberto); alternativa: certificado Certum Open Source. |
+| Publicação automática | Push na `main` com versão nova publica a `latest` direto para todos | Ambiente `release` no GitHub com aprovação manual; versão nova passa primeiro pelo canal beta. |
+| Dependências | Sem Dependabot, `dotnet list package --vulnerable`, `cargo-deny` nem CodeQL | Adicionar os quatro ao CI. |
+| Código privilegiado sem uso | Escrita em SMU/MSR (OC de CPU) vai no binário sem tela | Excluir do build até a tela com travas existir. |
+| Cliente do agente | Reconhecido só pelo caminho do `.exe` | Token por sessão entregue ao abrir o agente; validar o tamanho e o formato de cada argumento. |
+
+## 6. Plano de execução
+
+Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo canal beta e pelo roteiro no PC real.** Depois da 2.4.0 saíram oito versões (2.5.0 a 3.1.3) em cerca de 27 horas, e nenhuma foi aberta num PC real.
+
+### Fase 0: agora (1 a 2 dias)
+- [ ] Corrigir os 5 defeitos do stress (seção 3) no `StressTester` e na `BenchPage`, com testes.
+- [ ] CI: Dependabot, `dotnet list package --vulnerable`, `cargo-deny`, CodeQL.
+- [ ] Ambiente `release` com aprovação manual no `publicar.yml`.
+- [ ] Rodar o `docs/roteiro-validacao-3.1.3.md` no PC real (depende do usuário).
+
+### Fase 1: Testes completos (3.2.0, ~1 semana)
+- [ ] Projeto `ThgBench` (processo separado) com Vortice 3.8.x.
+- [ ] Restaurar `GpuBurn`, `BenchRenderer`, `GameSimBench`, `GpuGameBench` e `ReferenceBenchmarks` do commit `286e8ae`.
+- [ ] Nova tela de Stress: componentes, % de RAM, limites, duração, painel ao vivo, gráfico, registro, validação EXPO/XMP e WHEA.
+- [ ] Nova tela de Benchmarks: CPU, GPU, simulação, memória/carregamento, disco, com histórico e comparação.
+- [ ] Primeiros ViewModels de verdade (`StressViewModel`, `BenchViewModel`) com testes headless.
+
+### Fase 2: Medir e diagnosticar (3.3.0, ~1 semana)
+- [ ] Performance Lab A/B (`BenchLabFlow`) com tela.
+- [ ] Gargalo ao vivo junto com o PresentMon; exportar CSV.
+- [ ] Relatório HTML do Intelligence, perfis por jogo com tendência, recomendações.
+- [ ] Relatório do sistema (`ReportBuilder`) e pacote de diagnóstico.
+- [ ] Iniciar jogo pela biblioteca, com opções da Steam.
+
+### Fase 3: Overclock com travas (3.4.0, ~1 a 2 semanas)
+- [ ] OC de GPU NVIDIA (NVML) com rollback automático, confirmação e teste de estabilidade integrado ao stress.
+- [ ] OC de GPU AMD (ADLX).
+- [ ] OC de CPU só depois, com tela, avisos e watchdog; até lá, fora do build.
+
+### Fase 4: Ajustes e rede (3.5.0)
+- [ ] Ping de servidores e comparador de DNS.
+- [ ] TURBO com monitor/VRR/HDR, guias X3D/BIOS/RAM/HAGS/timer.
+- [ ] Perfis do driver NVIDIA por jogo; Competitivo revisado.
+- [ ] Página GPU-Z com `GpuSpecDb`; Razer Chroma.
+
+### Fase 5: Modernização (4.0.0, contínua)
+- [ ] Avalonia 12.x e DI 10.x.
+- [ ] ViewModel em todas as páginas; code-behind só para o que é visual.
+- [ ] CsWin32 no lugar dos `DllImport` manuais; WMI por chamadas nativas.
+- [ ] Manifesto de atualização assinado; assinatura de código (SignPath ou Certum).
+- [ ] Token por sessão no agente; crate `windows` atualizada.
+- [ ] Estudo de Native AOT quando o WMI e o TraceEvent estiverem isolados.
+- [ ] `medir.yml` medindo o agente e comparando com uma versão fixa; meta de 80 MB e menos de 1,5 s.
