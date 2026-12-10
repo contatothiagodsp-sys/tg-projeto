@@ -155,14 +155,48 @@ O problema maior não é a biblioteca, é a **arquitetura da tela**: são 8 bind
 
 | Item | Situação | Ação |
 |---|---|---|
-| Autenticidade da atualização | App sem assinatura; o SHA-256 vem da mesma API que entrega o arquivo | Assinar um manifesto da versão com ECDSA P-256 (nativo no .NET) usando uma chave guardada fora do GitHub, com a chave pública fixa no app. Não depende de certificado comprado. |
-| Assinatura de código | Sem certificado | O Azure Artifact Signing aceita pessoa física só nos EUA e no Canadá. Como o repositório é público e MIT, pedir o **SignPath Foundation** (grátis para código aberto); alternativa: certificado Certum Open Source. |
+| Autenticidade da atualização e assinatura de código | App sem assinatura; o SHA-256 vem da mesma API que entrega o arquivo | **Adiado por decisão do usuário (2026-12-10).** Fica registrado para depois: manifesto assinado com ECDSA P-256 e chave fora do GitHub; certificado pelo SignPath Foundation (grátis para código aberto) ou Certum Open Source. O Azure Artifact Signing aceita pessoa física só nos EUA e no Canadá. Enquanto isso, a proteção da conta do GitHub (2FA com chave física) e a aprovação manual da release são o que segura esse risco. |
 | Publicação automática | Push na `main` com versão nova publica a `latest` direto para todos | Ambiente `release` no GitHub com aprovação manual; versão nova passa primeiro pelo canal beta. |
 | Dependências | Sem Dependabot, `dotnet list package --vulnerable`, `cargo-deny` nem CodeQL | Adicionar os quatro ao CI. |
 | Código privilegiado sem uso | Escrita em SMU/MSR (OC de CPU) vai no binário sem tela | Excluir do build até a tela com travas existir. |
 | Cliente do agente | Reconhecido só pelo caminho do `.exe` | Token por sessão entregue ao abrir o agente; validar o tamanho e o formato de cada argumento. |
 
-## 6. Plano de execução
+## 6. Funções novas e melhorias propostas
+
+Nada disto existia na 2.4.0. Cada item já tem lugar numa fase do plano (seção 7).
+
+### Estabilidade e overclock
+| Função | O que faz | Base que já existe | Fase |
+|---|---|---|---|
+| **Teste por núcleo** (estilo CoreCycler) | Carga de uma thread que passa de núcleo em núcleo e confere o resultado. Acha o núcleo que não aguenta o Curve Optimizer, que o teste em todos os núcleos esconde. | `CpuTopologySnapshot`, `RamTuningGuide`, o novo stress verificado | 1 |
+| **Relatório de throttling** | Ao fim do stress: quanto tempo a CPU e a GPU cortaram clock e por quê (temperatura, limite de energia PL1/PL2, corrente). | `SensorMonitor`, `NativeCpuSensors` | 1 |
+| **Teste de VRAM** | Compute shader grava e confere a memória da placa de vídeo, como o OCCT. Valida OC de memória da GPU. | Vortice (Fase 1) | 3 |
+| **"Por que meu PC travou?"** | Lê o evento 41 (desligamento inesperado), BugCheck, minidumps e WHEA e explica em português a causa provável, com ligação ao último OC ou driver. | `HardwareErrorMonitor`, `UpdateRegression` | 2 |
+| **Presets de duração** | Rápido (10 min), padrão (30 min) e noturno (2 h), com resumo pronto ao acordar. | — | 1 |
+
+### Jogos e medição
+| Função | O que faz | Base que já existe | Fase |
+|---|---|---|---|
+| **Latência do clique à tela** | O PresentMon 2.x mede a latência do input até a imagem. Mostrar no overlay e no histórico, e comparar antes e depois do GAME BOOST. | `PresentMonTool`, `PresentMonMetrics` | 2 |
+| **Verificação depois de atualizar driver** | Ao detectar driver de vídeo ou Windows novo, oferece rodar o validador rápido e um teste de jogo de 30 s, e compara com a medição anterior. | `UpdateRegression`, `QuickSystemValidator` | 2 |
+| **Cartão para compartilhar** | Imagem com a nota do benchmark e o PC (como o botão COMPARTILHAR da 2.4.0). | `ReportBuilder`, Skia | 1 |
+| **Comparar com PCs iguais** | Nota do usuário ao lado da referência da mesma CPU e GPU, para mostrar se o PC está rendendo o esperado. | `ReferenceBenchmarks` (a restaurar) | 1 |
+
+### Uso no dia a dia
+| Função | O que faz | Base que já existe | Fase |
+|---|---|---|---|
+| **Alertas em segundo plano** | Temperatura alta, disco com S.M.A.R.T. piorando, bateria gasta. Estava em "Próximas ideias" desde a 1.x. | `SensorMonitor`, `DiskHealth`, `BatteryInfo`, `ToastWindow` | 4 |
+| **Assistente da primeira abertura** | Três perguntas (uso, CPU X3D?, quer OC?) e já mostra o TURBO e o validador antes × depois. | `GamerAudit`, `QuickSystemValidator` | 4 |
+| **Backup das configurações** | Exportar e importar ajustes, perfis de fan, RGB e LCD para levar a outro PC ou depois de formatar. | `CryptoVault`, `AppSettings` | 4 |
+| **Menu da bandeja completo** | GAME BOOST, limpar RAM, overlay e perfil de fan sem abrir a janela. | `TrayIcon` | 4 |
+
+### Melhorias de qualidade
+- Restaurar os testes de orçamento de recursos (`ResourceBudgetTests`, apagado na 3.0.0) e fazer o CI falhar se a memória parada passar de um limite.
+- O `medir.yml` passa a medir também o agente e a comparar com uma versão fixa (2.4.0 compilada do git).
+- Cada função restaurada entra com o seu ViewModel e com teste headless: na próxima troca de tecnologia, nada some sem um teste quebrar.
+- Uma lista em `docs/` de todas as funções e a tela onde estão, conferida por teste (o `SearchCatalog` do `Ctrl+K` aponta para cada uma). Isso pega a próxima perda antes da release.
+
+## 7. Plano de execução
 
 Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo canal beta e pelo roteiro no PC real.** Depois da 2.4.0 saíram oito versões (2.5.0 a 3.1.3) em cerca de 27 horas, e nenhuma foi aberta num PC real.
 
@@ -170,6 +204,7 @@ Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo c
 - [ ] Corrigir os 5 defeitos do stress (seção 3) no `StressTester` e na `BenchPage`, com testes.
 - [ ] CI: Dependabot, `dotnet list package --vulnerable`, `cargo-deny`, CodeQL.
 - [ ] Ambiente `release` com aprovação manual no `publicar.yml`.
+- [ ] Lista de funções × telas conferida por teste, e `ResourceBudgetTests` de volta.
 - [ ] Rodar o `docs/roteiro-validacao-3.1.3.md` no PC real (depende do usuário).
 
 ### Fase 1: Testes completos (3.2.0, ~1 semana)
@@ -178,6 +213,7 @@ Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo c
 - [ ] Nova tela de Stress: componentes, % de RAM, limites, duração, painel ao vivo, gráfico, registro, validação EXPO/XMP e WHEA.
 - [ ] Nova tela de Benchmarks: CPU, GPU, simulação, memória/carregamento, disco, com histórico e comparação.
 - [ ] Primeiros ViewModels de verdade (`StressViewModel`, `BenchViewModel`) com testes headless.
+- [ ] Novas: teste por núcleo, relatório de throttling, presets de duração, cartão para compartilhar, comparação com PCs iguais.
 
 ### Fase 2: Medir e diagnosticar (3.3.0, ~1 semana)
 - [ ] Performance Lab A/B (`BenchLabFlow`) com tela.
@@ -185,23 +221,25 @@ Regra que vale para todas as fases: **nada vai para a `latest` sem passar pelo c
 - [ ] Relatório HTML do Intelligence, perfis por jogo com tendência, recomendações.
 - [ ] Relatório do sistema (`ReportBuilder`) e pacote de diagnóstico.
 - [ ] Iniciar jogo pela biblioteca, com opções da Steam.
+- [ ] Novas: latência do clique à tela, "Por que meu PC travou?", verificação depois de atualizar driver.
 
 ### Fase 3: Overclock com travas (3.4.0, ~1 a 2 semanas)
 - [ ] OC de GPU NVIDIA (NVML) com rollback automático, confirmação e teste de estabilidade integrado ao stress.
 - [ ] OC de GPU AMD (ADLX).
 - [ ] OC de CPU só depois, com tela, avisos e watchdog; até lá, fora do build.
+- [ ] Nova: teste de VRAM para validar OC de memória da GPU.
 
 ### Fase 4: Ajustes e rede (3.5.0)
 - [ ] Ping de servidores e comparador de DNS.
 - [ ] TURBO com monitor/VRR/HDR, guias X3D/BIOS/RAM/HAGS/timer.
 - [ ] Perfis do driver NVIDIA por jogo; Competitivo revisado.
 - [ ] Página GPU-Z com `GpuSpecDb`; Razer Chroma.
+- [ ] Novas: alertas em segundo plano, assistente da primeira abertura, backup das configurações, menu da bandeja completo.
 
 ### Fase 5: Modernização (4.0.0, contínua)
 - [ ] Avalonia 12.x e DI 10.x.
 - [ ] ViewModel em todas as páginas; code-behind só para o que é visual.
 - [ ] CsWin32 no lugar dos `DllImport` manuais; WMI por chamadas nativas.
-- [ ] Manifesto de atualização assinado; assinatura de código (SignPath ou Certum).
 - [ ] Token por sessão no agente; crate `windows` atualizada.
 - [ ] Estudo de Native AOT quando o WMI e o TraceEvent estiverem isolados.
 - [ ] `medir.yml` medindo o agente e comparando com uma versão fixa; meta de 80 MB e menos de 1,5 s.
