@@ -4,7 +4,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows::core::{w, Interface};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -144,7 +144,7 @@ pub fn request_close(state: &Arc<AppState>) {
     let raw = state.overlay_hwnd.load(Ordering::Acquire);
     if raw != 0 {
         unsafe {
-            let _ = PostMessageW(HWND(raw as *mut _), WM_APP_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_APP_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -153,7 +153,7 @@ fn notify_redraw(state: &Arc<AppState>) {
     let raw = state.overlay_hwnd.load(Ordering::Acquire);
     if raw != 0 {
         unsafe {
-            let _ = PostMessageW(HWND(raw as *mut _), WM_APP_UPDATE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_APP_UPDATE, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -176,7 +176,7 @@ impl DCompRenderer {
         D3D11CreateDevice(
             None,
             D3D_DRIVER_TYPE_HARDWARE,
-            HINSTANCE::default(),
+            HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             None,
             D3D11_SDK_VERSION,
@@ -184,7 +184,7 @@ impl DCompRenderer {
             None,
             None,
         )?;
-        let d3d = d3d.ok_or_else(windows::core::Error::from_win32)?;
+        let d3d = d3d.ok_or_else(windows::core::Error::from_thread)?;
         let dxgi_dev: IDXGIDevice = d3d.cast()?;
         let adapter = dxgi_dev.GetAdapter()?;
         let dxgi_factory: windows::Win32::Graphics::Dxgi::IDXGIFactory2 = adapter.GetParent()?;
@@ -388,7 +388,7 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
         HUD_HEIGHT as i32,
         None,
         None,
-        hinst,
+        Some(hinst.into()),
         None,
     ) else {
         CoUninitialize();
@@ -407,12 +407,12 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     state.overlay_hwnd.store(hwnd.0 as isize, Ordering::Release);
 
     let _ = RegisterHotKey(
-        hwnd,
+        Some(hwnd),
         HOTKEY_TOGGLE_ID,
         MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
         b'O' as u32,
     );
-    let _ = SetTimer(hwnd, TIMER_REFRESH_ID, 1000, None);
+    let _ = SetTimer(Some(hwnd), TIMER_REFRESH_ID, 1000, None);
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -420,8 +420,8 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
         DispatchMessageW(&msg);
     }
 
-    let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
-    let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
+    let _ = KillTimer(Some(hwnd), TIMER_REFRESH_ID);
+    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TOGGLE_ID);
     state.overlay_hwnd.store(0, Ordering::Release);
     RENDERER_READY.store(false, Ordering::Release);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -439,7 +439,7 @@ unsafe fn position_on_active_monitor(hwnd: HWND) {
         let rc: RECT = mi.rcWork;
         let _ = SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            Some(HWND_TOPMOST),
             rc.left + 20,
             rc.top + 20,
             0,
@@ -463,7 +463,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Ok(mut m) = ctx.state.overlay.lock() {
                     m.visible = !m.visible;
                 }
-                let _ = PostMessageW(hwnd, WM_APP_UPDATE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd), WM_APP_UPDATE, WPARAM(0), LPARAM(0));
             }
             LRESULT(0)
         }
@@ -477,7 +477,7 @@ unsafe extern "system" fn wnd_proc(
                     if m.visible {
                         let _ = SetWindowPos(
                             hwnd,
-                            HWND_TOPMOST,
+                            Some(HWND_TOPMOST),
                             0,
                             0,
                             0,
@@ -519,8 +519,8 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            let _ = KillTimer(hwnd, TIMER_REFRESH_ID);
-            let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ID);
+            let _ = KillTimer(Some(hwnd), TIMER_REFRESH_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TOGGLE_ID);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
             if !ptr.is_null() {
                 let ctx = &*ptr;

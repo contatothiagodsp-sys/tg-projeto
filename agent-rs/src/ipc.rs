@@ -165,7 +165,7 @@ fn current_user_sid_string() -> Option<String> {
             return None;
         }
         let sid_str = sid_pwstr.to_string().ok();
-        let _ = LocalFree(HLOCAL(sid_pwstr.0 as *mut c_void));
+        let _ = LocalFree(Some(HLOCAL(sid_pwstr.0 as *mut c_void)));
         sid_str
     }
 }
@@ -280,7 +280,7 @@ pub fn serve(pipe_name: &str, state: &Arc<AppState>, verify_client: bool) -> std
 
     unsafe {
         if !sd.0.is_null() {
-            let _ = LocalFree(HLOCAL(sd.0));
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
         }
     }
 
@@ -493,7 +493,38 @@ pub fn parse_and_dispatch(bytes: &[u8], state: &Arc<AppState>) -> Result<AgentRe
         return Err("Requisição excedeu 16 KB.");
     }
     let req: AgentRequest = serde_json::from_slice(bytes).map_err(|_| "JSON inválido.")?;
+    validate_request(&req)?;
     Ok(dispatch(req, state))
+}
+
+pub const MAX_COMMAND_CHARS: usize = 32;
+pub const MAX_ARGS: usize = 16;
+pub const MAX_ARG_KEY_CHARS: usize = 32;
+pub const MAX_ARG_VALUE_CHARS: usize = 256;
+
+/// Formato de cada parte antes de qualquer comando rodar no agente elevado: nome do comando e chaves só com
+/// letras, números e hífen; poucos argumentos; valores curtos e sem caracteres de controle.
+pub fn validate_request(req: &AgentRequest) -> Result<(), &'static str> {
+    let simple = |s: &str, max: usize| {
+        !s.is_empty() && s.chars().count() <= max && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if !simple(req.command.trim(), MAX_COMMAND_CHARS) {
+        return Err("Nome de comando inválido.");
+    }
+    if let Some(args) = &req.args {
+        if args.len() > MAX_ARGS {
+            return Err("Argumentos demais.");
+        }
+        for (k, v) in args {
+            if !simple(k, MAX_ARG_KEY_CHARS) {
+                return Err("Nome de argumento inválido.");
+            }
+            if v.chars().count() > MAX_ARG_VALUE_CHARS || v.chars().any(char::is_control) {
+                return Err("Valor de argumento inválido.");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn dispatch(req: AgentRequest, state: &Arc<AppState>) -> AgentResponse {
@@ -634,6 +665,33 @@ mod tests {
         let bad_tweak =
             parse_and_dispatch(br#"{"command":"apply-tweak","args":{"id":"reg_delete_all"}}"#, &state).unwrap();
         assert!(!bad_tweak.ok);
+    }
+
+    #[test]
+    fn reject_malformed_command_and_arguments() {
+        let state = AppState::new();
+        for bad in [
+            br#"{"command":""}"#.as_slice(),
+            br#"{"command":"ping;calc"}"#,
+            br#"{"command":"ping\u0000"}"#,
+            br#"{"command":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            br#"{"command":"apply-tweak","args":{"i d":"flush-dns"}}"#,
+            br#"{"command":"overlay-update","args":{"game":"linha\nnova"}}"#,
+        ] {
+            let err = parse_and_dispatch(bad, &state).unwrap_err();
+            assert!(err.contains("inválido"), "{err}");
+        }
+
+        let long_value = format!(r#"{{"command":"overlay-update","args":{{"game":"{}"}}}}"#, "x".repeat(MAX_ARG_VALUE_CHARS + 1));
+        assert!(parse_and_dispatch(long_value.as_bytes(), &state).is_err());
+
+        let many: Vec<String> = (0..=MAX_ARGS).map(|i| format!(r#""k{i}":"v""#)).collect();
+        let too_many = format!(r#"{{"command":"overlay-update","args":{{{}}}}}"#, many.join(","));
+        assert_eq!(parse_and_dispatch(too_many.as_bytes(), &state).unwrap_err(), "Argumentos demais.");
+
+        // O que o app manda de verdade continua passando: nome de jogo com acento e espaço, temperatura vazia.
+        let real = r#"{"command":"overlay-update","args":{"fps":"144","gpuTemp":"","game":"Counter-Strike 2: Ação"}}"#;
+        assert!(parse_and_dispatch(real.as_bytes(), &state).unwrap().ok);
     }
 
     #[test]
