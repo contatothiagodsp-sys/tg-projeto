@@ -66,7 +66,7 @@ public sealed class IntelligenceData
 /// </summary>
 public sealed class IntelligenceStore : IDisposable
 {
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
+    private static readonly JsonSerializerOptions Json = Infrastructure.ThgJson.Options();
     private const long MaxImportBytes = 16L * 1024 * 1024;
 
     private readonly string _path;
@@ -215,7 +215,7 @@ public sealed class IntelligenceStore : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _warn?.Invoke("Não foi possível gravar os dados do tHg Intelligence: " + ex.Message); }
     }
 
-    private static readonly JsonSerializerOptions ExportJson = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions ExportJson = Infrastructure.ThgJson.Options(indented: true);
 
     public void Export(string destination)
     {

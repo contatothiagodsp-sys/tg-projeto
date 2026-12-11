@@ -481,7 +481,7 @@ public sealed class AppSettings
     private System.Threading.Timer? _saveTimer;
     private bool _savePending;
     // Uma instância só: opções novas a cada Save refazem o cache de tipos do serializador.
-    private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions SaveOptions = Infrastructure.ThgJson.Options(indented: true);
 
     private static List<T>? Copy<T>(List<T>? list) => list == null ? null : new List<T>(list);
 
@@ -607,7 +607,7 @@ public sealed class AppSettings
         }
     }
 
-    private sealed class AppBackupsDoc
+    internal sealed class AppBackupsDoc
     {
         public SettingsMap TweakBackup { get; set; } = new();
         public byte[]? ComDbBackup { get; set; }
@@ -631,7 +631,7 @@ public sealed class AppSettings
         public Core.Performance.PendingMeasurement? PendingTimerMeasurement { get; set; }
     }
 
-    private sealed class AppSessionsDoc
+    internal sealed class AppSessionsDoc
     {
         public List<BenchRun> BenchRuns { get; set; } = new();
         public List<BenchRecord> BenchRecords { get; set; } = new();
@@ -777,7 +777,7 @@ internal static class LegacySettingsMigration
     private static readonly System.Text.RegularExpressions.Regex SafeValue =
         new(@"^[\p{L}\p{N} ._:|,;=~<>+{}-]{0,256}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-    private static readonly JsonSerializerOptions MigrationJsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions MigrationJsonOptions = Infrastructure.ThgJson.Options(indented: true);
 
     /// <summary>Migra de oldDir para o arquivo target. Devolve true se gravou. Falhas de leitura ou de formato lançam exceção.</summary>
     internal static bool Run(string oldDir, string target)
@@ -791,7 +791,7 @@ internal static class LegacySettingsMigration
         using (var fs = file.OpenRead())
         {
             if (fs.Length >= MaxBytes) return false;
-            s = JsonSerializer.Deserialize<AppSettings>(fs);
+            s = JsonSerializer.Deserialize<AppSettings>(fs, MigrationJsonOptions);
         }
         if (s == null) return false;
         Sanitize(s);

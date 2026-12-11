@@ -637,7 +637,7 @@ public static class DduCleaner
     // ================================================================== processo separado
 
     public static string JobPath => Path.Combine(AppSettings.Folder, "ddu-job.json");
-    private static readonly JsonSerializerOptions JobJsonOptions = new();
+    private static readonly JsonSerializerOptions JobJsonOptions = Infrastructure.ThgJson.Options();
 
     internal static void SaveJob(string path, DduJob job, Infrastructure.CryptoVault? vault = null) =>
         (vault ?? Infrastructure.CryptoVault.Default).WriteJsonAtomic(path, job, Infrastructure.VaultPurpose.Guardian, JobJsonOptions, keepBackup: false);
