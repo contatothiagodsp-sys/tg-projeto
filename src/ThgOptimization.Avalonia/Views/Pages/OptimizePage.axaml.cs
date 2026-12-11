@@ -27,6 +27,23 @@ public partial class OptimizePage : UserControl, ILazyPage
 
     internal ViewModels.AuditViewModel? Turbo { get; }
     internal ViewModels.AuditViewModel? Shield { get; }
+    internal ViewModels.MaintenanceViewModel? Maintenance { get; }
+
+    internal static ViewModels.MaintenanceServices MaintenanceFor(AppSessionContext ctx) => new(
+        WindowsCleanup.Targets,
+        WindowsCleanup.Measure,
+        t => WindowsCleanup.Clean(t, _ => { }),
+        StartupManager.List,
+        StartupManager.SetEnabled,
+        () =>
+        {
+            var cat = AppInstaller.Catalog();
+            AppInstaller.RefreshInstalled(cat);
+            return cat;
+        },
+        (app, ct) => AppInstaller.InstallAsync(app, ct),
+        DriverManager.Inventory,
+        ctx.Toast);
 
     internal static ViewModels.AuditServices AuditFor(AppSessionContext ctx, Func<List<GamerCheck>> run) =>
         new(run, ctx.Settings, ctx.Settings.Save, ctx.ConfirmAsync, ctx.Toast);
@@ -56,6 +73,8 @@ public partial class OptimizePage : UserControl, ILazyPage
         Shield = new ViewModels.AuditViewModel(AuditFor(ctx, SecurityAudit.Run), "SHIELD", "SHIELD — Segurança para Gamer",
             "Auditando segurança e cofre criptográfico…", security: true, canFix: true);
         PanelShield.DataContext = Shield;
+        Maintenance = new ViewModels.MaintenanceViewModel(MaintenanceFor(ctx));
+        PanelClean.DataContext = PanelStartup.DataContext = PanelApps.DataContext = Maintenance;
         _turboExtras = new ViewModels.TurboExtrasViewModel(ctx.Settings, TurboExtrasFor(ctx));
         PanelTurboExtras.DataContext = _turboExtras;
         _ = _turboExtras.LoadAsync();
@@ -341,158 +360,7 @@ public partial class OptimizePage : UserControl, ILazyPage
         _ctx.Toast("DDU", "Windows Update liberado novamente para baixar drivers.");
     }
 
-    // ---------------- Limpeza, Inicialização e Apps ----------------
-
-    private async void BtnMeasureClean_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        BtnMeasureClean.IsEnabled = false;
-        CleanList.Children.Clear();
-        try
-        {
-            var items = await Task.Run(() => WindowsCleanup.Targets().Select(t => (Target: t, Bytes: WindowsCleanup.Measure(t))).ToList());
-            foreach (var (t, bytes) in items)
-            {
-                var btn = new Button { Classes = { "Subtle" }, Content = "Limpar", VerticalAlignment = VerticalAlignment.Center };
-                btn.Click += async (_, _) =>
-                {
-                    btn.IsEnabled = false;
-                    long freed = await Task.Run(() => WindowsCleanup.Clean(t, _ => { }));
-                    _ctx.Toast("Limpeza", $"{t.Title}: {WindowsCleanup.Size(freed)} liberados.");
-                    btn.Content = "Limpo";
-                };
-                CleanList.Children.Add(MakeCardRow(t.Title, t.Detail, MakePill(WindowsCleanup.Size(bytes), "AccentSoft", "Accent"), btn));
-            }
-        }
-        finally { BtnMeasureClean.IsEnabled = true; }
-    }
-
-    private async void BtnLoadStartup_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        StartupList.Children.Clear();
-        var list = await Task.Run(StartupManager.List);
-        foreach (var item in list.Take(40))
-        {
-            var toggle = new ToggleSwitch { Classes = { "Compact" }, IsChecked = item.Enabled, VerticalAlignment = VerticalAlignment.Center };
-            var entry = item;
-            toggle.IsCheckedChanged += async (_, _) =>
-            {
-                toggle.IsEnabled = false;
-                await Task.Run(() => StartupManager.SetEnabled(entry, toggle.IsChecked == true));
-                BtnLoadStartup_Click(null, new RoutedEventArgs());
-            };
-            StartupList.Children.Add(MakeCardRow(entry.Name, entry.Command, MakePill(entry.Source, "Bg", "Muted"), toggle));
-        }
-    }
-
-    private async void BtnLoadApps_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        AppsList.Children.Clear();
-        var apps = await Task.Run(() =>
-        {
-            var cat = AppInstaller.Catalog();
-            AppInstaller.RefreshInstalled(cat);
-            return cat;
-        });
-        foreach (var app in apps)
-        {
-            Control trailing = app.Installed
-                ? MakePill("Instalado", "GoodSoft", "Good")
-                : new Button { Classes = { "Subtle" }, Content = "Instalar" };
-            if (trailing is Button btn)
-            {
-                var item = app;
-                btn.Click += async (_, _) =>
-                {
-                    btn.IsEnabled = false;
-                    btn.Content = "Instalando…";
-                    try
-                    {
-                        var (ok, msg) = await AppInstaller.InstallAsync(item, CancellationToken.None);
-                        btn.Content = ok ? "Instalado" : "Falhou";
-                        if (!ok) btn.IsEnabled = true;
-                        _ctx.Toast("Instalar App", msg);
-                    }
-                    catch (Exception ex)
-                    {
-                        Infrastructure.AppLog.Error("apps", ex);
-                        btn.Content = "Falhou";
-                        btn.IsEnabled = true;
-                        _ctx.Toast("Instalar App", Infrastructure.FriendlyError.Of(ex));
-                    }
-                };
-            }
-            AppsList.Children.Add(MakeCardRow(app.Name, app.Description, null, trailing));
-        }
-    }
-
-    private async void BtnLoadDrivers_Click(object? sender, RoutedEventArgs e)
-    {
-        AppsList.Children.Clear();
-        var rows = await Task.Run(DriverManager.Inventory);
-        foreach (var d in rows.Take(40))
-        {
-            var pill = MakePill(d.SignedText, "AccentSoft", "Accent");
-            AppsList.Children.Add(MakeCardRow($"{d.Device} ({d.Vendor})", $"{d.Class} · v{d.Version} · {d.Date}", pill, null));
-        }
-    }
-
     // ---------------- Helpers Visuais ----------------
-
-    private static Border MakeCardRow(string title, string sub, Border? badge, Control? trailing)
-    {
-        var header = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Children =
-            {
-                new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }
-            }
-        };
-        if (badge != null)
-        {
-            badge.Margin = new Thickness(8, 0, 0, 0);
-            badge.VerticalAlignment = VerticalAlignment.Center;
-            header.Children.Add(AssignCol(badge, 1));
-        }
-
-        var left = new StackPanel
-        {
-            Margin = new Thickness(0, 0, 12, 0),
-            Spacing = 4,
-            Children =
-            {
-                header,
-                new TextBlock
-                {
-                    Text = sub,
-                    Classes = { "Muted" },
-                    MaxLines = 2,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    TextWrapping = TextWrapping.Wrap,
-                }
-            }
-        };
-
-        var card = new Border
-        {
-            Classes = { "TweakCard" },
-            Margin = new Thickness(6),
-            Child = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                Children =
-                {
-                    left,
-                    trailing != null ? AssignCol(trailing, 1) : new Border { [Grid.ColumnProperty] = 1 }
-                }
-            }
-        };
-        ToolTip.SetTip(card, $"{title}\n{sub}");
-        return card;
-    }
 
     private static Border MakePill(string text, string bgKey, string fgKey)
     {
@@ -516,5 +384,4 @@ public partial class OptimizePage : UserControl, ILazyPage
     }
 
     private static Control AssignCol(Control c, int col) { c[Grid.ColumnProperty] = col; return c; }
-    private static Control AssignMargin(Control c, Thickness margin) { c.Margin = margin; return c; }
 }

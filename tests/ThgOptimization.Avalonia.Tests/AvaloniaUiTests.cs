@@ -212,6 +212,43 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public async Task OptimizePage_draws_startup_toggles_and_app_buttons()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new OptimizePage(ctx);
+        var vm = new MaintenanceViewModel(new MaintenanceServices(
+            () => [], _ => 0, _ => 0,
+            () => [new StartupEntry { Name = "Discord", Command = "discord.exe", Source = "Registro", Enabled = true }], (_, _) => { },
+            () => [new InstallableApp { Name = "VLC", Description = "vídeo" }], (_, _) => Task.FromResult((true, "")),
+            () => [], (_, _) => { }));
+        page.FindControl<Border>("PanelStartup")!.DataContext = vm;
+        page.FindControl<Border>("PanelApps")!.DataContext = vm;
+        await vm.LoadStartup();
+        await vm.LoadAppsCommand.ExecuteAsync(null);
+
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            page.SelectTab("Startup");
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            var toggle = page.FindControl<ItemsControl>("StartupList")!.GetVisualDescendants().OfType<ToggleSwitch>().Single();
+            Assert.True(toggle.IsVisible);
+            Assert.True(toggle.IsChecked);
+
+            page.SelectTab("Apps");
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            var button = page.FindControl<ItemsControl>("AppsList")!.GetVisualDescendants().OfType<Button>().Single(b => b.IsVisible);
+            Assert.Equal("Instalar", button.Content);
+        }
+        finally { win.Close(); }
+    }
+
+    [AvaloniaFact]
     public void GamesPage_reflects_visual_game_boost_state()
     {
         using var monitor = new SensorMonitor();

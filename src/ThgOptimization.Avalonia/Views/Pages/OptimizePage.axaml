@@ -24,6 +24,28 @@
                 </Grid>
             </Border>
         </DataTemplate>
+        <!-- Cartão de Limpeza, Inicialização e Apps: botão ou interruptor à direita. -->
+        <DataTemplate DataType="vm:CardItem">
+            <Border Classes="TweakCard" Margin="6" ToolTip.Tip="{Binding Tip}">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Margin="0,0,12,0" Spacing="4">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Border Grid.Column="1" Classes="Pill" Margin="8,0,0,0" VerticalAlignment="Center" IsVisible="{Binding HasBadge}"
+                                    Classes.AccentPill="{Binding BadgeAccent}" Classes.Ok="{Binding BadgeOk}">
+                                <TextBlock Text="{Binding Badge}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText"
+                                           Classes.AccentText="{Binding BadgeAccent}" Classes.Ok="{Binding BadgeOk}" />
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="{Binding Subtitle}" Classes="Muted" MaxLines="2" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="Subtle" VerticalAlignment="Center" IsVisible="{Binding HasButton}"
+                            Content="{Binding ActionText}" IsEnabled="{Binding Enabled}" Command="{Binding ActCommand}" />
+                    <ToggleSwitch Grid.Column="1" Classes="Compact" VerticalAlignment="Center" IsVisible="{Binding IsToggle}"
+                                  IsChecked="{Binding On}" IsEnabled="{Binding Enabled}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
     </UserControl.DataTemplates>
     <ScrollViewer x:Name="PageScroll"
                   HorizontalScrollBarVisibility="Disabled"
@@ -275,30 +297,35 @@
             </Border>
 
             <!-- Aba 5: Limpeza -->
-            <Border x:Name="PanelClean" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelClean" Classes="Card" IsVisible="False" x:DataType="vm:MaintenanceViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
                             <TextBlock Text="Limpeza segura do Windows" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Temporários, caches de shaders e relatórios sem tocar em arquivos pessoais" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" x:Name="BtnMeasureClean" Classes="Primary" Content="Medir e listar" Click="BtnMeasureClean_Click" />
+                        <Button Grid.Column="1" x:Name="BtnMeasureClean" Classes="Primary" Content="Medir e listar"
+                                Command="{Binding MeasureCleanCommand}" IsEnabled="{Binding !Measuring}" />
                     </Grid>
-                    <UniformGrid x:Name="CleanList" Columns="2" Margin="-6,2,-6,0" />
+                    <ItemsControl x:Name="CleanList" ItemsSource="{Binding Clean}" Margin="-6,2,-6,0">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 
             <!-- Aba 6: Inicialização -->
-            <Border x:Name="PanelStartup" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelStartup" Classes="Card" IsVisible="False" x:DataType="vm:MaintenanceViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
                             <TextBlock Text="Programas na inicialização do Windows" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Desative itens desnecessários para acelerar a abertura do Windows" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" Classes="Subtle" Content="Recarregar" Click="BtnLoadStartup_Click" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Recarregar" Command="{Binding LoadStartupCommand}" />
                     </Grid>
-                    <UniformGrid x:Name="StartupList" Columns="2" Margin="-6,2,-6,0" />
+                    <ItemsControl x:Name="StartupList" ItemsSource="{Binding Startup}" Margin="-6,2,-6,0">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 
@@ -317,17 +344,19 @@
                 </StackPanel>
             </Border>
 
-            <Border x:Name="PanelApps" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelApps" Classes="Card" IsVisible="False" x:DataType="vm:MaintenanceViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
                             <TextBlock Text="Apps essenciais e drivers instalados" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Instale utilitários pelo winget ou inspecione drivers ativos" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" Classes="Primary" Content="Listar apps essenciais" Margin="0,0,8,0" Click="BtnLoadApps_Click" />
-                        <Button Grid.Column="2" Classes="Subtle" Content="Listar drivers" Click="BtnLoadDrivers_Click" />
+                        <Button Grid.Column="1" Classes="Primary" Content="Listar apps essenciais" Margin="0,0,8,0" Command="{Binding LoadAppsCommand}" />
+                        <Button Grid.Column="2" Classes="Subtle" Content="Listar drivers" Command="{Binding LoadDriversCommand}" />
                     </Grid>
-                    <UniformGrid x:Name="AppsList" Columns="2" Margin="-6,2,-6,0" />
+                    <ItemsControl x:Name="AppsList" ItemsSource="{Binding Apps}" Margin="-6,2,-6,0">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
         </StackPanel>
