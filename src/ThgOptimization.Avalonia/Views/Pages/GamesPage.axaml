@@ -2,7 +2,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
              xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
-             x:Class="ThgOptimization.Views.Pages.GamesPage">
+             x:Class="ThgOptimization.Views.Pages.GamesPage"
+             x:DataType="vm:GamesViewModel">
     <ScrollViewer x:Name="PageScroll"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
@@ -14,7 +15,7 @@
                         <TextBlock Text="Jogos" Classes="PageTitle" />
                         <TextBlock Text="GAME BOOST visual, biblioteca detectada, gargalo medido (PresentMon) e histórico de sessões" Classes="Muted" TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button Grid.Column="1" x:Name="BtnGamesOverlay" Classes="Subtle" Content="Overlay ao vivo" VerticalAlignment="Center" Click="BtnOverlay_Click" />
+                    <Button Grid.Column="1" x:Name="BtnGamesOverlay" Classes="Subtle" Content="{Binding OverlayButtonText}" VerticalAlignment="Center" Command="{Binding ToggleOverlayCommand}" />
                 </Grid>
 
                 <WrapPanel Orientation="Horizontal">
@@ -27,31 +28,33 @@
 
             <!-- Aba 1: GAME BOOST & Modo Jogo -->
             <StackPanel x:Name="PanelBoost" Spacing="16">
-                <Border x:Name="GamesBoostCard" Classes="HeroCard">
+                <Border x:Name="GamesBoostCard" Classes="HeroCard" Classes.Active="{Binding BoostOn}">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="6" Margin="0,0,20,0">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <TextBlock Text="GAME BOOST" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
-                                <Border x:Name="GamesBoostBadge" Classes="Pill" VerticalAlignment="Center">
+                                <Border x:Name="GamesBoostBadge" Classes="Pill" Classes.Ok="{Binding BoostOn}" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Ellipse x:Name="DotGamesBoost" Classes="ToneDot" Width="7" Height="7" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="TxtGamesBoostState" Classes="ToneText" Text="DESLIGADO" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
+                                        <Ellipse x:Name="DotGamesBoost" Classes="ToneDot" Classes.Ok="{Binding BoostOn}" Width="7" Height="7" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TxtGamesBoostState" Classes="ToneText" Classes.Ok="{Binding BoostOn}" Text="{Binding BoostStateText}" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
                             <TextBlock x:Name="TxtGamesActiveGame"
-                                       Text="Desligado · clique para aplicar otimizações de sessão e monitorar seus jogos"
+                                       Text="{Binding ActiveGameText}"
                                        Classes="Muted"
                                        TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1"
                                 x:Name="BtnToggleBoost"
-                                Classes="Primary"
-                                Content="ATIVAR GAME BOOST"
+                                Classes.Primary="{Binding !BoostOn}"
+                                Classes.Danger="{Binding BoostOn}"
+                                Content="{Binding BoostButtonText}"
                                 MinWidth="205"
                                 HorizontalContentAlignment="Center"
                                 VerticalAlignment="Center"
-                                Click="BtnToggleBoost_Click" />
+                                Command="{Binding ToggleBoostCommand}"
+                                IsEnabled="{Binding !Toggling}" />
                     </Grid>
                 </Border>
 
@@ -65,7 +68,7 @@
                                     <TextBlock Text="Plano de energia Alto Desempenho" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Mantém clock estável da CPU enquanto o jogo roda" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkPowerPlan" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkPowerPlan" Classes="Compact" IsChecked="{Binding PowerPlan}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -73,7 +76,7 @@
                                     <TextBlock Text="Limpar RAM em espera ao abrir" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Libera cache parado antes da partida começar" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkCleanRam" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkCleanRam" Classes="Compact" IsChecked="{Binding CleanRam}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -81,7 +84,7 @@
                                     <TextBlock Text="ProBalance em segundo plano" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Reduz picos de processos paralelos para evitar engasgos" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkProBalance" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkProBalance" Classes="Compact" IsChecked="{Binding ProBalance}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -89,7 +92,7 @@
                                     <TextBlock Text="EcoQoS em navegadores e Discord" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Segura apps abertos em núcleos eficientes" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkEcoQos" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkEcoQos" Classes="Compact" IsChecked="{Binding EcoQos}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -97,7 +100,7 @@
                                     <TextBlock Text="Taxa máxima do monitor (Hz)" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Garante maior frequência disponível durante o jogo" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkMaxHz" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkMaxHz" Classes="Compact" IsChecked="{Binding MaxHz}" />
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -111,7 +114,7 @@
                                     <TextBlock Text="Timer de 0,5 ms no jogo" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Aumenta precisão do agendador durante partidas" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkTimer" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkTimer" Classes="Compact" IsChecked="{Binding Timer}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -119,7 +122,7 @@
                                     <TextBlock Text="Silenciar notificações do Windows" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Evita alertas roubando foco na tela cheia" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkQuiet" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkQuiet" Classes="Compact" IsChecked="{Binding Quiet}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -127,7 +130,7 @@
                                     <TextBlock Text="Modo leve durante o jogo" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Pausa coletas pesadas e compacta memória" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkLightAgent" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkLightAgent" Classes="Compact" IsChecked="{Binding LightAgent}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -135,7 +138,7 @@
                                     <TextBlock Text="Manter GAME BOOST após fechar" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Preserva ajustes aplicados ao encerrar o tHg" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkKeepBoost" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkKeepBoost" Classes="Compact" IsChecked="{Binding KeepBoost}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="*,Auto">
@@ -143,7 +146,7 @@
                                     <TextBlock Text="Overlay em barra horizontal compacta" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="Alterna entre cartão vertical e faixa no topo" Classes="Muted" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="1" x:Name="ChkBarOverlay" Classes="Compact" IsCheckedChanged="Option_Changed" />
+                                <ToggleSwitch Grid.Column="1" x:Name="ChkBarOverlay" Classes="Compact" IsChecked="{Binding BarOverlay}" />
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -179,10 +182,30 @@
                 <Border Classes="Card">
                     <StackPanel Spacing="12">
                         <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock x:Name="TxtLibCount" Text="Biblioteca de jogos instalada" Classes="SectionTitle" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Classes="Subtle" Content="Atualizar lista" Click="BtnScanGames_Click" />
+                            <TextBlock x:Name="TxtLibCount" Text="{Binding LibraryText}" Classes="SectionTitle" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Classes="Subtle" Content="Atualizar lista" Command="{Binding ScanCommand}" IsEnabled="{Binding !Scanning}" />
                         </Grid>
-                        <UniformGrid x:Name="LibList" Columns="2" Margin="-6,0,-6,0" />
+                        <ItemsControl x:Name="LibList" ItemsSource="{Binding Games}" Margin="-6,0,-6,0">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:LibGameRow">
+                                    <Border Classes="TweakCard" Margin="6" Padding="14,10">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <StackPanel Spacing="2" Margin="0,0,10,0">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding File}" Classes="Muted" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Border Classes="Pill AccentPill" Margin="0">
+                                                    <TextBlock Text="{Binding Store}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText AccentText" />
+                                                </Border>
+                                                <Button Classes="Subtle" Content="Jogar…" Padding="10,4" Command="{Binding PlayCommand}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -249,18 +272,43 @@
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto,Auto">
                         <TextBlock Text="Últimas sessões e diagnósticos automáticos" Classes="SectionTitle" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" x:Name="BtnIntelHtml" Classes="Subtle" Content="Relatório HTML da última sessão" Click="BtnIntelHtml_Click" Margin="0,0,8,0" />
-                        <Button Grid.Column="2" Classes="Subtle" Content="Atualizar histórico" Click="BtnRefreshIntel_Click" />
+                        <Button Grid.Column="1" x:Name="BtnIntelHtml" Classes="Subtle" Content="Relatório HTML da última sessão" Command="{Binding ExportIntelHtmlCommand}" Margin="0,0,8,0" />
+                        <Button Grid.Column="2" Classes="Subtle" Content="Atualizar histórico" Command="{Binding RefreshIntelCommand}" />
                     </Grid>
-                    <TextBlock x:Name="TxtIntelHtml" Text="" Classes="Muted" TextWrapping="Wrap" IsVisible="False" />
+                    <TextBlock x:Name="TxtIntelHtml" Text="{Binding IntelHtmlText}" Classes="Muted" TextWrapping="Wrap" IsVisible="{Binding ShowIntelHtml}" />
                     <Grid ColumnDefinitions="*,*">
                         <TextBlock Text="Linha do tempo recente (FPS e engasgos)" Classes="Muted" VerticalAlignment="Center" />
                     </Grid>
                     <ctrl:SessionTimelineControl x:Name="TimelineChart" Height="96" />
                     <TextBlock Text="TENDÊNCIA POR JOGO (1% LOW)" Classes="SectionTitle" />
-                    <StackPanel x:Name="TrendList" Spacing="8" />
+                    <TextBlock Text="Sem sessões registradas ainda." Classes="Muted" IsVisible="{Binding NoTrends}" />
+                    <ItemsControl x:Name="TrendList" ItemsSource="{Binding Trends}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TrendRow">
+                                <Grid ColumnDefinitions="*,180">
+                                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                    <ctrl:SparklineControl Grid.Column="1" Values="{Binding Series}" Height="32" IsVisible="{Binding HasSeries}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <TextBlock Text="SESSÕES" Classes="SectionTitle" />
-                    <StackPanel x:Name="IntelList" Spacing="8" />
+                    <TextBlock Text="Nenhuma sessão analisada ainda. Jogue com o GAME BOOST ligado para registrar." Classes="Muted" IsVisible="{Binding NoSessions}" />
+                    <ItemsControl x:Name="IntelList" ItemsSource="{Binding Sessions}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:SessionRow">
+                                <Border Classes="TweakCard" Padding="14,10">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Headline}" Classes="Muted" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Recommendations}" TextWrapping="Wrap" FontSize="12.5" IsVisible="{Binding HasRecommendations}" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 

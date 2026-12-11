@@ -270,6 +270,13 @@ public sealed class AvaloniaUiTests
         page.RefreshBoostVisual();
         Assert.Equal("DESLIGAR GAME BOOST", btn.Content);
         Assert.Equal("ATIVO", stateTxt.Text);
+        Assert.Contains("Danger", btn.Classes);
+        Assert.Contains("Active", page.FindControl<Border>("GamesBoostCard")!.Classes);
+
+        // A chave da tela vai para as configurações.
+        bool before = settings.GameModeTimer;
+        page.FindControl<ToggleSwitch>("ChkTimer")!.IsChecked = !before;
+        Assert.Equal(!before, settings.GameModeTimer);
     }
 
     [AvaloniaFact]

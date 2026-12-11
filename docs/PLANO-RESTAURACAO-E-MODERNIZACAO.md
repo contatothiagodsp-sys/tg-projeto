@@ -244,8 +244,16 @@ Feito em 2026-12-10, sem subir a versão. Tela em `Testes › Overclock` (`OcVie
 
 ### Fase 5: Modernização (4.0.0, contínua)
 - [x] Avalonia 12.x e DI 10.x. Avalonia 12.2.1, SkiaSharp 3.119, HarfBuzz, DI 10.0.16; testes de tela em xUnit 3. Janela maximizada sem conferência visual.
-- [~] ViewModel em todas as páginas; code-behind só para o que é visual. Feito: lista de ajustes do Otimizar (`TweaksViewModel`, cartões em DataTemplate), TURBO e SHIELD (`AuditViewModel`, um só para os dois), Limpeza, Inicialização e Apps (`MaintenanceViewModel`), DDU (`DduViewModel`) e Restaurar (`RecoveryViewModel`): o Otimizar inteiro, somando-se a Rede, OC, Bench, Diagnóstico, Competitivo e TURBO extras. Faltam Jogos, Hardware, Configurações e o Painel.
+- [~] ViewModel em todas as páginas; code-behind só para o que é visual. Feito: lista de ajustes do Otimizar (`TweaksViewModel`, cartões em DataTemplate), TURBO e SHIELD (`AuditViewModel`, um só para os dois), Limpeza, Inicialização e Apps (`MaintenanceViewModel`), DDU (`DduViewModel`) e Restaurar (`RecoveryViewModel`): o Otimizar inteiro, somando-se a Rede, OC, Bench, Diagnóstico, Competitivo e TURBO extras; e a página Jogos (`GamesViewModel`: GAME BOOST, Modo Jogo, biblioteca e histórico). Faltam Hardware, Configurações e o Painel.
 - [~] CsWin32 no lugar dos `DllImport` manuais; WMI por chamadas nativas. Base pronta (`NativeMethods.txt`) e plano de energia migrado; teto de 216 declarações à mão em `NativeInteropTests`, que só pode cair. Falta o resto (NVML e ADLX ficam à mão: não estão nos metadados) e o WMI.
 - [~] Token por sessão no agente; crate `windows` atualizada. Feito: `windows` 0.62.2 e validação de formato e tamanho de cada argumento. Token ficou de fora: quem ele barraria é um programa do mesmo usuário, que lê o arquivo do token ou a memória do app; não soma à conferência do caminho do cliente.
 - [x] Estudo de Native AOT: `docs/estudo-native-aot.md` (121 avisos no Core; JSON por reflexão e `dynamic` em COM são os primeiros passos; WMI, TraceEvent e LibreHardwareMonitor seguem bloqueando).
 - [x] `medir.yml` medindo o agente (memória do ThgAgent somada ao app) e comparando com a 2.4.0 compilada do git; linhas `META` contra 80 MB e 1,5 s. O app passa a registrar a "Primeira pintura", que o script procurava e nunca existia.
+
+## 8. Pendências para depois da versão final
+
+Por decisão do usuário (2026-12-11), estes itens só entram depois de todas as fases e da versão final publicada.
+
+- **Cache do Skia.** Limitar `SKGraphics.SetResourceCacheTotalByteLimit` (padrão ~32 MB, vale em software) e `SkiaOptions.MaxGpuResourceSizeBytes` (Avalonia ~28 MB, só com GPU) em `Program.cs`, e registrar o uso real dos dois caches na linha `[memória]`. Medir no `medir.yml` e no PC real (no CI não há GPU).
+- **Memória ~7 MB acima da 3.1.3** (medição commit a commit, run 48687522109): ~3 MB na Fase 4 e ~4 MB no Avalonia 12, que também somou 100 a 140 ms na janela. O heap .NET é ~22 MB de ~96 MB privados; o resto é nativo. Investigar quem carrega `SHELL32`, `windows.storage` e `explorerframe` na abertura e o que a Fase 4 (bandeja, alertas) pode adiar. Medir o efeito de não carregar mais `ThgOptimization.Bench` na abertura (`8beb0f2`).
+- **Primeira pintura** acima da meta de 1500 ms no CI (1650 a 2080 ms): comparar com o PC real.

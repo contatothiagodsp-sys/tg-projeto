@@ -1,17 +1,16 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 using ThgOptimization.Infrastructure;
 using ThgOptimization.Services;
 using ThgOptimization.ViewModels;
 
 namespace ThgOptimization.Views.Pages;
 
+/// <summary>Página Jogos: as abas e a linha do tempo de FPS. O resto mora nos ViewModels.</summary>
 public partial class GamesPage : UserControl, ILazyPage
 {
     private readonly AppSessionContext? _ctx;
-    private bool _loadingChecks;
 
     public GamesPage() => InitializeComponent();
 
@@ -19,6 +18,7 @@ public partial class GamesPage : UserControl, ILazyPage
     private readonly GameLaunchViewModel? _launch;
     internal GameLabViewModel? Lab => _lab;
     internal GameLaunchViewModel? Launch => _launch;
+    internal GamesViewModel? Games { get; }
 
     public GamesPage(AppSessionContext ctx)
     {
@@ -26,6 +26,9 @@ public partial class GamesPage : UserControl, ILazyPage
         InitializeComponent();
         _lab = new GameLabViewModel(ctx.Settings, ctx.Settings.Save, LabServices(ctx));
         _launch = new GameLaunchViewModel(ctx.Settings, ctx.Settings.Save);
+        Games = new GamesViewModel(GamesFor(ctx, _launch));
+        Games.GameSelected += () => PageScroll.Offset = Vector.Zero;
+        DataContext = Games;
         PanelPresentMon.DataContext = _lab;
         LaunchCard.DataContext = _launch;
         _comp = new CompetitiveViewModel(CompetitiveFor(ctx));
@@ -36,6 +39,53 @@ public partial class GamesPage : UserControl, ILazyPage
     private readonly CompetitiveViewModel? _comp;
     private bool _compLoaded;
     internal CompetitiveViewModel? Comp => _comp;
+
+    internal static GamesServices GamesFor(AppSessionContext ctx, GameLaunchViewModel launch) => new(
+        () =>
+        {
+            var s = ctx.Settings;
+            return s.Read(x => new GameOptions(x.BoostKeepAfterExit, x.BoostLightAgent, x.GameModePowerPlan, x.GameModeCleanRam,
+                x.GameModeProBalance, x.GameModeEcoQos, x.GameModeQuiet, x.GameModeMaxRefresh, x.GameModeTimer,
+                string.Equals(x.OverlayLayout, "bar", StringComparison.OrdinalIgnoreCase)));
+        },
+        o =>
+        {
+            var s = ctx.Settings;
+            s.Mutate(() =>
+            {
+                s.BoostKeepAfterExit = o.KeepBoost;
+                s.BoostLightAgent = o.LightAgent;
+                s.GameModePowerPlan = o.PowerPlan;
+                s.GameModeCleanRam = o.CleanRam;
+                s.GameModeProBalance = o.ProBalance;
+                s.GameModeEcoQos = o.EcoQos;
+                s.GameModeQuiet = o.Quiet;
+                s.GameModeMaxRefresh = o.MaxHz;
+                s.GameModeTimer = o.Timer;
+                s.OverlayLayout = o.BarOverlay ? "bar" : "card";
+            });
+            s.RequestSave();
+        },
+        () => ctx.BoostActive,
+        ctx.ToggleBoostAsync,
+        () => ctx.GameMode is { Active: true, ActiveGameName: { } gn } ? gn : null,
+        () => ctx.OverlayActive,
+        ctx.ToggleOverlay,
+        force => GameLibrary.ScanCached(ctx.Settings.CopyList(x => x.CustomGames), force),
+        launch.Select,
+        () => ctx.Intelligence?.Store.Read(d => d.Games.Values
+            .Where(g => g.History.Count > 0)
+            .OrderByDescending(g => g.LastPlayed ?? DateTime.MinValue)
+            .Take(8)
+            .Select(g => Core.Intelligence.GameTrend.Of(g.Name, g.History))
+            .ToList()),
+        () => ctx.Intelligence?.Store.Read(d => d.History.Take(15).ToList()),
+        () =>
+        {
+            if (ctx.Intelligence?.LastAnalysis is not { } a) return null;
+            return Core.Intelligence.IntelligenceHtmlReport.Save(a.Report, Core.Intelligence.SessionHealthScore.Evaluate(a.Report), a.Learning, a.Recommendations, ctx.Intelligence.Machine);
+        },
+        path => Unelevated.OpenInShell(path).Process?.Dispose());
 
     internal static CompetitiveServices CompetitiveFor(AppSessionContext ctx) => new(
         CompetitiveProfiles.IsPrepared,
@@ -67,24 +117,11 @@ public partial class GamesPage : UserControl, ILazyPage
 
     public void OnActivated()
     {
-        if (_ctx == null) return;
-        _loadingChecks = true;
-        var s = _ctx.Settings;
-        ChkKeepBoost.IsChecked = s.BoostKeepAfterExit;
-        ChkLightAgent.IsChecked = s.BoostLightAgent;
-        ChkPowerPlan.IsChecked = s.GameModePowerPlan;
-        ChkCleanRam.IsChecked = s.GameModeCleanRam;
-        ChkProBalance.IsChecked = s.GameModeProBalance;
-        ChkEcoQos.IsChecked = s.GameModeEcoQos;
-        ChkQuiet.IsChecked = s.GameModeQuiet;
-        ChkMaxHz.IsChecked = s.GameModeMaxRefresh;
-        ChkTimer.IsChecked = s.GameModeTimer;
-        ChkBarOverlay.IsChecked = string.Equals(s.OverlayLayout, "bar", StringComparison.OrdinalIgnoreCase);
-        _loadingChecks = false;
-
+        if (_ctx == null || Games == null) return;
+        Games.LoadOptions();
         RefreshBoostVisual();
-        LoadLibrary();
-        LoadIntel();
+        _ = Games.LoadLibraryAsync();
+        Games.RefreshIntel();
         if (_ctx.LastCapture is { } last && _lab != null)
         {
             _lab.ResultText = DescribeCapture(last);
@@ -104,27 +141,7 @@ public partial class GamesPage : UserControl, ILazyPage
     internal void RefreshBoostVisual()
     {
         if (_ctx == null) return;
-        bool on = _ctx.BoostActive;
-
-        GamesBoostCard.Classes.Remove("Active");
-        if (on) GamesBoostCard.Classes.Add("Active");
-
-        UiStyle.SetTone(GamesBoostBadge, on ? "Ok" : null);
-        UiStyle.SetTone(DotGamesBoost, on ? "Ok" : null);
-        UiStyle.SetTone(TxtGamesBoostState, on ? "Ok" : null);
-        TxtGamesBoostState.Text = on ? "ATIVO" : "DESLIGADO";
-
-        BtnToggleBoost.Classes.Remove("Primary");
-        BtnToggleBoost.Classes.Remove("Danger");
-        BtnToggleBoost.Classes.Add(on ? "Danger" : "Primary");
-        BtnToggleBoost.Content = on ? "DESLIGAR GAME BOOST" : "ATIVAR GAME BOOST";
-
-        TxtGamesActiveGame.Text = _ctx.GameMode is { Active: true, ActiveGameName: { } gn }
-            ? $"Jogo ativo agora: {gn} · regras aplicadas"
-            : on ? "GAME BOOST ativo · monitorando abertura de jogos em segundo plano"
-                 : "Desligado · clique para ativar otimizações de sessão e monitoramento de jogos";
-
-        BtnGamesOverlay.Content = _ctx.OverlayActive ? "Desligar Overlay" : "Overlay ao vivo";
+        Games?.RefreshBoost();
         if (_ctx.Frames.GetForegroundStats() is { } fg && fg.RecentFrameTimes.Length > 1)
         {
             var pts = fg.RecentFrameTimes.Span;
@@ -149,180 +166,5 @@ public partial class GamesPage : UserControl, ILazyPage
             if (b == sender) b.Classes.Add("Active");
         }
         PageScroll.Offset = Vector.Zero;
-    }
-
-    private void Option_Changed(object? sender, RoutedEventArgs e)
-    {
-        if (_loadingChecks || _ctx == null) return;
-        var s = _ctx.Settings;
-        s.Mutate(() =>
-        {
-            s.BoostKeepAfterExit = ChkKeepBoost.IsChecked == true;
-            s.BoostLightAgent = ChkLightAgent.IsChecked == true;
-            s.GameModePowerPlan = ChkPowerPlan.IsChecked == true;
-            s.GameModeCleanRam = ChkCleanRam.IsChecked == true;
-            s.GameModeProBalance = ChkProBalance.IsChecked == true;
-            s.GameModeEcoQos = ChkEcoQos.IsChecked == true;
-            s.GameModeQuiet = ChkQuiet.IsChecked == true;
-            s.GameModeMaxRefresh = ChkMaxHz.IsChecked == true;
-            s.GameModeTimer = ChkTimer.IsChecked == true;
-            s.OverlayLayout = ChkBarOverlay.IsChecked == true ? "bar" : "card";
-        });
-        s.RequestSave();
-    }
-
-    private async void BtnToggleBoost_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        BtnToggleBoost.IsEnabled = false;
-        try { await _ctx.ToggleBoostAsync(); }
-        finally { BtnToggleBoost.IsEnabled = true; RefreshBoostVisual(); }
-    }
-
-    private void BtnOverlay_Click(object? sender, RoutedEventArgs e)
-    {
-        _ctx?.ToggleOverlay();
-        RefreshBoostVisual();
-    }
-
-    private void BtnScanGames_Click(object? sender, RoutedEventArgs e) => LoadLibrary(force: true);
-
-    private void LoadLibrary(bool force = false)
-    {
-        if (_ctx == null) return;
-        var custom = _ctx.Settings.CopyList(x => x.CustomGames);
-        _ = Task.Run(() => GameLibrary.ScanCached(custom, force))
-            .ContinueWith(t => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (t.IsFaulted) return;
-                var games = t.Result;
-                TxtLibCount.Text = $"{games.Count} jogo(s) encontrado(s) no PC";
-                LibList.Children.Clear();
-                foreach (var g in games.Take(40))
-                {
-                    var storePill = UiStyle.MakePill(g.Store, "AccentPill", "AccentText");
-                    storePill.Margin = new Thickness(0);
-                    LibList.Children.Add(new Border
-                    {
-                        Classes = { "TweakCard" },
-                        Margin = new Thickness(6),
-                        Padding = new Thickness(14, 10),
-                        Child = new Grid
-                        {
-                            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                            Children =
-                            {
-                                new StackPanel
-                                {
-                                    Margin = new Thickness(0, 0, 10, 0),
-                                    Spacing = 2,
-                                    Children =
-                                    {
-                                        new TextBlock { Text = g.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-                                        new TextBlock { Text = System.IO.Path.GetFileName(g.ExePath ?? ""), Classes = { "Muted" }, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis }
-                                    }
-                                },
-                                AssignCol(new StackPanel
-                                {
-                                    Orientation = Avalonia.Layout.Orientation.Horizontal,
-                                    Spacing = 8,
-                                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                                    Children = { storePill, PlayButton(g) }
-                                }, 1)
-                            }
-                        }
-                    });
-                }
-            }));
-    }
-
-    private static Control AssignCol(Control c, int col) { c[Grid.ColumnProperty] = col; return c; }
-
-    private Button PlayButton(LibGame g)
-    {
-        var b = new Button { Classes = { "Subtle" }, Content = "Jogar…", Padding = new Thickness(10, 4) };
-        b.Click += (_, _) =>
-        {
-            _launch?.Select(g);
-            PageScroll.Offset = Vector.Zero;
-        };
-        return b;
-    }
-
-    private void BtnIntelHtml_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx?.Intelligence is not { } intel) return;
-        TxtIntelHtml.IsVisible = true;
-        if (intel.LastAnalysis is not { } a)
-        {
-            TxtIntelHtml.Text = "Nenhuma sessão analisada desde que o app abriu. Jogue com o GAME BOOST ligado e feche o jogo.";
-            return;
-        }
-        try
-        {
-            string path = Core.Intelligence.IntelligenceHtmlReport.Save(a.Report, Core.Intelligence.SessionHealthScore.Evaluate(a.Report), a.Learning, a.Recommendations, intel.Machine);
-            TxtIntelHtml.Text = $"Relatório salvo em {path}";
-            Unelevated.OpenInShell(path).Process?.Dispose();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            TxtIntelHtml.Text = "Não consegui salvar: " + ex.Message;
-        }
-    }
-
-    private void BtnRefreshIntel_Click(object? sender, RoutedEventArgs e) => LoadIntel();
-
-    private void LoadIntel()
-    {
-        if (_ctx?.Intelligence == null) return;
-        TrendList.Children.Clear();
-        var trends = _ctx.Intelligence.Store.Read(d => d.Games.Values
-            .Where(g => g.History.Count > 0)
-            .OrderByDescending(g => g.LastPlayed ?? DateTime.MinValue)
-            .Take(8)
-            .Select(g => Core.Intelligence.GameTrend.Of(g.Name, g.History))
-            .ToList());
-        if (trends.Count == 0)
-            TrendList.Children.Add(new TextBlock { Text = "Sem sessões registradas ainda.", Classes = { "Muted" } });
-        foreach (var t in trends)
-        {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,180") };
-            row.Children.Add(new TextBlock { Text = t.Text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
-            if (t.Low1Series.Length > 1)
-                row.Children.Add(AssignCol(new Controls.SparklineControl { Values = t.Low1Series, Height = 32 }, 1));
-            TrendList.Children.Add(row);
-        }
-
-        IntelList.Children.Clear();
-        var entries = _ctx.Intelligence.Store.Read(d => d.History.Take(15).ToList());
-        if (entries.Count == 0)
-        {
-            IntelList.Children.Add(new TextBlock { Text = "Nenhuma sessão analisada ainda. Jogue com o GAME BOOST ligado para registrar.", Classes = { "Muted" } });
-            return;
-        }
-        foreach (var h in entries)
-        {
-            IntelList.Children.Add(new Border
-            {
-                Classes = { "TweakCard" },
-                Padding = new Thickness(14, 10),
-                Child = new StackPanel
-                {
-                    Spacing = 4,
-                    Children =
-                    {
-                        new TextBlock { Text = $"{h.GameName} · {h.At.ToLocalTime():dd/MM HH:mm} ({h.Minutes:0.#} min)", FontWeight = FontWeight.SemiBold },
-                        new TextBlock { Text = h.Headline, Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap },
-                        new TextBlock
-                        {
-                            Text = string.Join("\n", h.Recommendations.Take(3).Select(r => "→ " + r)),
-                            TextWrapping = TextWrapping.Wrap,
-                            FontSize = 12.5,
-                            IsVisible = h.Recommendations.Count > 0,
-                        },
-                    }
-                }
-            });
-        }
     }
 }
