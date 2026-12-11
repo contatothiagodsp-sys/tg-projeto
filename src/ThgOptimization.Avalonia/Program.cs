@@ -51,6 +51,13 @@ internal static class Program
     }
 
     [STAThread]
+    /// <summary>
+    /// Fora do Main de propósito: citar o BenchWorker no Main faz o JIT carregar a biblioteca dos testes de GPU em toda
+    /// abertura, mesmo sem nenhum teste. Aqui ela só carrega no processo do worker.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunBenchWorker(string[] args) => BenchWorker.Main(args);
+
     public static int Main(string[] args)
     {
         ProcessHardening.Apply();
@@ -80,7 +87,7 @@ internal static class Program
 
         // Processo da GPU (stress e cena de jogo): sem janela do app, sem instância única. Uma queda do driver derruba só ele.
         if (args.Length > 0 && args[0] == Core.Benchmark.GpuWorkerRequest.Flag)
-            return BenchWorker.Main(args);
+            return RunBenchWorker(args);
 
         if (args.Contains("--ddu-worker"))
         {
