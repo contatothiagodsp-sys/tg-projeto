@@ -116,7 +116,7 @@ public partial class OptimizePage
         }
         finally { _recoveryBusy = false; }
         RenderRecovery();
-        RefreshTweakStates();
+        _ = _tweaks?.RefreshAsync();
         TxtRecoveryStatus.Text = failed.Count == 0
             ? $"Pronto: {rows.Count} grupo(s) de volta ao original. Ajustes que pedem reinício valem depois de reiniciar o PC."
             : WindowsTweaks.DescribeRestoreFailure(failed);

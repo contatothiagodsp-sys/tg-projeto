@@ -12,14 +12,22 @@ public partial class OptimizePage : UserControl, ILazyPage
     private readonly AppSessionContext? _ctx;
     private List<GamerCheck> _lastTurbo = new();
     private List<GamerCheck> _lastShield = new();
-    private string _tweakFilter = "rec";
+    private readonly ViewModels.TweaksViewModel? _tweaks;
     private bool _turboOnlyIssues = true;
     private bool _shieldOnlyIssues = true;
     private VideoVendor _dduVendor = VideoVendor.Nvidia;
     private bool _dduVendorDetected;
 
-    internal string ActiveTweakFilter => _tweakFilter;
-    internal int VisibleTweakCardsCount => TweaksGrid.Children.Count;
+    internal string ActiveTweakFilter => _tweaks?.Filter ?? "rec";
+    internal int VisibleTweakCardsCount => _tweaks?.VisibleCount ?? 0;
+    internal ViewModels.TweaksViewModel? Tweaks => _tweaks;
+
+    internal static ViewModels.TweaksServices TweaksFor(AppSessionContext ctx) => new(
+        () => ctx.Tweaks.ToList(),
+        ctx.Settings,
+        ctx.Settings.Save,
+        ctx.ConfirmAsync,
+        ctx.Toast);
 
     public OptimizePage() => InitializeComponent();
 
@@ -27,6 +35,8 @@ public partial class OptimizePage : UserControl, ILazyPage
     {
         _ctx = ctx;
         InitializeComponent();
+        _tweaks = new ViewModels.TweaksViewModel(TweaksFor(ctx));
+        PanelTweaks.DataContext = _tweaks;
         _turboExtras = new ViewModels.TurboExtrasViewModel(ctx.Settings, TurboExtrasFor(ctx));
         PanelTurboExtras.DataContext = _turboExtras;
         _ = _turboExtras.LoadAsync();
@@ -60,8 +70,7 @@ public partial class OptimizePage : UserControl, ILazyPage
         if (_ctx == null) return;
         DetectDefaultDduVendor();
         RefreshDduBanner();
-        RenderTweaks();        // na hora, com o que já se sabe
-        RefreshTweakStates();  // e os estados chegam do fundo
+        _ = _tweaks?.RefreshAsync(); // os estados chegam do fundo; a lista já aparece com o que se sabe
     }
 
     public void OnTick() { }
@@ -171,13 +180,13 @@ public partial class OptimizePage : UserControl, ILazyPage
 
     internal void SetTweakFilter(string mode)
     {
-        _tweakFilter = mode;
+        if (_tweaks == null) return;
+        _tweaks.Filter = mode;
         foreach (var (chip, tag) in new[] { (ChipTweakRec, "rec"), (ChipTweakAll, "all"), (ChipTweakOn, "on"), (ChipTweakAdv, "adv") })
         {
             chip.Classes.Remove("Active");
             if (tag == mode) chip.Classes.Add("Active");
         }
-        RenderTweaks();
     }
 
     private void TweakFilter_Click(object? sender, RoutedEventArgs e)
@@ -189,248 +198,6 @@ public partial class OptimizePage : UserControl, ILazyPage
         SetTweakFilter(mode);
     }
 
-    private void TxtTweakSearch_TextChanged(object? sender, TextChangedEventArgs e) => RenderTweaks();
-    private void BtnReloadTweaks_Click(object? sender, RoutedEventArgs e) => RefreshTweakStates();
-
-    // Estado de cada ajuste, lido em segundo plano. Ler um ajuste pode rodar bcdedit/powercfg (até 15 s); antes isso era feito
-    // na janela, para todos os ajustes, a cada tecla digitada na busca.
-    private Dictionary<Tweak, bool?> _tweakStates = new();
-    private bool _statesKnown;
-    private bool _stateReadRunning, _stateRereadPending;
-
-    /// <summary>Relê todos os estados fora da janela e redesenha. Pedido durante uma leitura: lê de novo quando ela acabar.</summary>
-    private async void RefreshTweakStates()
-    {
-        if (_ctx == null) return;
-        if (_stateReadRunning) { _stateRereadPending = true; return; }
-        _stateReadRunning = true;
-        try
-        {
-            do
-            {
-                _stateRereadPending = false;
-                var tweaks = _ctx.Tweaks.ToList();
-                _tweakStates = await Task.Run(() =>
-                {
-                    var states = new Dictionary<Tweak, bool?>(tweaks.Count);
-                    foreach (var tw in tweaks) states[tw] = ReadState(tw);
-                    return states;
-                });
-                _statesKnown = true;
-                RenderTweaks();
-            } while (_stateRereadPending);
-        }
-        catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); }
-        finally { _stateReadRunning = false; }
-    }
-
-    private static bool? ReadState(Tweak tw)
-    {
-        try { return tw.Read(); }
-        catch (Exception ex) { Infrastructure.AppLog.Debug("tweaks", ex); return null; }
-    }
-
-    /// <summary>Só desenha, a partir dos estados já lidos: nunca toca no Windows.</summary>
-    private void RenderTweaks()
-    {
-        if (_ctx == null) return;
-        string filter = TxtTweakSearch.Text ?? "";
-        TweaksGrid.Children.Clear();
-
-        var evaluated = new List<(Tweak Tweak, bool? State)>(_ctx.Tweaks.Count);
-        int appliedTotal = 0, recPending = 0;
-        foreach (var tw in _ctx.Tweaks)
-        {
-            bool? state = _tweakStates.TryGetValue(tw, out var s) ? s : null;
-            evaluated.Add((tw, state));
-            if (state == true) appliedTotal++;
-            else if (tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational) recPending++;
-        }
-
-        TxtTweaksSummary.Text = _statesKnown
-            ? $"{appliedTotal} ativo(s) de {_ctx.Tweaks.Count} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
-            : $"Lendo o estado dos {_ctx.Tweaks.Count} ajustes…";
-
-        var visible = evaluated.Where(x =>
-        {
-            var tw = x.Tweak;
-            if (!string.IsNullOrWhiteSpace(filter))
-            {
-                bool hit = tw.Title.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                        || tw.Description.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                        || tw.Effect.Contains(filter, StringComparison.OrdinalIgnoreCase);
-                if (!hit) return false;
-            }
-            return _tweakFilter switch
-            {
-                "rec" => tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational,
-                "on" => x.State == true,
-                "adv" => tw.Safety != TweakSafety.Safe || tw.Impact == TweakImpact.Situational,
-                _ => true,
-            };
-        });
-
-        foreach (var (tw, state) in visible)
-            TweaksGrid.Children.Add(BuildTweakCard(tw, state));
-
-        bool hasCards = TweaksGrid.Children.Count > 0;
-        TweaksGrid.IsVisible = hasCards;
-        TxtTweaksEmpty.IsVisible = !hasCards;
-    }
-
-    private Border BuildTweakCard(Tweak tw, bool? state)
-    {
-        bool isOn = state == true;
-        var toggle = new ToggleSwitch
-        {
-            Classes = { "Compact" },
-            IsChecked = isOn,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        toggle.IsCheckedChanged += async (_, _) =>
-        {
-            if (_ctx == null) return;
-            toggle.IsEnabled = false;
-            bool next = toggle.IsChecked == true;
-            try
-            {
-                bool? after = await Task.Run(() =>
-                {
-                    if (next) tw.Write(true, _ctx.Settings);
-                    else tw.Restore(_ctx.Settings);
-                    _ctx.Settings.Save();
-                    return ReadState(tw); // só este ajuste é relido
-                });
-                _tweakStates = new Dictionary<Tweak, bool?>(_tweakStates) { [tw] = after };
-                RenderTweaks();
-            }
-            catch (Exception ex)
-            {
-                _ctx.Toast("Ajuste", ex.Message);
-                RenderTweaks();
-            }
-        };
-
-        var pills = new WrapPanel { Orientation = Orientation.Horizontal };
-        if (isOn) pills.Children.Add(MakePill("Ativo", "GoodSoft", "Good"));
-        pills.Children.Add(tw.Impact switch
-        {
-            TweakImpact.High => MakePill("Alto impacto", "AccentSoft", "Accent"),
-            TweakImpact.Situational => MakePill("Situacional", "WarnSoft", "Warn"),
-            _ => MakePill("Médio impacto", "Bg", "Muted"),
-        });
-        if (tw.NeedsRestart) pills.Children.Add(MakePill("Reiniciar", "WarnSoft", "Warn"));
-        if (tw.Safety == TweakSafety.Advanced) pills.Children.Add(MakePill("Avançado", "Bg", "Muted"));
-
-        string shortDesc = !string.IsNullOrWhiteSpace(tw.Effect) ? tw.Effect : tw.Description;
-        var card = new Border
-        {
-            Classes = { "TweakCard" },
-            Margin = new Thickness(6),
-            Child = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new Grid
-                    {
-                        ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                        Children =
-                        {
-                            new TextBlock
-                            {
-                                Text = tw.Title,
-                                FontSize = 13.5,
-                                FontWeight = FontWeight.SemiBold,
-                                TextTrimming = TextTrimming.CharacterEllipsis,
-                                VerticalAlignment = VerticalAlignment.Center,
-                                Margin = new Thickness(0, 0, 10, 0),
-                            },
-                            AssignCol(toggle, 1)
-                        }
-                    },
-                    pills,
-                    new TextBlock
-                    {
-                        Text = shortDesc,
-                        Classes = { "Muted" },
-                        MaxLines = 2,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        TextWrapping = TextWrapping.Wrap,
-                        LineHeight = 18,
-                    }
-                }
-            }
-        };
-        if (isOn) card.Classes.Add("Applied");
-        ToolTip.SetTip(card, $"{tw.Description}{(string.IsNullOrWhiteSpace(tw.Effect) ? "" : $"\n\nEfeito: {tw.Effect}")}");
-        return card;
-    }
-
-    private async void BtnApplyRecTweaks_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        BtnApplyRecTweaks.IsEnabled = false;
-        try
-        {
-            var all = _ctx.Tweaks.ToList();
-            // Lido fora da janela. Entra só o que está comprovadamente desligado: estado desconhecido não é aplicado às cegas.
-            var candidates = await Task.Run(() => all.Where(tw =>
-                tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational && !tw.NeedsRestart
-                && ReadState(tw) == false).ToList());
-
-            if (candidates.Count == 0)
-            {
-                _ctx.Toast("Ajustes", "Todos os ajustes recomendados já estão aplicados.");
-                return;
-            }
-            if (!await _ctx.ConfirmAsync("Aplicar ajustes recomendados?", $"Aplicar {candidates.Count} ajuste(s) seguro(s) com backup automático para restaurar quando quiser?", "Aplicar agora", "Cancelar"))
-                return;
-
-            var failed = await Task.Run(() =>
-            {
-                var errors = new List<string>();
-                foreach (var tw in candidates)
-                    try { tw.Write(true, _ctx.Settings); }
-                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
-                _ctx.Settings.Save();
-                return errors;
-            });
-            int ok = candidates.Count - failed.Count;
-            _ctx.Toast("Ajustes aplicados", failed.Count == 0
-                ? $"{ok} melhoria(s) aplicada(s) com backup salvo."
-                : $"{ok} de {candidates.Count} aplicada(s). Não foi possível: {string.Join(", ", failed)}.");
-            RefreshTweakStates();
-        }
-        finally { BtnApplyRecTweaks.IsEnabled = true; }
-    }
-
-    private async void BtnRestoreTweaks_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        if (!await _ctx.ConfirmAsync("Restaurar padrões originais?", "Desfazer os ajustes salvos no backup e voltar o Windows ao estado anterior?", "Restaurar", "Cancelar"))
-            return;
-
-        BtnRestoreTweaks.IsEnabled = false;
-        try
-        {
-            var all = _ctx.Tweaks.ToList();
-            var failed = await Task.Run(() =>
-            {
-                var errors = new List<string>();
-                foreach (var tw in all)
-                    try { if (tw.Read() == true) tw.Restore(_ctx.Settings); }
-                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
-                _ctx.Settings.Save();
-                return errors;
-            });
-            _ctx.Toast("Ajustes restaurados", failed.Count == 0
-                ? "Os ajustes revertíveis voltaram ao padrão."
-                : $"Restaurado em parte. Não foi possível desfazer: {string.Join(", ", failed)}.");
-            RefreshTweakStates();
-        }
-        finally { BtnRestoreTweaks.IsEnabled = true; }
-    }
 
     // ---------------- DDU (Drivers de Vídeo & Áudio) ----------------
 

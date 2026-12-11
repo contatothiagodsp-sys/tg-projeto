@@ -1,0 +1,256 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace ThgOptimization.ViewModels;
+
+/// <summary>O que a lista de ajustes usa de fora. Os testes passam ajustes falsos e um "salvar" que não grava.</summary>
+public sealed record TweaksServices(
+    Func<IReadOnlyList<Tweak>> Tweaks,
+    AppSettings Settings,
+    Action Save,
+    Func<string, string, string, string, Task<bool>> Confirm,
+    Action<string, string> Toast);
+
+/// <summary>Um cartão da lista. Mexer no interruptor aplica ou desfaz o ajuste pelo ViewModel.</summary>
+public sealed partial class TweakRow : ObservableObject
+{
+    private readonly TweaksViewModel _owner;
+    private bool _syncing;
+
+    internal TweakRow(Tweak tweak, TweaksViewModel owner)
+    {
+        Tweak = tweak;
+        _owner = owner;
+    }
+
+    internal Tweak Tweak { get; }
+    public string Title => Tweak.Title;
+    public string ShortDescription => !string.IsNullOrWhiteSpace(Tweak.Effect) ? Tweak.Effect : Tweak.Description;
+    public string Tip => $"{Tweak.Description}{(string.IsNullOrWhiteSpace(Tweak.Effect) ? "" : $"\n\nEfeito: {Tweak.Effect}")}";
+    public bool HighImpact => Tweak.Impact == TweakImpact.High;
+    public bool Situational => Tweak.Impact == TweakImpact.Situational;
+    public bool MediumImpact => Tweak.Impact is not (TweakImpact.High or TweakImpact.Situational);
+    public bool NeedsRestart => Tweak.NeedsRestart;
+    public bool Advanced => Tweak.Safety == TweakSafety.Advanced;
+    internal bool Recommended => Tweak.Safety == TweakSafety.Safe && Tweak.Impact != TweakImpact.Situational;
+
+    /// <summary>Estado lido do Windows: null = ainda não lido ou não deu para ler.</summary>
+    [ObservableProperty] private bool? _state;
+    [ObservableProperty] private bool _isOn;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanToggle))]
+    private bool _busy;
+
+    public bool CanToggle => !Busy;
+
+    partial void OnIsOnChanged(bool value)
+    {
+        if (!_syncing) _ = _owner.ToggleAsync(this, value);
+    }
+
+    /// <summary>Atualiza o cartão com o que foi lido, sem disparar a aplicação.</summary>
+    internal void SetState(bool? state)
+    {
+        _syncing = true;
+        try
+        {
+            State = state;
+            IsOn = state == true;
+        }
+        finally { _syncing = false; }
+    }
+}
+
+/// <summary>
+/// Ajustes do Windows (`Otimizar › Ajustes`): estado de cada um lido em segundo plano (ler pode rodar bcdedit/powercfg),
+/// filtro por categoria e busca só sobre o que já foi lido, aplicar os recomendados e restaurar. Sem Avalonia: roda nos testes.
+/// </summary>
+public sealed partial class TweaksViewModel : ObservableObject
+{
+    private readonly TweaksServices _svc;
+    private readonly List<TweakRow> _all;
+    private bool _statesKnown, _readRunning, _rereadPending;
+
+    public TweaksViewModel(TweaksServices services)
+    {
+        _svc = services;
+        _all = services.Tweaks().Select(t => new TweakRow(t, this)).ToList();
+        Render();
+    }
+
+    public ObservableCollection<TweakRow> Visible { get; } = new();
+
+    /// <summary>rec | all | on | adv.</summary>
+    [ObservableProperty] private string _filter = "rec";
+    [ObservableProperty] private string _search = "";
+    [ObservableProperty] private string _summary = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEmpty))]
+    private int _visibleCount;
+    [ObservableProperty] private bool _working;
+
+    public bool IsEmpty => VisibleCount == 0;
+
+    partial void OnFilterChanged(string value) => Render();
+    partial void OnSearchChanged(string value) => Render();
+
+    private static bool? ReadState(Tweak tw)
+    {
+        try { return tw.Read(); }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("tweaks", ex); return null; }
+    }
+
+    /// <summary>Relê todos os estados fora da janela. Pedido durante uma leitura: lê de novo quando ela acabar.</summary>
+    public async Task RefreshAsync()
+    {
+        if (_readRunning) { _rereadPending = true; return; }
+        _readRunning = true;
+        try
+        {
+            do
+            {
+                _rereadPending = false;
+                var tweaks = _all.Select(r => r.Tweak).ToList();
+                var states = await Task.Run(() => tweaks.Select(ReadState).ToList());
+                for (int i = 0; i < _all.Count; i++) _all[i].SetState(states[i]);
+                _statesKnown = true;
+                Render();
+            } while (_rereadPending);
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); }
+        finally { _readRunning = false; }
+    }
+
+    /// <summary>Só filtra o que já foi lido: nunca toca no Windows.</summary>
+    private void Render()
+    {
+        int applied = _all.Count(r => r.State == true);
+        int recPending = _all.Count(r => r.State != true && r.Recommended);
+        Summary = _statesKnown
+            ? $"{applied} ativo(s) de {_all.Count} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
+            : $"Lendo o estado dos {_all.Count} ajustes…";
+
+        string q = Search ?? "";
+        var rows = _all.Where(r =>
+        {
+            var tw = r.Tweak;
+            if (!string.IsNullOrWhiteSpace(q)
+                && !tw.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !tw.Description.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !tw.Effect.Contains(q, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return Filter switch
+            {
+                "rec" => r.Recommended,
+                "on" => r.State == true,
+                "adv" => !r.Recommended,
+                _ => true,
+            };
+        }).ToList();
+
+        if (!rows.SequenceEqual(Visible))
+        {
+            Visible.Clear();
+            foreach (var r in rows) Visible.Add(r);
+        }
+        VisibleCount = Visible.Count;
+    }
+
+    internal async Task ToggleAsync(TweakRow row, bool on)
+    {
+        row.Busy = true;
+        try
+        {
+            bool? after = await Task.Run(() =>
+            {
+                if (on) row.Tweak.Write(true, _svc.Settings);
+                else row.Tweak.Restore(_svc.Settings);
+                _svc.Save();
+                return ReadState(row.Tweak); // só este ajuste é relido
+            });
+            row.SetState(after);
+        }
+        catch (Exception ex)
+        {
+            _svc.Toast("Ajuste", ex.Message);
+            row.SetState(row.State);
+        }
+        finally
+        {
+            row.Busy = false;
+            Render();
+        }
+    }
+
+    [RelayCommand]
+    private async Task ApplyRecommended()
+    {
+        Working = true;
+        try
+        {
+            var all = _all.Select(r => r.Tweak).ToList();
+            // Entra só o que está comprovadamente desligado: estado desconhecido não é aplicado às cegas.
+            var candidates = await Task.Run(() => all.Where(tw =>
+                tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational && !tw.NeedsRestart
+                && ReadState(tw) == false).ToList());
+            if (candidates.Count == 0)
+            {
+                _svc.Toast("Ajustes", "Todos os ajustes recomendados já estão aplicados.");
+                return;
+            }
+            if (!await _svc.Confirm("Aplicar ajustes recomendados?",
+                    $"Aplicar {candidates.Count} ajuste(s) seguro(s) com backup automático para restaurar quando quiser?", "Aplicar agora", "Cancelar"))
+                return;
+
+            var failed = await Task.Run(() =>
+            {
+                var errors = new List<string>();
+                foreach (var tw in candidates)
+                    try { tw.Write(true, _svc.Settings); }
+                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
+                _svc.Save();
+                return errors;
+            });
+            int ok = candidates.Count - failed.Count;
+            _svc.Toast("Ajustes aplicados", failed.Count == 0
+                ? $"{ok} melhoria(s) aplicada(s) com backup salvo."
+                : $"{ok} de {candidates.Count} aplicada(s). Não foi possível: {string.Join(", ", failed)}.");
+            await RefreshAsync();
+        }
+        finally { Working = false; }
+    }
+
+    [RelayCommand]
+    private async Task RestoreAll()
+    {
+        if (!await _svc.Confirm("Restaurar padrões originais?",
+                "Desfazer os ajustes salvos no backup e voltar o Windows ao estado anterior?", "Restaurar", "Cancelar"))
+            return;
+        Working = true;
+        try
+        {
+            var all = _all.Select(r => r.Tweak).ToList();
+            var failed = await Task.Run(() =>
+            {
+                var errors = new List<string>();
+                foreach (var tw in all)
+                    try { if (tw.Read() == true) tw.Restore(_svc.Settings); }
+                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
+                _svc.Save();
+                return errors;
+            });
+            _svc.Toast("Ajustes restaurados", failed.Count == 0
+                ? "Os ajustes revertíveis voltaram ao padrão."
+                : $"Restaurado em parte. Não foi possível desfazer: {string.Join(", ", failed)}.");
+            await RefreshAsync();
+        }
+        finally { Working = false; }
+    }
+
+    [RelayCommand]
+    private Task Reload() => RefreshAsync();
+
+    [RelayCommand]
+    private void SetFilter(string mode) => Filter = mode;
+}

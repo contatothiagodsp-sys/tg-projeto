@@ -447,8 +447,9 @@ public sealed class AvaloniaUiTests
 
             var pageScroll = page.FindControl<ScrollViewer>("PageScroll")!;
             var panelTweaks = page.FindControl<Border>("PanelTweaks")!;
-            var tweaksGrid = page.FindControl<UniformGrid>("TweaksGrid")!;
-            Assert.True(tweaksGrid.Children.Count > 2);
+            var tweaksGrid = page.FindControl<ItemsControl>("TweaksGrid")!;
+            var cards = tweaksGrid.GetLogicalDescendants().OfType<Border>().Where(b => b.Classes.Contains("TweakCard")).ToList();
+            Assert.True(cards.Count > 2);
             Assert.True(pageScroll.Extent.Height > pageScroll.Viewport.Height);
 
             pageScroll.ScrollToEnd();
@@ -456,7 +457,7 @@ public sealed class AvaloniaUiTests
             Dispatcher.UIThread.RunJobs();
             win.UpdateLayout();
 
-            var lastCard = tweaksGrid.Children[^1];
+            var lastCard = cards[^1];
             var bottomLeft = lastCard.TranslatePoint(new Point(0, lastCard.Bounds.Height), pageScroll);
             Assert.NotNull(bottomLeft);
             Assert.True(bottomLeft.Value.Y <= pageScroll.Bounds.Height - 16,

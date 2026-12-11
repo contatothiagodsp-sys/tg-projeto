@@ -85,15 +85,17 @@
             </Border>
 
             <!-- Aba 2: Ajustes do Windows -->
-            <Border x:Name="PanelTweaks" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelTweaks" Classes="Card" IsVisible="False" x:DataType="vm:TweaksViewModel">
                 <StackPanel Spacing="14">
                     <Grid ColumnDefinitions="*,Auto,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
                             <TextBlock Text="Ajustes do Windows para jogos" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
-                            <TextBlock x:Name="TxtTweaksSummary" Text="Passe o mouse em qualquer cartão para ver detalhes completos" Classes="Muted" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtTweaksSummary" Text="{Binding Summary}" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" x:Name="BtnApplyRecTweaks" Classes="Primary" Content="Aplicar recomendados" Margin="0,0,10,0" Click="BtnApplyRecTweaks_Click" />
-                        <Button Grid.Column="2" x:Name="BtnRestoreTweaks" Classes="Subtle" Content="Restaurar originais" Click="BtnRestoreTweaks_Click" />
+                        <Button Grid.Column="1" x:Name="BtnApplyRecTweaks" Classes="Primary" Content="Aplicar recomendados" Margin="0,0,10,0"
+                                Command="{Binding ApplyRecommendedCommand}" IsEnabled="{Binding !Working}" />
+                        <Button Grid.Column="2" x:Name="BtnRestoreTweaks" Classes="Subtle" Content="Restaurar originais"
+                                Command="{Binding RestoreAllCommand}" IsEnabled="{Binding !Working}" />
                     </Grid>
 
                     <Grid ColumnDefinitions="Auto,*,Auto">
@@ -103,12 +105,52 @@
                             <Button x:Name="ChipTweakOn" Classes="FilterChip" Content="Aplicados" Click="TweakFilter_Click" />
                             <Button x:Name="ChipTweakAdv" Classes="FilterChip" Content="Avançados" Click="TweakFilter_Click" />
                         </StackPanel>
-                        <TextBox Grid.Column="1" x:Name="TxtTweakSearch" PlaceholderText="Filtrar por nome ou efeito…" Margin="12,0,8,0" TextChanged="TxtTweakSearch_TextChanged" />
-                        <Button Grid.Column="2" Classes="Subtle" Content="Recarregar" Click="BtnReloadTweaks_Click" />
+                        <TextBox Grid.Column="1" x:Name="TxtTweakSearch" PlaceholderText="Filtrar por nome ou efeito…" Margin="12,0,8,0" Text="{Binding Search}" />
+                        <Button Grid.Column="2" Classes="Subtle" Content="Recarregar" Command="{Binding ReloadCommand}" />
                     </Grid>
 
-                    <UniformGrid x:Name="TweaksGrid" Columns="2" Margin="-6,2,-6,0" />
-                    <TextBlock x:Name="TxtTweaksEmpty" Text="Nenhum ajuste encontrado para este filtro." Classes="Muted" IsVisible="False" />
+                    <ItemsControl x:Name="TweaksGrid" ItemsSource="{Binding Visible}" Margin="-6,2,-6,0" IsVisible="{Binding !IsEmpty}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TweakRow">
+                                <Border Classes="TweakCard" Classes.Applied="{Binding IsOn}" Margin="6" ToolTip.Tip="{Binding Tip}">
+                                    <StackPanel Spacing="8">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" Margin="0,0,10,0" />
+                                            <ToggleSwitch Grid.Column="1" Classes="Compact" VerticalAlignment="Center"
+                                                          IsChecked="{Binding IsOn}" IsEnabled="{Binding CanToggle}" />
+                                        </Grid>
+                                        <WrapPanel Orientation="Horizontal">
+                                            <Border Classes="Pill Ok" Margin="0,0,6,4" IsVisible="{Binding IsOn}">
+                                                <TextBlock Text="Ativo" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText Ok" />
+                                            </Border>
+                                            <Border Classes="Pill AccentPill" Margin="0,0,6,4" IsVisible="{Binding HighImpact}">
+                                                <TextBlock Text="Alto impacto" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText AccentText" />
+                                            </Border>
+                                            <Border Classes="Pill Warn" Margin="0,0,6,4" IsVisible="{Binding Situational}">
+                                                <TextBlock Text="Situacional" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText Warn" />
+                                            </Border>
+                                            <Border Classes="Pill" Margin="0,0,6,4" IsVisible="{Binding MediumImpact}">
+                                                <TextBlock Text="Médio impacto" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText" />
+                                            </Border>
+                                            <Border Classes="Pill Warn" Margin="0,0,6,4" IsVisible="{Binding NeedsRestart}">
+                                                <TextBlock Text="Reiniciar" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText Warn" />
+                                            </Border>
+                                            <Border Classes="Pill" Margin="0,0,6,4" IsVisible="{Binding Advanced}">
+                                                <TextBlock Text="Avançado" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText" />
+                                            </Border>
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding ShortDescription}" Classes="Muted" MaxLines="2" TextTrimming="CharacterEllipsis"
+                                                   TextWrapping="Wrap" LineHeight="18" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="TxtTweaksEmpty" Text="Nenhum ajuste encontrado para este filtro." Classes="Muted" IsVisible="{Binding IsEmpty}" />
                 </StackPanel>
             </Border>
 
