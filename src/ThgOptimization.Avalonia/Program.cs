@@ -141,8 +141,10 @@ internal static class Program
 
     public static AppBuilder BuildAvaloniaApp() => BuildAvaloniaApp(softwareMode: false);
 
-    public static AppBuilder BuildAvaloniaApp(bool softwareMode) =>
-        AppBuilder.Configure<App>()
+    public static AppBuilder BuildAvaloniaApp(bool softwareMode)
+    {
+        SkiaSharp.SKGraphics.SetResourceCacheTotalByteLimit(12 * 1024 * 1024);
+        return AppBuilder.Configure<App>()
             .UseWin32()
             .With(new Win32PlatformOptions
             {
@@ -151,7 +153,9 @@ internal static class Program
                     : new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Wgl, Win32RenderingMode.Software }
             })
             .UseSkia()
+            .With(new SkiaOptions { MaxGpuResourceSizeBytes = 16 * 1024 * 1024 })
             .UseHarfBuzz()
             .WithInterFont()
             .LogToTrace();
+    }
 }
