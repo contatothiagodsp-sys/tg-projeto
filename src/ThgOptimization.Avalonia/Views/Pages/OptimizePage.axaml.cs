@@ -11,8 +11,6 @@ public partial class OptimizePage : UserControl, ILazyPage
 {
     private readonly AppSessionContext? _ctx;
     private readonly ViewModels.TweaksViewModel? _tweaks;
-    private VideoVendor _dduVendor = VideoVendor.Nvidia;
-    private bool _dduVendorDetected;
 
     internal string ActiveTweakFilter => _tweaks?.Filter ?? "rec";
     internal int VisibleTweakCardsCount => _tweaks?.VisibleCount ?? 0;
@@ -28,6 +26,25 @@ public partial class OptimizePage : UserControl, ILazyPage
     internal ViewModels.AuditViewModel? Turbo { get; }
     internal ViewModels.AuditViewModel? Shield { get; }
     internal ViewModels.MaintenanceViewModel? Maintenance { get; }
+    internal ViewModels.DduViewModel? Ddu { get; }
+
+    internal static ViewModels.DduServices DduFor(AppSessionContext ctx) => new(
+        () => ctx.Gpus,
+        DduCleaner.Packages,
+        DduCleaner.CheckSafeModeReadiness,
+        DduCleaner.SuspendBitLockerOneReboot,
+        (v, o) => DduCleaner.ScheduleSafeMode(v, o, ctx.Settings),
+        (v, o) =>
+        {
+            // Backup, ponto de restauração e pnputil podem passar de 2 minutos: espera até 15 antes de desistir de acompanhar.
+            using var proc = DduCleaner.StartWorker(v, o, finish: false);
+            return proc.WaitForExit(15 * 60_000) ? proc.ExitCode : null;
+        },
+        () => DduCleaner.InSafeMode,
+        () => DduCleaner.WindowsUpdateBlocked(ctx.Settings),
+        () => DduCleaner.UnblockWindowsUpdate(ctx.Settings),
+        ctx.ConfirmAsync,
+        ctx.Toast);
 
     internal static ViewModels.MaintenanceServices MaintenanceFor(AppSessionContext ctx) => new(
         WindowsCleanup.Targets,
@@ -75,6 +92,8 @@ public partial class OptimizePage : UserControl, ILazyPage
         PanelShield.DataContext = Shield;
         Maintenance = new ViewModels.MaintenanceViewModel(MaintenanceFor(ctx));
         PanelClean.DataContext = PanelStartup.DataContext = PanelApps.DataContext = Maintenance;
+        Ddu = new ViewModels.DduViewModel(DduFor(ctx));
+        PanelDdu.DataContext = Ddu;
         _turboExtras = new ViewModels.TurboExtrasViewModel(ctx.Settings, TurboExtrasFor(ctx));
         PanelTurboExtras.DataContext = _turboExtras;
         _ = _turboExtras.LoadAsync();
@@ -106,8 +125,8 @@ public partial class OptimizePage : UserControl, ILazyPage
     public void OnActivated()
     {
         if (_ctx == null) return;
-        DetectDefaultDduVendor();
-        RefreshDduBanner();
+        Ddu?.DetectVendor();
+        Ddu?.RefreshBanner();
         _ = _tweaks?.RefreshAsync(); // os estados chegam do fundo; a lista já aparece com o que se sabe
     }
 
@@ -148,8 +167,8 @@ public partial class OptimizePage : UserControl, ILazyPage
 
         if (sender == TabDdu)
         {
-            DetectDefaultDduVendor();
-            RefreshDduBanner();
+            Ddu?.DetectVendor();
+            Ddu?.RefreshBanner();
         }
         if (sender == TabRecovery) RenderRecovery();
         PageScroll.Offset = Vector.Zero;
@@ -177,211 +196,4 @@ public partial class OptimizePage : UserControl, ILazyPage
         SetTweakFilter(mode);
     }
 
-
-    // ---------------- DDU (Drivers de Vídeo & Áudio) ----------------
-
-    private void DetectDefaultDduVendor()
-    {
-        if (_dduVendorDetected || _ctx == null || _ctx.Gpus.Count == 0) return;
-        _dduVendorDetected = true;
-        string v = _ctx.Gpus[0].Vendor;
-        if (v.Contains("AMD", StringComparison.OrdinalIgnoreCase)) SelectDduVendor(VideoVendor.Amd);
-        else if (v.Contains("Intel", StringComparison.OrdinalIgnoreCase)) SelectDduVendor(VideoVendor.Intel);
-        else SelectDduVendor(VideoVendor.Nvidia);
-    }
-
-    private void RefreshDduBanner()
-    {
-        bool safe = DduCleaner.InSafeMode;
-        TxtDduSafeMode.Text = safe ? "Modo de Segurança ATIVO" : "Modo normal do Windows";
-        UiStyle.SetTone(TxtDduSafeMode, safe ? "Ok" : null);
-        UiStyle.SetTone(BadgeDduMode, safe ? "Ok" : null);
-        if (_ctx != null)
-            BtnDduUnblockWu.IsVisible = DduCleaner.WindowsUpdateBlocked(_ctx.Settings);
-    }
-
-    private void SelectDduVendor(VideoVendor v)
-    {
-        _dduVendor = v;
-        foreach (var (btn, target) in new[]
-        {
-            (DduVendorNvidia, VideoVendor.Nvidia),
-            (DduVendorAmd, VideoVendor.Amd),
-            (DduVendorIntel, VideoVendor.Intel),
-            (DduVendorAllVideo, VideoVendor.AllVideo),
-            (DduVendorRealtek, VideoVendor.Realtek),
-        })
-        {
-            btn.Classes.Remove("Active");
-            if (target == v) btn.Classes.Add("Active");
-        }
-    }
-
-    private void DduVendor_Click(object? sender, RoutedEventArgs e)
-    {
-        VideoVendor v = sender == DduVendorAmd ? VideoVendor.Amd
-                      : sender == DduVendorIntel ? VideoVendor.Intel
-                      : sender == DduVendorAllVideo ? VideoVendor.AllVideo
-                      : sender == DduVendorRealtek ? VideoVendor.Realtek
-                      : VideoVendor.Nvidia;
-        SelectDduVendor(v);
-    }
-
-    private DduOptions ReadDduOptions(DduFinish finish) => new(
-        Backup: ChkDduBackup.IsChecked == true,
-        BlockWindowsUpdate: ChkDduBlockWu.IsChecked == true,
-        ShaderCache: ChkDduShader.IsChecked == true,
-        Leftovers: ChkDduLeftovers.IsChecked == true,
-        Monitors: true,
-        StoreApps: true,
-        RestorePoint: ChkDduRestorePoint.IsChecked == true,
-        InstallerPath: null,
-        Finish: finish);
-
-    private async void BtnDduScan_Click(object? sender, RoutedEventArgs e)
-    {
-        BtnDduScan.IsEnabled = false;
-        DduPackagesGrid.Children.Clear();
-        TxtDduStatus.Text = $"Consultando pacotes {DduCleaner.Name(_dduVendor)} no Driver Store…";
-        try
-        {
-            var pkgs = await Task.Run(() => DduCleaner.Packages(_dduVendor));
-            TxtDduStatus.Text = pkgs.Count > 0
-                ? $"{pkgs.Count} pacote(s) encontrado(s) para {DduCleaner.Name(_dduVendor)}."
-                : $"Nenhum pacote de terceiros encontrado para {DduCleaner.Name(_dduVendor)}.";
-            foreach (var p in pkgs)
-            {
-                var oemPill = MakePill(p.Oem, "AccentSoft", "Accent");
-                oemPill.Margin = new Thickness(0);
-                DduPackagesGrid.Children.Add(new Border
-                {
-                    Classes = { "TweakCard" },
-                    Margin = new Thickness(6),
-                    Padding = new Thickness(14, 10),
-                    Child = new StackPanel
-                    {
-                        Spacing = 4,
-                        Children =
-                        {
-                            new Grid
-                            {
-                                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                                Children =
-                                {
-                                    new TextBlock { Text = p.Original, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) },
-                                    AssignCol(oemPill, 1)
-                                }
-                            },
-                            new TextBlock { Text = $"{p.Provider} · {p.Class} · {p.Version}", Classes = { "Muted" }, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis }
-                        }
-                    }
-                });
-            }
-        }
-        finally { BtnDduScan.IsEnabled = true; }
-    }
-
-    private async void BtnDduSafeMode_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        var ready = await Task.Run(DduCleaner.CheckSafeModeReadiness);
-        if (ready.BitLockerActive && !string.IsNullOrEmpty(ready.BitLockerDrive))
-        {
-            bool suspend = await _ctx.ConfirmAsync(
-                "BitLocker detectado",
-                $"O drive {ready.BitLockerDrive} está protegido por BitLocker.\nSuspender a proteção apenas para o ciclo de ida e volta ao Modo de Segurança?",
-                "Suspender e continuar",
-                "Cancelar");
-            if (!suspend) return;
-            if (!await Task.Run(() => DduCleaner.SuspendBitLockerOneReboot(ready.BitLockerDrive)))
-            {
-                _ctx.Toast("DDU", "Não foi possível suspender o BitLocker automaticamente.");
-                return;
-            }
-        }
-        else if (!string.IsNullOrEmpty(ready.WarningMessage))
-        {
-            if (!await _ctx.ConfirmAsync("Aviso antes do Modo de Segurança", ready.WarningMessage, "Entendi, agendar", "Cancelar"))
-                return;
-        }
-
-        bool ok = await _ctx.ConfirmAsync(
-            $"Limpar {DduCleaner.What(_dduVendor)} no Modo de Segurança?",
-            "O Windows reiniciará em 5 segundos no Modo de Segurança, executará a limpeza completa e voltará automaticamente ao Windows normal.",
-            "Reiniciar e limpar",
-            "Cancelar");
-        if (!ok) return;
-
-        string err = await Task.Run(() => DduCleaner.ScheduleSafeMode(_dduVendor, ReadDduOptions(DduFinish.Restart), _ctx.Settings));
-        if (!string.IsNullOrEmpty(err))
-            _ctx.Toast("DDU", err);
-    }
-
-    private async void BtnDduNow_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        if (!await _ctx.ConfirmAsync($"Limpar {DduCleaner.What(_dduVendor)} agora?", "A tela pode piscar temporariamente enquanto o driver é removido. Deseja iniciar a limpeza em processo isolado?", "Iniciar limpeza", "Cancelar"))
-            return;
-
-        BtnDduNow.IsEnabled = false;
-        TxtDduStatus.Text = $"Iniciando remoção de {DduCleaner.What(_dduVendor)}…";
-        try
-        {
-            var options = ReadDduOptions(DduFinish.None);
-            var vendor = _dduVendor;
-            // Backup, ponto de restauração e pnputil podem passar de 2 minutos: espera até 15 antes de desistir de acompanhar.
-            int? code = await Task.Run(() =>
-            {
-                using var proc = DduCleaner.StartWorker(vendor, options, finish: false);
-                return proc.WaitForExit(15 * 60_000) ? proc.ExitCode : (int?)null;
-            });
-            TxtDduStatus.Text = DduResultText(vendor, code);
-            RefreshDduBanner();
-        }
-        catch (Exception ex) { TxtDduStatus.Text = $"Falha ao iniciar DDU: {ex.Message}"; }
-        finally { BtnDduNow.IsEnabled = true; }
-    }
-
-    internal static string DduResultText(VideoVendor vendor, int? exitCode) => exitCode switch
-    {
-        null => $"A limpeza de {DduCleaner.Name(vendor)} ainda está rodando em segundo plano. Acompanhe pelo registro em {DduCleaner.LogPath}.",
-        DduCleaner.ExitAborted => $"Nada foi removido: o backup dos drivers ou o ponto de restauração pedidos falharam. Veja o registro em {DduCleaner.LogPath}.",
-        DduCleaner.ExitError => $"A limpeza de {DduCleaner.Name(vendor)} parou com erro. Veja o registro em {DduCleaner.LogPath}.",
-        0 => $"Nada de {DduCleaner.Name(vendor)} foi removido. Veja o registro em {DduCleaner.LogPath}.",
-        int n when n > 0 && n <= 250 => $"Limpeza concluída para {DduCleaner.Name(vendor)}: {n}{(n == 250 ? "+" : "")} item(ns) removido(s). Veja o registro em {DduCleaner.LogPath}.",
-        int n => $"A limpeza terminou com o código {n}. Veja o registro em {DduCleaner.LogPath}.",
-    };
-
-    private void BtnDduUnblockWu_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        DduCleaner.UnblockWindowsUpdate(_ctx.Settings);
-        RefreshDduBanner();
-        _ctx.Toast("DDU", "Windows Update liberado novamente para baixar drivers.");
-    }
-
-    // ---------------- Helpers Visuais ----------------
-
-    private static Border MakePill(string text, string bgKey, string fgKey)
-    {
-        string tone = bgKey switch
-        {
-            "GoodSoft" => "Ok",
-            "WarnSoft" => "Warn",
-            "BadSoft" => "Bad",
-            "AccentSoft" => "AccentPill",
-            _ => "",
-        };
-        string fgTone = fgKey switch
-        {
-            "Good" => "Ok",
-            "Warn" => "Warn",
-            "Bad" => "Bad",
-            "Accent" => "AccentText",
-            _ => "",
-        };
-        return UiStyle.MakePill(text, tone, fgTone);
-    }
-
-    private static Control AssignCol(Control c, int col) { c[Grid.ColumnProperty] = col; return c; }
 }

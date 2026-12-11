@@ -173,6 +173,10 @@ public sealed class AvaloniaUiTests
 
         page.SelectTab("Ddu");
         Assert.True(page.FindControl<Border>("PanelDdu")!.IsVisible);
+        Assert.Contains("Active", page.FindControl<Button>("DduVendorNvidia")!.Classes);
+        page.Ddu!.SelectVendorCommand.Execute(VideoVendor.Amd);
+        Assert.Contains("Active", page.FindControl<Button>("DduVendorAmd")!.Classes);
+        Assert.DoesNotContain("Active", page.FindControl<Button>("DduVendorNvidia")!.Classes);
     }
 
     [AvaloniaFact]

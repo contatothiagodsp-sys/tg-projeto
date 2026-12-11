@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
+             xmlns:core="clr-namespace:ThgOptimization;assembly=ThgOptimization.Core"
              x:Class="ThgOptimization.Views.Pages.OptimizePage">
     <UserControl.DataTemplates>
         <!-- Linha de auditoria (TURBO e SHIELD). -->
@@ -205,26 +206,26 @@
             </Border>
 
             <!-- Aba 3: DDU (Remoção limpa de drivers) -->
-            <Border x:Name="PanelDdu" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelDdu" Classes="Card" IsVisible="False" x:DataType="vm:DduViewModel">
                 <StackPanel Spacing="16">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="4" Margin="0,0,12,0">
                             <TextBlock Text="DDU · Limpeza Profunda de Driver de Vídeo" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Remove pacotes no Driver Store, serviços do painel, caches de shaders e sobras. Ideal antes de trocar de GPU ou corrigir travamentos após atualização." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Border Grid.Column="1" x:Name="BadgeDduMode" Classes="Pill" BorderBrush="{DynamicResource Line}" BorderThickness="1">
-                            <TextBlock x:Name="TxtDduSafeMode" Classes="ToneText" Text="Modo normal" FontSize="11.5" FontWeight="SemiBold" />
+                        <Border Grid.Column="1" x:Name="BadgeDduMode" Classes="Pill" Classes.Ok="{Binding SafeMode}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+                            <TextBlock x:Name="TxtDduSafeMode" Classes="ToneText" Classes.Ok="{Binding SafeMode}" Text="{Binding SafeModeText}" FontSize="11.5" FontWeight="SemiBold" />
                         </Border>
                     </Grid>
 
                     <StackPanel Spacing="8">
                         <TextBlock Text="ALVO DA LIMPEZA" Classes="SectionTitle" />
                         <WrapPanel Orientation="Horizontal">
-                            <Button x:Name="DduVendorNvidia" Classes="FilterChip Active" Content="NVIDIA" Margin="0,0,8,8" Click="DduVendor_Click" />
-                            <Button x:Name="DduVendorAmd" Classes="FilterChip" Content="AMD" Margin="0,0,8,8" Click="DduVendor_Click" />
-                            <Button x:Name="DduVendorIntel" Classes="FilterChip" Content="Intel (Vídeo)" Margin="0,0,8,8" Click="DduVendor_Click" />
-                            <Button x:Name="DduVendorAllVideo" Classes="FilterChip" Content="Todos de vídeo" Margin="0,0,8,8" Click="DduVendor_Click" />
-                            <Button x:Name="DduVendorRealtek" Classes="FilterChip" Content="Áudio Realtek" Margin="0,0,8,8" Click="DduVendor_Click" />
+                            <Button x:Name="DduVendorNvidia" Classes="FilterChip" Classes.Active="{Binding IsNvidia}" Content="NVIDIA" Margin="0,0,8,8" Command="{Binding SelectVendorCommand}" CommandParameter="{x:Static core:VideoVendor.Nvidia}" />
+                            <Button x:Name="DduVendorAmd" Classes="FilterChip" Classes.Active="{Binding IsAmd}" Content="AMD" Margin="0,0,8,8" Command="{Binding SelectVendorCommand}" CommandParameter="{x:Static core:VideoVendor.Amd}" />
+                            <Button x:Name="DduVendorIntel" Classes="FilterChip" Classes.Active="{Binding IsIntel}" Content="Intel (Vídeo)" Margin="0,0,8,8" Command="{Binding SelectVendorCommand}" CommandParameter="{x:Static core:VideoVendor.Intel}" />
+                            <Button x:Name="DduVendorAllVideo" Classes="FilterChip" Classes.Active="{Binding IsAllVideo}" Content="Todos de vídeo" Margin="0,0,8,8" Command="{Binding SelectVendorCommand}" CommandParameter="{x:Static core:VideoVendor.AllVideo}" />
+                            <Button x:Name="DduVendorRealtek" Classes="FilterChip" Classes.Active="{Binding IsRealtek}" Content="Áudio Realtek" Margin="0,0,8,8" Command="{Binding SelectVendorCommand}" CommandParameter="{x:Static core:VideoVendor.Realtek}" />
                         </WrapPanel>
                     </StackPanel>
 
@@ -234,11 +235,11 @@
                                 <TextBlock Text="SEGURANÇA &amp; BACKUP" Classes="SectionTitle" />
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Criar ponto de restauração antes" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduRestorePoint" Classes="Compact" IsChecked="True" />
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduRestorePoint" Classes="Compact" IsChecked="{Binding RestorePoint}" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Fazer backup dos pacotes do driver" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduBackup" Classes="Compact" IsChecked="False" />
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduBackup" Classes="Compact" IsChecked="{Binding Backup}" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -247,29 +248,54 @@
                                 <TextBlock Text="LIMPEZA &amp; WINDOWS UPDATE" Classes="SectionTitle" />
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Apagar caches de shaders" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduShader" Classes="Compact" IsChecked="True" />
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduShader" Classes="Compact" IsChecked="{Binding ShaderCache}" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Remover pastas e serviços que sobraram do driver" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduLeftovers" Classes="Compact" IsChecked="True" />
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduLeftovers" Classes="Compact" IsChecked="{Binding Leftovers}" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Bloquear driver automático do Windows Update" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduBlockWu" Classes="Compact" IsChecked="True" />
+                                    <ToggleSwitch Grid.Column="1" x:Name="ChkDduBlockWu" Classes="Compact" IsChecked="{Binding BlockWindowsUpdate}" />
                                 </Grid>
                             </StackPanel>
                         </Border>
                     </Grid>
 
                     <WrapPanel Orientation="Horizontal">
-                        <Button x:Name="BtnDduScan" Classes="Subtle" Content="Listar pacotes" Margin="0,0,8,8" Click="BtnDduScan_Click" />
-                        <Button x:Name="BtnDduSafeMode" Classes="Primary" Content="Limpar no Modo de Segurança (Recomendado)" Margin="0,0,8,8" Click="BtnDduSafeMode_Click" />
-                        <Button x:Name="BtnDduNow" Classes="Subtle" Content="Limpar agora no Windows" Margin="0,0,8,8" Click="BtnDduNow_Click" />
-                        <Button x:Name="BtnDduUnblockWu" Classes="Subtle" Content="Desbloquear Windows Update" IsVisible="False" Margin="0,0,8,8" Click="BtnDduUnblockWu_Click" />
+                        <Button x:Name="BtnDduScan" Classes="Subtle" Content="Listar pacotes" Margin="0,0,8,8" Command="{Binding ScanCommand}" IsEnabled="{Binding !Scanning}" />
+                        <Button x:Name="BtnDduSafeMode" Classes="Primary" Content="Limpar no Modo de Segurança (Recomendado)" Margin="0,0,8,8" Command="{Binding CleanInSafeModeCommand}" />
+                        <Button x:Name="BtnDduNow" Classes="Subtle" Content="Limpar agora no Windows" Margin="0,0,8,8" Command="{Binding CleanNowCommand}" IsEnabled="{Binding !Cleaning}" />
+                        <Button x:Name="BtnDduUnblockWu" Classes="Subtle" Content="Desbloquear Windows Update" IsVisible="{Binding WuBlocked}" Margin="0,0,8,8" Command="{Binding UnblockWindowsUpdateCommand}" />
                     </WrapPanel>
 
-                    <TextBlock x:Name="TxtDduStatus" Text="Clique em Listar pacotes para inspecionar os drivers encontrados no Driver Store." Classes="Muted" TextWrapping="Wrap" />
-                    <UniformGrid x:Name="DduPackagesGrid" Columns="2" Margin="-6,0,-6,0" />
+                    <TextBlock x:Name="TxtDduStatus" Text="{Binding Status}" Classes="Muted" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="DduPackagesGrid" ItemsSource="{Binding Packages}" Margin="-6,0,-6,0">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="core:DriverPackage">
+                                <Border Classes="TweakCard" Margin="6" Padding="14,10">
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{Binding Original}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <Border Grid.Column="1" Classes="Pill AccentPill" Margin="0">
+                                                <TextBlock Text="{Binding Oem}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText AccentText" />
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock Classes="Muted" FontSize="11.5" TextTrimming="CharacterEllipsis">
+                                            <TextBlock.Text>
+                                                <MultiBinding StringFormat="{}{0} · {1} · {2}">
+                                                    <Binding Path="Provider" />
+                                                    <Binding Path="Class" />
+                                                    <Binding Path="Version" />
+                                                </MultiBinding>
+                                            </TextBlock.Text>
+                                        </TextBlock>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 
