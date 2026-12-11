@@ -133,7 +133,7 @@ public partial class MainWindow : Window
             // O medir.yml lê esta linha e compara com a meta de 1,5 s.
             RequestAnimationFrame(_ => RequestAnimationFrame(_ => StartupLog.Mark("Primeira pintura")));
             // Retrato da memória com o app parado (o medir.yml mede aos 60 s): quanto é do .NET e o que foi carregado.
-            _ = Task.Delay(TimeSpan.FromSeconds(55)).ContinueWith(_ => AppLog.Info("memória", MemorySnapshot.Describe()), TaskScheduler.Default);
+            _ = Task.Delay(TimeSpan.FromSeconds(55)).ContinueWith(_ => AppLog.Info("memória", DescribeMemoryWithSkia()), TaskScheduler.Default);
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
             RegisterAllHotkeys();
@@ -171,6 +171,24 @@ public partial class MainWindow : Window
     }
 
     internal void AttachTray(TrayIcon tray) => _tray = tray;
+
+    private static string DescribeMemoryWithSkia()
+    {
+        string baseDesc = MemorySnapshot.Describe();
+        try
+        {
+            const double Mb = 1024.0 * 1024.0;
+            long resUsed = SkiaSharp.SKGraphics.GetResourceCacheTotalBytesUsed();
+            long resLimit = SkiaSharp.SKGraphics.GetResourceCacheTotalByteLimit();
+            long fontUsed = SkiaSharp.SKGraphics.GetFontCacheUsed();
+            return $"{baseDesc}, cache Skia={resUsed / Mb:0.0}/{resLimit / Mb:0.0} MB, fontes Skia={fontUsed / Mb:0.0} MB";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug("memória", ex);
+            return baseDesc;
+        }
+    }
 
     // ---------------- Barra de título Fluent & Estado GAME BOOST ----------------
 
