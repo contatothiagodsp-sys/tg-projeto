@@ -113,3 +113,11 @@ GetSystemTimes
 GetActiveProcessorCount
 VirtualAlloc
 VirtualFree
+
+// Wi-Fi (wlanapi)
+WlanOpenHandle
+WlanCloseHandle
+WlanEnumInterfaces
+WlanQueryInterface
+WlanSetInterface
+WlanFreeMemory
