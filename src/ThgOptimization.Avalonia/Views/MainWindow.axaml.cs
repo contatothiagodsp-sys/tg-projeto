@@ -132,6 +132,8 @@ public partial class MainWindow : Window
             // O segundo quadro só é pedido depois que o primeiro foi desenhado: a marca fica logo após a primeira pintura.
             // O medir.yml lê esta linha e compara com a meta de 1,5 s.
             RequestAnimationFrame(_ => RequestAnimationFrame(_ => StartupLog.Mark("Primeira pintura")));
+            // Retrato da memória com o app parado (o medir.yml mede aos 60 s): quanto é do .NET e o que foi carregado.
+            _ = Task.Delay(TimeSpan.FromSeconds(55)).ContinueWith(_ => AppLog.Info("memória", MemorySnapshot.Describe()), TaskScheduler.Default);
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
             RegisterAllHotkeys();

@@ -116,6 +116,8 @@ jobs:
             Write-Host ("MEDIDA $rotulo rodada=$rodada janela=${janela}ms ws={0}MB privada={1}MB handles={2} threads={3} cpu={4}% (media de ${janelaCpu}s, {5} nucleos) responde={6}" -f `
               [math]::Round($p.WorkingSet64/1MB), [math]::Round($p.PrivateMemorySize64/1MB), $p.HandleCount, $p.Threads.Count, $cpu, $nucleos, $p.Responding)
             if ($pintura) { Write-Host "PINTURA $rotulo rodada=$rodada $($pintura.Line.Trim())" }
+            $retrato = Get-ChildItem $dados -Recurse -File -ErrorAction SilentlyContinue | Select-String -Pattern '\[memória\]' -List | Select-Object -First 1
+            if ($retrato) { Write-Host "RETRATO $rotulo rodada=$rodada $($retrato.Line.Trim())" }
             # Agentes (ThgAgent.exe) que o app abriu: entram no total, que é o que a meta de 80 MB mede.
             $agentes = @(Get-Process ThgAgent -ErrorAction SilentlyContinue)
             $agenteMb = [math]::Round((($agentes | Measure-Object PrivateMemorySize64 -Sum).Sum) / 1MB)

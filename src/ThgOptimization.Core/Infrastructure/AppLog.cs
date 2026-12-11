@@ -86,6 +86,27 @@ public readonly record struct MemorySnapshot(long WorkingSetMb, long PeakWorking
         const long Mb = 1024 * 1024;
         return new(p.WorkingSet64 / Mb, p.PeakWorkingSet64 / Mb, p.PrivateMemorySize64 / Mb, GC.GetTotalMemory(false) / Mb);
     }
+
+    /// <summary>
+    /// Uma linha para o registro: memória privada, quanto é do .NET e quais montagens estão carregadas. Separa peso do .NET de
+    /// peso nativo (Skia, drivers) quando a memória sobe entre versões; o medir.yml mostra esta linha.
+    /// </summary>
+    public static string Describe()
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetCurrentProcess();
+            const long Mb = 1024 * 1024;
+            var all = AppDomain.CurrentDomain.GetAssemblies();
+            var names = all.Select(a => a.GetName().Name ?? "?")
+                .Where(n => !n.StartsWith("System.", StringComparison.Ordinal) && !n.StartsWith("Microsoft.Win32", StringComparison.Ordinal))
+                .OrderBy(n => n, StringComparer.Ordinal);
+            return $"privada={p.PrivateMemorySize64 / Mb} MB, heap .NET={GC.GetTotalMemory(false) / Mb} MB, " +
+                   $"comprometido pelo GC={GC.GetGCMemoryInfo().TotalCommittedBytes / Mb} MB, módulos nativos={p.Modules.Count}, " +
+                   $"montagens .NET={all.Length} ({string.Join(", ", names)})";
+        }
+        catch (Exception ex) { return "falhou: " + ex.Message; }
+    }
 }
 
 /// <summary>Migrações do arquivo de configurações, em ordem. Cada uma roda uma vez, inclusive se o app abrir sem salvar.</summary>
