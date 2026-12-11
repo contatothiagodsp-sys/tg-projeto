@@ -1,6 +1,8 @@
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Windows.Win32;
+using Windows.Win32.System.SystemInformation;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -32,13 +34,13 @@ public static class MemoryDiagnostics
         _ => "baixa",
     };
 
-    public static MemoryReport? Read()
+    public static unsafe MemoryReport? Read()
     {
-        var m = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-        if (!GlobalMemoryStatusEx(ref m) || m.TotalPhys == 0) return null;
-        double available = m.AvailPhys * 100.0 / m.TotalPhys;
-        double commit = m.TotalPageFile > 0 ? (m.TotalPageFile - m.AvailPageFile) * 100.0 / m.TotalPageFile : 0;
-        return new MemoryReport((long)(m.TotalPhys >> 20), (long)(m.AvailPhys >> 20), commit, Classify(available, commit));
+        var m = new MEMORYSTATUSEX { dwLength = (uint)sizeof(MEMORYSTATUSEX) };
+        if (!PInvoke.GlobalMemoryStatusEx(ref m) || m.ullTotalPhys == 0) return null;
+        double available = m.ullAvailPhys * 100.0 / m.ullTotalPhys;
+        double commit = m.ullTotalPageFile > 0 ? (m.ullTotalPageFile - m.ullAvailPageFile) * 100.0 / m.ullTotalPageFile : 0;
+        return new MemoryReport((long)(m.ullTotalPhys >> 20), (long)(m.ullAvailPhys >> 20), commit, Classify(available, commit));
     }
 
     /// <summary>
@@ -66,15 +68,6 @@ public static class MemoryDiagnostics
 
     private static bool? Flag(JsonElement root, string name) =>
         root.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatusEx
-    {
-        public uint Length, MemoryLoad;
-        public ulong TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx status);
 }
 
 /// <summary>Tempos acumulados de um processador, em unidades de 100 ns.</summary>

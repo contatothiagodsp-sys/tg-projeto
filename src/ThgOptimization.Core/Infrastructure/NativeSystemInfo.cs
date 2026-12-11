@@ -12,7 +12,7 @@ namespace ThgOptimization.Infrastructure;
 /// Leituras nativas de sistema operacional, placa-mãe/BIOS, CPU e memória via Win32 e Registro,
 /// evitando consultas WMI lentas (COM/WmiPrvSE) na abertura e em caminhos quentes.
 /// </summary>
-public static partial class NativeSystemInfo
+public static class NativeSystemInfo
 {
     public readonly record struct MemoryStatus(ulong TotalPhys, ulong AvailPhys, ulong TotalPageFile, ulong AvailPageFile);
 
@@ -28,32 +28,13 @@ public static partial class NativeSystemInfo
 
     public readonly record struct CpuNativeInfo(string? Name, int? BaseClockMhz, int PhysicalCores, int LogicalProcessors);
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatusEx
-    {
-        public uint dwLength;
-        public uint dwMemoryLoad;
-        public ulong ullTotalPhys;
-        public ulong ullAvailPhys;
-        public ulong ullTotalPageFile;
-        public ulong ullAvailPageFile;
-        public ulong ullTotalVirtual;
-        public ulong ullAvailVirtual;
-        public ulong ullAvailExtendedVirtual;
-    }
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
-
     /// <summary>Estado atual da RAM física e virtual (arquivo de paginação) via Win32 GlobalMemoryStatusEx.</summary>
-    public static MemoryStatus? ReadMemoryStatus()
+    public static unsafe MemoryStatus? ReadMemoryStatus()
     {
         try
         {
-            var ms = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-            if (!GlobalMemoryStatusEx(ref ms) || ms.ullTotalPhys == 0) return null;
+            var ms = new MEMORYSTATUSEX { dwLength = (uint)sizeof(MEMORYSTATUSEX) };
+            if (!PInvoke.GlobalMemoryStatusEx(ref ms) || ms.ullTotalPhys == 0) return null;
             return new MemoryStatus(ms.ullTotalPhys, ms.ullAvailPhys, ms.ullTotalPageFile, ms.ullAvailPageFile);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
