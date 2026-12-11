@@ -84,22 +84,6 @@ public class Release250Tests : IDisposable
     }
 
     [Fact]
-    public void NativeSystemInfo_prefers_discrete_gpu_driver_and_matches_adapter()
-    {
-        var entries = new[]
-        {
-            new NativeSystemInfo.GpuDriverEntry("AMD Radeon(TM) Graphics", "32.0.1000.1"),
-            new NativeSystemInfo.GpuDriverEntry("NVIDIA GeForce RTX 4080", "32.0.15.6636"),
-            new NativeSystemInfo.GpuDriverEntry("Microsoft Basic Display Adapter", "10.0.1.0"),
-        };
-
-        Assert.Equal("32.0.15.6636", NativeSystemInfo.SelectPrimaryGpuDriver(entries));
-        Assert.Equal("32.0.15.6636", NativeSystemInfo.MatchGpuDriver(entries, "NVIDIA GeForce RTX 4080"));
-        Assert.Equal("32.0.1000.1", NativeSystemInfo.MatchGpuDriver(entries, "AMD Radeon(TM) Graphics (TM)"));
-        Assert.Null(NativeSystemInfo.MatchGpuDriver(entries, "Microsoft Basic Display Adapter"));
-    }
-
-    [Fact]
     public void NativeSystemInfo_reads_live_memory_os_and_cpu()
     {
         var mem = NativeSystemInfo.ReadMemoryStatus();

@@ -65,4 +65,61 @@ public class UpdateRegressionTests
         };
         Assert.Null(UpdateRegression.Check(list, list[0]));
     }
+
+    [Fact]
+    public void PickPrimaryDriver_escolhe_rx_sobre_radeon_integrada()
+    {
+        var adapters = new (string Name, string? Version)[]
+        {
+            ("AMD Radeon(TM) Graphics", "32.0.1000.1"),
+            ("AMD Radeon RX 9070 XT", "32.0.2100.5"),
+        };
+        Assert.Equal("32.0.2100.5", UpdateRegression.PickPrimaryDriver(adapters));
+
+        var reverse = new (string Name, string? Version)[]
+        {
+            ("AMD Radeon RX 9070 XT", "32.0.2100.5"),
+            ("AMD Radeon(TM) Graphics", "32.0.1000.1"),
+        };
+        Assert.Equal("32.0.2100.5", UpdateRegression.PickPrimaryDriver(reverse));
+    }
+
+    [Fact]
+    public void PickPrimaryDriver_nvidia_nao_perde_para_intel_arc_integrada_depois()
+    {
+        var adapters = new (string Name, string? Version)[]
+        {
+            ("NVIDIA GeForce RTX 4080", "32.0.15.6636"),
+            ("Intel(R) Arc(TM) Graphics", "32.0.101.6078"),
+        };
+        Assert.Equal("32.0.15.6636", UpdateRegression.PickPrimaryDriver(adapters));
+
+        // Arc ainda vence integrada comum e primeira dedicada vence outra dedicada.
+        var arcOverUhd = new (string Name, string? Version)[]
+        {
+            ("Intel(R) UHD Graphics 770", "31.0.101.5186"),
+            ("Intel(R) Arc(TM) A770", "32.0.101.6078"),
+        };
+        Assert.Equal("32.0.101.6078", UpdateRegression.PickPrimaryDriver(arcOverUhd));
+
+        var twoDedicated = new (string Name, string? Version)[]
+        {
+            ("NVIDIA GeForce RTX 4080", "32.0.15.6636"),
+            ("AMD Radeon RX 9070 XT", "32.0.2100.5"),
+        };
+        Assert.Equal("32.0.15.6636", UpdateRegression.PickPrimaryDriver(twoDedicated));
+    }
+
+    [Fact]
+    public void PickPrimaryDriver_ignora_microsoft_basic_versao_vazia_e_lista_vazia()
+    {
+        var onlyBasic = new (string Name, string? Version)[]
+        {
+            ("Microsoft Basic Display Adapter", "10.0.26100.1"),
+            ("NVIDIA GeForce RTX 4080", "   "),
+            ("AMD Radeon RX 9070 XT", null),
+        };
+        Assert.Null(UpdateRegression.PickPrimaryDriver(onlyBasic));
+        Assert.Null(UpdateRegression.PickPrimaryDriver(Array.Empty<(string Name, string? Version)>()));
+    }
 }

@@ -44,25 +44,40 @@ public static class UpdateRegression
     private static string? _driverCache;
     private static DateTime _driverAt;
 
+    /// <summary>Escolhe a versão do driver da GPU principal dentre os adaptadores conectados.</summary>
+    internal static string? PickPrimaryDriver(IEnumerable<(string Name, string? Version)> adapters)
+    {
+        string? best = null;
+        int bestRank = -1;
+        foreach (var (rawName, version) in adapters)
+        {
+            if (string.IsNullOrWhiteSpace(version)) continue;
+            string name = rawName ?? "";
+            if (name.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)) continue;
+
+            // Dedicada (NVIDIA ou Radeon RX) que aparecer primeiro vence; Arc só vence integradas/demais.
+            int rank = name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+                       || name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)
+                ? 2
+                : name.Contains("Arc", StringComparison.OrdinalIgnoreCase)
+                    ? 1
+                    : 0;
+
+            if (rank > bestRank)
+            {
+                bestRank = rank;
+                best = version;
+            }
+        }
+        return best;
+    }
+
     private static string? GpuDriverVersion()
     {
         if (_driverCache != null && DateTime.Now - _driverAt < TimeSpan.FromMinutes(10)) return _driverCache;
-        if (Infrastructure.NativeSystemInfo.FindPrimaryGpuDriverVersion() is { Length: > 0 } regVer)
-        {
-            _driverCache = regVer;
-            _driverAt = DateTime.Now;
-            return _driverCache;
-        }
-        string? best = null;
-        foreach (var row in Infrastructure.Wmi.Query("regressão", "SELECT DriverVersion, AdapterRAM, Name FROM Win32_VideoController",
-                     o => (Name: o.RawStr("Name") ?? "", Ver: o.RawStr("DriverVersion"))))
-        {
-            if (row.Name.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)) continue;
-            // GPU dedicada primeiro: NVIDIA/AMD/Arc antes da integrada.
-            if (best == null || row.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) || row.Name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase) || row.Name.Contains("Arc", StringComparison.OrdinalIgnoreCase))
-                best = row.Ver;
-        }
-        _driverCache = best;
+        var adapters = Infrastructure.Wmi.Query("regressão", "SELECT DriverVersion, Name FROM Win32_VideoController",
+            o => (Name: o.RawStr("Name") ?? "", Version: o.RawStr("DriverVersion")));
+        _driverCache = PickPrimaryDriver(adapters);
         _driverAt = DateTime.Now;
         return _driverCache;
     }
