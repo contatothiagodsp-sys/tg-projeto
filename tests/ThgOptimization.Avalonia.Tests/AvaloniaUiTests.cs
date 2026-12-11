@@ -402,6 +402,17 @@ public sealed class AvaloniaUiTests
 
         gpuClock.Update(2805f, 300f, 2850f);
         Assert.Equal("2805 MHz", vm.FilteredSensors[0].Value);
+
+        page.FindControl<Button>("ChipSenTemp")!.Command!.Execute("Temperature");
+        Dispatcher.UIThread.RunJobs();
+        Assert.Contains("Active", page.FindControl<Button>("ChipSenTemp")!.Classes);
+        Assert.DoesNotContain("Active", page.FindControl<Button>("ChipSenAll")!.Classes);
+
+        Assert.NotNull(page.Info);
+        page.Info!.SpecQuery = "rx";
+        page.Info.SpecLookupCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.StartsWith("Digite o nome da placa", page.FindControl<SelectableTextBlock>("TxtSpecResult")!.Text);
     }
 
     [AvaloniaFact]

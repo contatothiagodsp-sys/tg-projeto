@@ -46,7 +46,16 @@ public partial class HardwareViewModel : ObservableObject
     private SensorType? _appliedCategory;
 
     [ObservableProperty] private string _searchText = "";
-    [ObservableProperty] private SensorType? _selectedCategory;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAll), nameof(IsTemp), nameof(IsClock), nameof(IsLoad), nameof(IsPower), nameof(IsFan))]
+    private SensorType? _selectedCategory;
+
+    public bool IsAll => SelectedCategory == null;
+    public bool IsTemp => SelectedCategory == SensorType.Temperature;
+    public bool IsClock => SelectedCategory == SensorType.Clock;
+    public bool IsLoad => SelectedCategory == SensorType.Load;
+    public bool IsPower => SelectedCategory == SensorType.Power;
+    public bool IsFan => SelectedCategory == SensorType.Fan;
     [ObservableProperty] private int _totalSensorsCount;
     [ObservableProperty] private string _sensorCountText = "0 sensores visíveis";
     [ObservableProperty] private string _fanCurveText = "30:25, 50:40, 65:60, 75:80, 85:100";
@@ -93,7 +102,7 @@ public partial class HardwareViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void SetCategory(string? category)
+    private void SelectCategory(string? category)
     {
         SelectedCategory = category switch
         {

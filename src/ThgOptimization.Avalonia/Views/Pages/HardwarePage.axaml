@@ -5,6 +5,48 @@
              xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
              x:Class="ThgOptimization.Views.Pages.HardwarePage"
              x:DataType="vm:HardwareViewModel">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.InfoGroup">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </UserControl.Styles>
+    <UserControl.Resources>
+        <DataTemplate x:Key="InfoLineTemplate" x:DataType="vm:InfoLine">
+            <TextBlock Text="{Binding Text}" Margin="{Binding Indent}" TextWrapping="Wrap"
+                       Classes.InfoGroup="{Binding IsGroup}"
+                       Classes.Muted="{Binding IsItem}"
+                       Classes.SectionTitle="{Binding IsSection}" />
+        </DataTemplate>
+        <DataTemplate x:Key="InfoCardTemplate" x:DataType="vm:InfoCard">
+            <Border Classes="TweakCard" Padding="14,12">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="{Binding Header}" FontWeight="Bold" Classes="ToneText AccentText" Margin="0,0,0,4" TextWrapping="Wrap" />
+                    <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource InfoLineTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="4" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="HealthRowTemplate" x:DataType="vm:HealthRow">
+            <Border Classes="TweakCard" Padding="14,10">
+                <StackPanel Spacing="4">
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Classes="Pill" Margin="0,0,8,0"
+                                Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsWarn}" Classes.Bad="{Binding IsBad}">
+                            <TextBlock Text="{Binding Verdict}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText"
+                                       Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsWarn}" Classes.Bad="{Binding IsBad}" />
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </Grid>
+                    <TextBlock Text="{Binding Reasons}" Classes="Muted" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
     <ScrollViewer x:Name="PageScroll"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
@@ -29,12 +71,12 @@
                 <StackPanel Spacing="12">
                     <StackPanel Spacing="8">
                         <WrapPanel Orientation="Horizontal">
-                            <Button x:Name="ChipSenAll" Classes="FilterChip Active" Content="Tudo" Margin="0,0,6,6" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenTemp" Classes="FilterChip" Content="Temperatura" Margin="0,0,6,6" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenClock" Classes="FilterChip" Content="Clock" Margin="0,0,6,6" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenLoad" Classes="FilterChip" Content="Uso" Margin="0,0,6,6" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenPower" Classes="FilterChip" Content="Energia" Margin="0,0,6,6" Click="SensorCat_Click" />
-                            <Button x:Name="ChipSenFan" Classes="FilterChip" Content="Ventoinha" Margin="0,0,6,6" Click="SensorCat_Click" />
+                            <Button x:Name="ChipSenAll" Classes="FilterChip" Classes.Active="{CompiledBinding IsAll}" Content="Tudo" Margin="0,0,6,6" Command="{CompiledBinding SelectCategoryCommand}" CommandParameter="" />
+                            <Button x:Name="ChipSenTemp" Classes="FilterChip" Classes.Active="{CompiledBinding IsTemp}" Content="Temperatura" Margin="0,0,6,6" Command="{CompiledBinding SelectCategoryCommand}" CommandParameter="Temperature" />
+                            <Button x:Name="ChipSenClock" Classes="FilterChip" Classes.Active="{CompiledBinding IsClock}" Content="Clock" Margin="0,0,6,6" Command="{CompiledBinding SelectCategoryCommand}" CommandParameter="Clock" />
+                            <Button x:Name="ChipSenLoad" Classes="FilterChip" Classes.Active="{CompiledBinding IsLoad}" Content="Uso" Margin="0,0,6,6" Command="{CompiledBinding SelectCategoryCommand}" CommandParameter="Load" />
+                            <Button x:Name="ChipSenPower" Classes="FilterChip" Classes.Active="{CompiledBinding IsPower}" Content="Energia" Margin="0,0,6,6" Command="{CompiledBinding SelectCategoryCommand}" CommandParameter="Power" />
+                            <Button x:Name="ChipSenFan" Classes="FilterChip" Classes.Active="{CompiledBinding IsFan}" Content="Ventoinha" Margin="0,0,6,6" Command="{CompiledBinding SelectCategoryCommand}" CommandParameter="Fan" />
                         </WrapPanel>
                         <Grid ColumnDefinitions="*,Auto">
                             <TextBox x:Name="TxtSensorSearch" Text="{CompiledBinding SearchText, Mode=TwoWay}" Margin="0,0,12,0" PlaceholderText="Filtrar sensor ou componente…" />
@@ -83,52 +125,101 @@
                 </StackPanel>
             </Border>
 
-            <Border x:Name="PanelSystem" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelSystem" Classes="Card" IsVisible="False" x:DataType="vm:HardwareInfoViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="Inventário do sistema (SMBIOS / Registro / Win32)" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar" Click="BtnRefreshSystem_Click" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Atualizar" Command="{Binding RefreshSystemCommand}" />
                     </Grid>
                     <Grid x:Name="SystemList" ColumnDefinitions="*,*">
-                        <StackPanel x:Name="SystemColLeft" Grid.Column="0" Spacing="12" Margin="0,0,6,0" />
-                        <StackPanel x:Name="SystemColRight" Grid.Column="1" Spacing="12" Margin="6,0,0,0" />
+                        <ItemsControl x:Name="SystemColLeft" Grid.Column="0" Margin="0,0,6,0"
+                                      ItemsSource="{Binding SystemLeft}" ItemTemplate="{StaticResource InfoCardTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="12" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                        <ItemsControl x:Name="SystemColRight" Grid.Column="1" Margin="6,0,0,0"
+                                      ItemsSource="{Binding SystemRight}" ItemTemplate="{StaticResource InfoCardTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="12" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <Border x:Name="PanelGpu" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelGpu" Classes="Card" IsVisible="False" x:DataType="vm:HardwareInfoViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="Adaptadores gráficos e drivers" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" Classes="Primary" Content="Limpeza cirúrgica (DDU)" Click="BtnOpenDdu_Click" />
+                        <Button Grid.Column="1" Classes="Primary" Content="Limpeza cirúrgica (DDU)" Command="{Binding OpenDduCommand}" />
                     </Grid>
-                    <StackPanel x:Name="GpuList" Spacing="10" />
+                    <TextBlock Text="Nenhuma GPU detectada ainda." Classes="Muted" IsVisible="{Binding NoGpus}" />
+                    <ItemsControl x:Name="GpuList" ItemsSource="{Binding Gpus}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="10" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:GpuCard">
+                                <Border Classes="TweakCard" Padding="16,12">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                            <Border Grid.Column="1" Classes="Pill AccentPill" Margin="8,0,0,0">
+                                                <TextBlock Text="{Binding Vendor}" Classes="ToneText AccentText" FontSize="10.5" FontWeight="SemiBold" />
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock Text="{Binding Subtitle}" Classes="Muted" TextWrapping="Wrap" IsVisible="{Binding HasSubtitle}" />
+                                        <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource InfoLineTemplate}" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <TextBlock Text="COMPARAR COM OUTRA PLACA" Classes="SectionTitle" Margin="0,6,0,0" />
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBox x:Name="TxtSpecQuery" PlaceholderText="Nome da placa (ex.: RTX 4070 Super, RX 9070 XT)" Margin="0,0,8,0" />
-                        <Button Grid.Column="1" x:Name="BtnSpecLookup" Classes="Subtle" Content="Procurar" Click="BtnSpecLookup_Click" />
+                        <TextBox x:Name="TxtSpecQuery" Text="{Binding SpecQuery}" PlaceholderText="Nome da placa (ex.: RTX 4070 Super, RX 9070 XT)" Margin="0,0,8,0" />
+                        <Button Grid.Column="1" x:Name="BtnSpecLookup" Classes="Subtle" Content="Procurar" Command="{Binding SpecLookupCommand}" />
                     </Grid>
-                    <SelectableTextBlock x:Name="TxtSpecResult" TextWrapping="Wrap" FontSize="12.5" />
+                    <SelectableTextBlock x:Name="TxtSpecResult" Text="{Binding SpecResult}" TextWrapping="Wrap" FontSize="12.5" />
                 </StackPanel>
             </Border>
 
-            <Border x:Name="PanelDisks" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelDisks" Classes="Card" IsVisible="False" x:DataType="vm:HardwareInfoViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="Saúde S.M.A.R.T. direta (NVMe Log Page 0x02) e energia/bateria" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" Classes="Subtle" Content="Ler agora" Click="BtnRefreshDisks_Click" />
+                        <Button Grid.Column="1" Classes="Subtle" Content="Ler agora" Command="{Binding RefreshDisksCommand}" IsEnabled="{Binding !ReadingDisks}" />
                     </Grid>
-                    <StackPanel x:Name="DisksList" Spacing="8" />
+                    <ItemsControl x:Name="DisksList" ItemsSource="{Binding Disks}" ItemTemplate="{StaticResource HealthRowTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="8" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 
-            <Border x:Name="PanelNet" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelNet" Classes="Card" IsVisible="False" x:DataType="vm:HardwareInfoViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock x:Name="TxtNetStatus" Text="Teste de ping, jitter, bufferbloat e perda de pacotes" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" x:Name="BtnRunNet" Classes="Primary" Content="Testar conexão" Click="BtnRunNet_Click" />
+                        <TextBlock x:Name="TxtNetStatus" Text="{Binding NetStatus}" Classes="SectionTitle" VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="Wrap" />
+                        <Button Grid.Column="1" x:Name="BtnRunNet" Classes="Primary" Content="Testar conexão" Command="{Binding RunNetworkCommand}" IsEnabled="{Binding !TestingNet}" />
                     </Grid>
-                    <StackPanel x:Name="NetList" Spacing="8" />
+                    <ItemsControl x:Name="NetList" ItemsSource="{Binding Network}" ItemTemplate="{StaticResource HealthRowTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="8" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
 
                     <StackPanel x:Name="PanelNetExtra" Spacing="10" Margin="0,8,0,0" x:DataType="vm:NetViewModel">
                         <Grid ColumnDefinitions="*,Auto">
