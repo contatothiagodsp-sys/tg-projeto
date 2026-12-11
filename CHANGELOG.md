@@ -2,10 +2,10 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
-## [Não publicado]
+## [3.2.0] - 2026-12-11
+Publicada direto na versão estável; validação em uso real pelo docs/roteiro-validacao-3.2.0.md.
 
 ### Modernização (Fase 5)
-Na `main`, sem versão nova e sem teste num PC real.
 
 - **Avalonia 12.2.1** (era 11.2.5), com SkiaSharp 3 e o novo motor de texto HarfBuzz; injeção de dependência 10.0. A janela principal usa a nova decoração só com borda, e a janela maximizada deixa de ganhar 7 px fixos de margem (o Avalonia 12 corrigiu a borda). Telas LCD desenham o texto pela API nova do SkiaSharp. Testes de tela passaram para o xUnit 3.
 - **Agente:** crate `windows` 0.62.2 (era 0.58). Antes de rodar qualquer comando, o agente elevado confere o formato de cada parte do pedido: nome do comando e dos argumentos só com letras, números e hífen, no máximo 16 argumentos, valores de até 256 caracteres e sem caracteres de controle.
@@ -18,7 +18,6 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Medição:** o `medir.yml` soma a memória do agente (ThgAgent.exe) à do app, mede também a 2.4.0 compilada do git como régua fixa e mostra cada versão contra as metas (80 MB parado, primeira pintura abaixo de 1,5 s). O app passa a registrar a primeira pintura, que o script procurava e nunca encontrava. Estudo de Native AOT em `docs/estudo-native-aot.md`.
 
 ### Testes completos de volta: stress de GPU, benchmarks e teste por núcleo
-Na `main`, sem versão nova e sem teste num PC real.
 
 - **Stress de GPU de volta:** a carga de pelos da 2.4.0 (estilo FurMark), agora num processo separado. Se o driver de vídeo cair, só ele fecha, o app continua e o teste sai REPROVADO. Corte a 88 °C na GPU; sem leitura de temperatura, no máximo 5 min.
 - **Tela de Stress nova:** CPU, RAM e GPU juntos ou separados, fração da RAM, duração, gráfico de temperatura, registro, resumo com veredito e relatório de throttling (térmico, limite de potência ou outro). O botão Validar EXPO/XMP roda só a RAM por 30 min.
@@ -26,7 +25,6 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Benchmarks de volta:** render de CPU multi e single, CPU de jogo (simulação) e cena de jogo na GPU, com histórico, comparação com a nota anterior e a melhor, referência de PCs com a mesma peça e cartão PNG para compartilhar.
 
 ### Medir e diagnosticar (Fase 2)
-Na `main`, sem versão nova e sem teste num PC real.
 
 - **Por que meu PC travou? (`Testes › Diagnóstico`):** lê 30 dias do registro do Windows (desligamento inesperado, tela azul, erros WHEA e quedas do driver de vídeo) e os minidumps, junta os eventos de cada queda e explica a causa provável em português, com o que fazer. Se um driver novo ou um ajuste automático veio pouco antes das quedas, o relatório aponta.
 - **Depois de atualizar o driver de vídeo:** guarda uma medição de referência com a versão do driver. Quando a versão muda, avisa, mede de novo e compara, junto com o 1% low dos jogos antes e depois da troca.
@@ -38,7 +36,6 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Iniciar jogo pela biblioteca (`Jogos › Biblioteca › Jogar…`):** perfil por jogo com modo de janela, resolução, taxa, argumentos, placa de vídeo dedicada, sem otimização de tela cheia e plano de desempenho, desfeito ao fechar o jogo. Na Steam, o app mostra a linha para colar nas Opções de inicialização, que só o próprio Steam grava com segurança.
 
 ### Ajustes e rede (Fase 4)
-Na `main`, sem versão nova e sem teste num PC real.
 
 - **Rede (`Hardware › Rede & Latência`):** tempo até datacenters onde ficam servidores de jogos, comparação de servidores DNS com troca e volta ao DNS anterior, e prioridade dos jogos na rede (QoS DSCP 46).
 - **Placa de vídeo:** linha de resumo (chip, arquitetura, processo, memória, fabricante da placa) e busca da ficha de outra placa pelo nome (shaders, ROPs, TMUs, clocks, TFLOPS, memória, consumo e recursos da arquitetura).
@@ -51,7 +48,7 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Menu da bandeja:** "Ir para" cada área do app, alertas liga/desliga, e a dica do ícone mostra as temperaturas e se o GAME BOOST está ligado.
 
 ### Overclock com travas (Fase 3)
-Na `main`, sem versão nova. Só o teste de VRAM rodou num PC real (RX 9070 XT, 6,25 GB, 0 erros); nada foi aplicado numa placa NVIDIA.
+Só o teste de VRAM rodou num PC real (RX 9070 XT, 6,25 GB, 0 erros); nada foi aplicado numa placa NVIDIA.
 
 - **Nova aba `Testes › Overclock`:** limite de energia e teto de clock da placa NVIDIA (NVML oficial), aplicados como tudo ou nada: o que o driver não confirmar na leitura de volta é desfeito na hora. Aviso de risco na primeira vez em cada placa. Depois de aplicar, "Manter este ajuste?" por 20 s: sem resposta, volta ao anterior. Botão para voltar ao padrão de fábrica.
 - **Perfis:** 5 posições, e o perfil 1 pode ser aplicado ao abrir o app. Se o PC travou ou o driver de vídeo caiu depois do último ajuste, ele não é aplicado e a opção desliga sozinha.

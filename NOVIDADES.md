@@ -1,3 +1,14 @@
+## tHg Optimization 3.2.0
+
+**Testes completos de GPU e CPU, diagnóstico de travamentos, overclock com travas, rede e modernização completa (3.2.0)**
+- **Testes completos de volta (`Testes`):** stress separado de CPU, RAM e GPU (em processo isolado para proteger o app), validador de EXPO/XMP, teste por núcleo para ajuste de Curve Optimizer, benchmarks de CPU e GPU com histórico, comparação com PCs parecidos e cartão PNG para compartilhar.
+- **Medir e comparar jogos (`Jogos`):** Performance Lab A/B com teste estatístico, gargalo ao vivo segundo a segundo com exportação em CSV, latência do clique à tela no PresentMon, tendência de 1% low com gráfico, relatório HTML de sessão e opção **Jogar…** por loja com perfil restaurado ao fechar.
+- **Por que meu PC travou? e suporte (`Testes › Diagnóstico`):** cruza 30 dias de eventos de queda, telas azuis, WHEA, reinícios de driver e minidumps em português, acompanha variações após trocar o driver de vídeo e gera relatório do sistema e pacote de diagnóstico sem dados pessoais.
+- **Overclock com travas e teste de VRAM (`Testes › Overclock`):** limite de energia e teto de clock para placas NVIDIA com confirmação em 20 s, 5 perfis com proteção após falha e verificador de estabilidade; teste dedicado de VRAM (validado em RX 9070 XT com 6,25 GB e 0 erros), guia de BIOS e ajuste experimental de clock de GPU travado por padrão.
+- **Rede, TURBO, GPU e Razer (`Meu PC`, `Otimizar`, `Periféricos`):** medição de ping para datacenters de jogos, comparador e troca de DNS com retorno ao anterior, QoS de rede, ajuste de taxa de atualização/VRR/HDR e guias (X3D, HAGS, RAM, timer e BIOS) no TURBO, ficha técnica de placas de vídeo, aba Competitivo com perfis NVIDIA e suporte a Razer Chroma no RGB.
+- **Dia a dia e bandeja:** alertas em segundo plano para temperatura alta e saúde de disco/bateria, assistente na primeira instalação, exportação/importação de preferências e menu completo no ícone da bandeja.
+- **Interface modernizada e base nativa mais robusta:** migração para Avalonia 12 e SkiaSharp 3 com separação completa em modelos de tela, leitura de sistema e hardware sem depender do WMI para dados básicos, WMI centralizado com tempo limite, carregamento de GPU isolado fora da abertura e limite de cache gráfico do Skia para manter o consumo controlado mesmo com todas as novas funções.
+
 ## tHg Optimization 3.1.2
 
 **Interface corrigida, sem cortes no fim das listas e visual uniforme (3.1.2)**
