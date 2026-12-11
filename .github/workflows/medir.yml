@@ -12,6 +12,11 @@ on:
     branches-ignore: [main]
     paths: ['.github/workflows/medir.yml']
   workflow_dispatch:
+    inputs:
+      commits:
+        description: 'Commits extras para medir junto (hashes separados por espaço), para achar qual mudança pesou'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ permissions:
 jobs:
   medir:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -49,6 +54,21 @@ jobs:
           git worktree add fixa-src 924264c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish fixa-src/tHgOptimization.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o fixa -nologo
+
+      # Commits pedidos à mão (workflow_dispatch). Só a interface; o agente não abre nesta máquina.
+      - name: Compilar os commits extras
+        if: ${{ inputs.commits != '' }}
+        shell: pwsh
+        env:
+          COMMITS: ${{ inputs.commits }}
+        run: |
+          foreach ($c in ($env:COMMITS -split '\s+' | Where-Object { $_ })) {
+            if ($c -notmatch '^[0-9a-f]{7,40}$') { throw "Commit inválido: $c" }
+            git worktree add "x-$c" $c
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet publish "x-$c/src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o "extra/$c" -nologo
+            if ($LASTEXITCODE -ne 0) { Write-Host "::warning::$c não compilou" }
+          }
 
       - name: Baixar a última release
         shell: pwsh
@@ -118,7 +138,12 @@ jobs:
           Medir 'aquecimento-base' $base 0 15 5
           Medir 'aquecimento-novo' $novo 0 15 5
           if ($fixa) { Medir 'aquecimento-fixa' $fixa 0 15 5 }
-          foreach ($r in 1..3) { Medir 'base' $base $r; Medir 'novo' $novo $r; if ($fixa) { Medir 'fixa' $fixa $r } }
+          $extras = @(Get-ChildItem extra -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'tHgOptimization.exe') })
+          foreach ($x in $extras) { Medir "aquecimento-$($x.Name)" (Join-Path $x.FullName 'tHgOptimization.exe') 0 15 5 }
+          foreach ($r in 1..3) {
+            Medir 'base' $base $r; Medir 'novo' $novo $r; if ($fixa) { Medir 'fixa' $fixa $r }
+            foreach ($x in $extras) { Medir "c-$($x.Name)" (Join-Path $x.FullName 'tHgOptimization.exe') $r }
+          }
           # Média das 3 rodadas contra as metas. App + agentes, memória privada.
           foreach ($k in $metas.Keys) {
             $m = $metas[$k]
