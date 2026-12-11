@@ -92,9 +92,6 @@ Ordem sugerida: do que só lê e não altera o sistema até o que mexe em hardwa
 
 ## Como voltar para a 3.1.3
 
-> [!NOTE]
-> **Não existe uma release fixa separada para a `3.1.3` no GitHub**: a versão `3.1.3` existia apenas na tag flutuante `latest`, que foi substituída ao publicar a `3.2.0`. As únicas releases fixas antigas mantidas no GitHub são `v3.0.1` e `v3.0.0`.
-
-Se precisar voltar exatamente para a `3.1.3`, existem duas opções:
-1. **Recompilar localmente** a partir do commit `4fe1289` (`git checkout 4fe1289`) e publicar/instalar; ou
-2. **Baixar uma release fixa anterior** (`v3.0.1` ou `v3.0.0`) na página de Releases do repositório caso queira apenas um instalador pronto antigo (lembrando de desfazer os ajustes antes na Central de Restauração).
+Se precisar voltar exatamente para a `3.1.3`:
+1. Antes de desinstalar ou instalar por cima, abra **Otimizar › Restaurar** e clique em **Desfazer tudo** para devolver os ajustes ao original.
+2. Baixe o instalador ou o pacote portátil na release fixa da **`v3.1.3`**: [tHg Optimization v3.1.3](https://github.com/contatothiagodsp-sys/tg-projeto/releases/tag/v3.1.3) (ou escolha outra release fixa anterior, como `v3.0.1` ou `v3.0.0`, na página de Releases do repositório).
