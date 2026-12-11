@@ -542,6 +542,46 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public void DashPage_binds_boost_telemetry_and_navigation_commands()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var settings = new AppSettings { AutoGameMode = false };
+        var navigated = new List<string>();
+        var ctx = new AppSessionContext
+        {
+            Settings = settings,
+            Monitor = monitor,
+            Frames = frames,
+            ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
+            InfoAsync = (_, _) => Task.CompletedTask,
+            Toast = (_, _) => { },
+            NavigateTo = target => navigated.Add(target),
+            RefreshDashboard = () => { },
+            CheckUpdateManualAsync = () => Task.CompletedTask,
+            ToggleOverlay = () => { },
+            ToggleBoostAsync = () => Task.CompletedTask,
+        };
+        var page = new DashPage(ctx);
+        Assert.NotNull(page.Dash);
+
+        var btnBoost = page.FindControl<Button>("BtnBoost")!;
+        Assert.Equal("ATIVAR GAME BOOST", btnBoost.Content);
+        Assert.Equal("DESLIGADO", page.FindControl<TextBlock>("TxtBoostState")!.Text);
+
+        settings.AutoGameMode = true;
+        page.OnTick();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal("DESLIGAR GAME BOOST", btnBoost.Content);
+        Assert.Equal("ATIVO", page.FindControl<TextBlock>("TxtBoostState")!.Text);
+        Assert.Contains("Danger", btnBoost.Classes);
+        Assert.Contains("Active", page.FindControl<Border>("HeroBoostCard")!.Classes);
+
+        page.Dash!.NavigateCommand.Execute("Optimize:Turbo");
+        Assert.Equal(new[] { "Optimize:Turbo" }, navigated);
+    }
+
+    [AvaloniaFact]
     public void All_seven_pages_move_padding_off_root_ScrollViewer_and_disable_horizontal_scroll()
     {
         using var monitor = new SensorMonitor();
