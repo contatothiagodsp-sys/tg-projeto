@@ -1,0 +1,19 @@
+// Funções e tipos nativos gerados pelo CsWin32 (Microsoft.Windows.CsWin32) a partir dos metadados oficiais do Windows.
+// Declaração nova entra aqui, não como [DllImport] escrito à mão. Ficam à mão só as funções fora dos metadados
+// (não documentadas, como os overlays de energia) e as bibliotecas de terceiros (NVML, ADLX e afins).
+// O teste NativeInteropTests conta os [DllImport] manuais: o número só pode cair.
+
+// Plano de energia (PowerApi)
+PowerGetActiveScheme
+PowerSetActiveScheme
+PowerDuplicateScheme
+PowerReadACValueIndex
+PowerReadDCValueIndex
+PowerWriteACValueIndex
+PowerWriteDCValueIndex
+PowerEnumerate
+PowerReadFriendlyName
+CallNtPowerInformation
+SYSTEM_POWER_CAPABILITIES
+SHLoadIndirectString
+LocalFree

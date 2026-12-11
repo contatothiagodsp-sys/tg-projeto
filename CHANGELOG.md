@@ -9,6 +9,7 @@ Na `main`, sem versão nova e sem teste num PC real.
 
 - **Avalonia 12.2.1** (era 11.2.5), com SkiaSharp 3 e o novo motor de texto HarfBuzz; injeção de dependência 10.0. A janela principal usa a nova decoração só com borda, e a janela maximizada deixa de ganhar 7 px fixos de margem (o Avalonia 12 corrigiu a borda). Telas LCD desenham o texto pela API nova do SkiaSharp. Testes de tela passaram para o xUnit 3.
 - **Agente:** crate `windows` 0.62.2 (era 0.58). Antes de rodar qualquer comando, o agente elevado confere o formato de cada parte do pedido: nome do comando e dos argumentos só com letras, números e hífen, no máximo 16 argumentos, valores de até 256 caracteres e sem caracteres de controle.
+- **CsWin32:** as declarações nativas passam a ser geradas dos metadados oficiais do Windows (`NativeMethods.txt`). O plano de energia foi o primeiro grupo migrado (12 funções), e o Modern Standby agora lê o campo `AoAc` da estrutura oficial em vez de um byte contado à mão. Um teste impede que o número de declarações escritas à mão volte a crescer (216 hoje).
 
 ### Testes completos de volta: stress de GPU, benchmarks e teste por núcleo
 Na `main`, sem versão nova e sem teste num PC real.

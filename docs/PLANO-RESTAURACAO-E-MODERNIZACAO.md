@@ -245,7 +245,7 @@ Feito em 2026-12-10, sem subir a versão. Tela em `Testes › Overclock` (`OcVie
 ### Fase 5: Modernização (4.0.0, contínua)
 - [x] Avalonia 12.x e DI 10.x. Avalonia 12.2.1, SkiaSharp 3.119, HarfBuzz, DI 10.0.16; testes de tela em xUnit 3. Janela maximizada sem conferência visual.
 - [ ] ViewModel em todas as páginas; code-behind só para o que é visual.
-- [ ] CsWin32 no lugar dos `DllImport` manuais; WMI por chamadas nativas.
+- [~] CsWin32 no lugar dos `DllImport` manuais; WMI por chamadas nativas. Base pronta (`NativeMethods.txt`) e plano de energia migrado; teto de 216 declarações à mão em `NativeInteropTests`, que só pode cair. Falta o resto (NVML e ADLX ficam à mão: não estão nos metadados) e o WMI.
 - [~] Token por sessão no agente; crate `windows` atualizada. Feito: `windows` 0.62.2 e validação de formato e tamanho de cada argumento. Token ficou de fora: quem ele barraria é um programa do mesmo usuário, que lê o arquivo do token ou a memória do app; não soma à conferência do caminho do cliente.
 - [ ] Estudo de Native AOT quando o WMI e o TraceEvent estiverem isolados.
 - [ ] `medir.yml` medindo o agente e comparando com uma versão fixa; meta de 80 MB e menos de 1,5 s.
