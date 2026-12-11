@@ -3,6 +3,10 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Win32.SafeHandles;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Security.Cryptography;
+using Windows.Win32.Security.WinTrust;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -71,87 +75,77 @@ public static partial class BinaryTrust
     private static int VerifyWinTrustCore(string path, bool cacheOnlyRevocation, SafeFileHandle? heldHandle, bool extractSigner, out SignerIdentity? signer)
     {
         signer = null;
-        const uint WtdUiNone = 2;
-        const uint WtdRevokeWholeChain = 1;
-        const uint WtdChoiceFile = 1;
-        const uint WtdStateVerify = 1;
-        const uint WtdStateClose = 2;
         const uint WtdRevocationCheckChain = 0x40;
         const uint WtdCacheOnlyUrlRetrieval = 0x1000;
 
-        int Invoke(uint flags, out SignerIdentity? extracted)
+        static unsafe int Invoke(string filePath, SafeFileHandle? held, bool wantSigner, uint flags, out SignerIdentity? extracted)
         {
             extracted = null;
             bool closeHandle = false;
-            SafeFileHandle? handleToUse = heldHandle;
-            if (handleToUse != null && !handleToUse.IsInvalid)
+            if (held != null && !held.IsInvalid)
             {
-                handleToUse.DangerousAddRef(ref closeHandle);
+                held.DangerousAddRef(ref closeHandle);
             }
-            IntPtr pFile = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
             try
             {
-                var file = new WINTRUST_FILE_INFO
+                fixed (char* pPath = filePath)
                 {
-                    cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>(),
-                    pcwszFilePath = path,
-                    hFile = closeHandle ? handleToUse!.DangerousGetHandle() : IntPtr.Zero,
-                    pgKnownSubject = IntPtr.Zero,
-                };
-                Marshal.StructureToPtr(file, pFile, false);
-                var data = new WINTRUST_DATA
-                {
-                    cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
-                    dwUIChoice = WtdUiNone,
-                    fdwRevocationChecks = WtdRevokeWholeChain,
-                    dwUnionChoice = WtdChoiceFile,
-                    pFile = pFile,
-                    dwStateAction = WtdStateVerify,
-                    dwProvFlags = flags,
-                };
-                var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
-                try
-                {
-                    int hr = WinVerifyTrust(new IntPtr(-1), action, ref data);
-                    if (hr == 0 && extractSigner && data.hWVTStateData != IntPtr.Zero)
-                        extracted = ExtractSignerFromStateData(data.hWVTStateData);
-                    return hr;
-                }
-                finally
-                {
-                    data.dwStateAction = WtdStateClose;
-                    WinVerifyTrust(new IntPtr(-1), action, ref data);
+                    var file = new WINTRUST_FILE_INFO
+                    {
+                        cbStruct = (uint)sizeof(WINTRUST_FILE_INFO),
+                        pcwszFilePath = pPath,
+                        hFile = closeHandle ? new HANDLE(held!.DangerousGetHandle()) : default,
+                        pgKnownSubject = null,
+                    };
+                    var data = new WINTRUST_DATA
+                    {
+                        cbStruct = (uint)sizeof(WINTRUST_DATA),
+                        dwUIChoice = WINTRUST_DATA_UICHOICE.WTD_UI_NONE,
+                        fdwRevocationChecks = WINTRUST_DATA_REVOCATION_CHECKS.WTD_REVOKE_WHOLECHAIN,
+                        dwUnionChoice = WINTRUST_DATA_UNION_CHOICE.WTD_CHOICE_FILE,
+                        Anonymous = { pFile = &file },
+                        dwStateAction = WINTRUST_DATA_STATE_ACTION.WTD_STATEACTION_VERIFY,
+                        dwProvFlags = (WINTRUST_DATA_PROVIDER_FLAGS)flags,
+                    };
+                    var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+                    try
+                    {
+                        int hr = PInvoke.WinVerifyTrust(new HWND(new IntPtr(-1)), &action, &data);
+                        if (hr == 0 && wantSigner && data.hWVTStateData != HANDLE.Null)
+                            extracted = ExtractSignerFromStateData(data.hWVTStateData);
+                        return hr;
+                    }
+                    finally
+                    {
+                        data.dwStateAction = WINTRUST_DATA_STATE_ACTION.WTD_STATEACTION_CLOSE;
+                        PInvoke.WinVerifyTrust(new HWND(new IntPtr(-1)), &action, &data);
+                    }
                 }
             }
             finally
             {
-                Marshal.DestroyStructure<WINTRUST_FILE_INFO>(pFile);
-                Marshal.FreeHGlobal(pFile);
-                if (closeHandle && handleToUse != null) handleToUse.DangerousRelease();
+                if (closeHandle && held != null) held.DangerousRelease();
             }
         }
 
         uint baseFlags = WtdRevocationCheckChain | (cacheOnlyRevocation ? WtdCacheOnlyUrlRetrieval : 0u);
-        int hr = Invoke(baseFlags, out signer);
+        int hr = Invoke(path, heldHandle, extractSigner, baseFlags, out signer);
         if (!cacheOnlyRevocation && (hr == CertERevocationFailure || hr == CryptERevocationOffline))
-            hr = Invoke(baseFlags | WtdCacheOnlyUrlRetrieval, out signer);
+            hr = Invoke(path, heldHandle, extractSigner, baseFlags | WtdCacheOnlyUrlRetrieval, out signer);
         return hr;
     }
 
-    private static SignerIdentity? ExtractSignerFromStateData(IntPtr stateData)
+    private static unsafe SignerIdentity? ExtractSignerFromStateData(HANDLE stateData)
     {
-        IntPtr provData = WTHelperProvDataFromStateData(stateData);
-        if (provData == IntPtr.Zero) return null;
-        IntPtr pSigner = WTHelperGetProvSignerFromChain(provData, 0, false, 0);
-        if (pSigner == IntPtr.Zero) return null;
-        IntPtr pProvCert = WTHelperGetProvCertFromChain(pSigner, 0);
-        if (pProvCert == IntPtr.Zero) return null;
-        var provCert = Marshal.PtrToStructure<CRYPT_PROVIDER_CERT>(pProvCert);
-        if (provCert.pCert == IntPtr.Zero) return null;
-        var certCtx = Marshal.PtrToStructure<CERT_CONTEXT>(provCert.pCert);
-        if (certCtx.pbCertEncoded == IntPtr.Zero || certCtx.cbCertEncoded <= 0 || certCtx.cbCertEncoded > 1024 * 1024) return null;
-        byte[] raw = new byte[certCtx.cbCertEncoded];
-        Marshal.Copy(certCtx.pbCertEncoded, raw, 0, raw.Length);
+        CRYPT_PROVIDER_DATA* provData = PInvoke.WTHelperProvDataFromStateData(stateData);
+        if (provData == null) return null;
+        CRYPT_PROVIDER_SGNR* pSigner = PInvoke.WTHelperGetProvSignerFromChain(provData, 0, false, 0);
+        if (pSigner == null) return null;
+        CRYPT_PROVIDER_CERT* pProvCert = PInvoke.WTHelperGetProvCertFromChain(pSigner, 0);
+        if (pProvCert == null || pProvCert->pCert == null) return null;
+        CERT_CONTEXT* certCtx = pProvCert->pCert;
+        if (certCtx->pbCertEncoded == null || certCtx->cbCertEncoded == 0 || certCtx->cbCertEncoded > 1024 * 1024) return null;
+        byte[] raw = new ReadOnlySpan<byte>(certCtx->pbCertEncoded, (int)certCtx->cbCertEncoded).ToArray();
         using var cert = X509CertificateLoader.LoadCertificate(raw);
         return new SignerIdentity(cert.Subject, KeyIdOf(cert));
     }
@@ -278,66 +272,6 @@ public static partial class BinaryTrust
               "Se o certificado do tHg mudou, baixe o instalador na página oficial."
             : $"O instalador novo está assinado por outro emissor ({theirs.Subject}): atualização recusada.");
     }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WINTRUST_FILE_INFO
-    {
-        public uint cbStruct;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pcwszFilePath;
-        public IntPtr hFile;
-        public IntPtr pgKnownSubject;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WINTRUST_DATA
-    {
-        public uint cbStruct;
-        public IntPtr pPolicyCallbackData;
-        public IntPtr pSIPClientData;
-        public uint dwUIChoice;
-        public uint fdwRevocationChecks;
-        public uint dwUnionChoice;
-        public IntPtr pFile;
-        public uint dwStateAction;
-        public IntPtr hWVTStateData;
-        public IntPtr pwszURLReference;
-        public uint dwProvFlags;
-        public uint dwUIContext;
-        public IntPtr pSignatureSettings;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CRYPT_PROVIDER_CERT
-    {
-        public uint cbStruct;
-        public IntPtr pCert;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CERT_CONTEXT
-    {
-        public uint dwCertEncodingType;
-        public IntPtr pbCertEncoded;
-        public int cbCertEncoded;
-        public IntPtr pCertInfo;
-        public IntPtr hCertStore;
-    }
-
-    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
-
-    [LibraryImport("wintrust.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial IntPtr WTHelperProvDataFromStateData(IntPtr hStateData);
-
-    [LibraryImport("wintrust.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial IntPtr WTHelperGetProvSignerFromChain(IntPtr pProvData, uint idxSigner, [MarshalAs(UnmanagedType.Bool)] bool fCounterSigner, uint idxCounterSigner);
-
-    [LibraryImport("wintrust.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial IntPtr WTHelperGetProvCertFromChain(IntPtr pSgnr, uint idxCert);
 }
 
 /// <summary>Falha transitória ao consultar revogação/estado Authenticode: não significa arquivo adulterado e não deve apagá-lo.</summary>

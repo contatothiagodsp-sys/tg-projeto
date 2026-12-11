@@ -1,4 +1,7 @@
-using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.System.LibraryLoader;
+using Windows.Win32.System.SystemServices;
+using Windows.Win32.System.Threading;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -7,56 +10,28 @@ namespace ThgOptimization.Infrastructure;
 /// </summary>
 public static class ProcessHardening
 {
-    private const uint LoadLibrarySearchApplicationDir = 0x00000200;
-    private const uint LoadLibrarySearchSystem32 = 0x00000800;
-    private const uint LoadLibrarySearchDefaultDirs = 0x00001000;
-
-    private const int ProcessExtensionPointDisablePolicy = 6;
-    private const int ProcessImageLoadPolicy = 10;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MitigationExtensionPointDisable
-    {
-        public uint Flags; // bit 0 = DisableExtensionPoints
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MitigationImageLoad
-    {
-        public uint Flags; // bit 0 = NoRemoteImages, bit 1 = NoLowMandatoryLabelImages, bit 2 = PreferSystem32Images
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetDefaultDllDirectories(uint directoryFlags);
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool SetDllDirectoryW(string lpPathName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessMitigationPolicy(int mitigationPolicy, ref MitigationExtensionPointDisable lpBuffer, IntPtr dwLength);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessMitigationPolicy(int mitigationPolicy, ref MitigationImageLoad lpBuffer, IntPtr dwLength);
-
     private static int _ran;
     public static bool Applied { get; private set; }
 
-    public static void Apply()
+    public static unsafe void Apply()
     {
         if (Interlocked.Exchange(ref _ran, 1) != 0) return;
         try
         {
             if (!OperatingSystem.IsWindows()) return;
             // Remove CWD da busca de DLLs e restringe busca padrão ao diretório do app + System32.
-            _ = SetDllDirectoryW("");
-            if (!SetDefaultDllDirectories(LoadLibrarySearchApplicationDir | LoadLibrarySearchSystem32))
-                _ = SetDefaultDllDirectories(LoadLibrarySearchDefaultDirs);
+            _ = PInvoke.SetDllDirectory("");
+            if (!OperatingSystem.IsWindowsVersionAtLeast(8)) return;
+            if (!PInvoke.SetDefaultDllDirectories(LOAD_LIBRARY_FLAGS.LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_FLAGS.LOAD_LIBRARY_SEARCH_SYSTEM32))
+                _ = PInvoke.SetDefaultDllDirectories(LOAD_LIBRARY_FLAGS.LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 
-            var ext = new MitigationExtensionPointDisable { Flags = 1 };
-            _ = SetProcessMitigationPolicy(ProcessExtensionPointDisablePolicy, ref ext, (IntPtr)Marshal.SizeOf<MitigationExtensionPointDisable>());
+            var ext = new PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY();
+            ext.Anonymous.Flags = 1; // bit 0 = DisableExtensionPoints
+            _ = PInvoke.SetProcessMitigationPolicy(PROCESS_MITIGATION_POLICY.ProcessExtensionPointDisablePolicy, &ext, (uint)sizeof(PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY));
 
-            var img = new MitigationImageLoad { Flags = 0b111 }; // NoRemoteImages | NoLowMandatoryLabelImages | PreferSystem32Images
-            _ = SetProcessMitigationPolicy(ProcessImageLoadPolicy, ref img, (IntPtr)Marshal.SizeOf<MitigationImageLoad>());
+            var img = new PROCESS_MITIGATION_IMAGE_LOAD_POLICY();
+            img.Anonymous.Flags = 0b111; // NoRemoteImages | NoLowMandatoryLabelImages | PreferSystem32Images
+            _ = PInvoke.SetProcessMitigationPolicy(PROCESS_MITIGATION_POLICY.ProcessImageLoadPolicy, &img, (uint)sizeof(PROCESS_MITIGATION_IMAGE_LOAD_POLICY));
             Applied = true;
         }
         catch

@@ -11,7 +11,7 @@ namespace ThgOptimization.Tests;
 public class NativeInteropTests
 {
     /// <summary>[DllImport]/[LibraryImport] escritos à mão hoje. Ao migrar mais funções para o CsWin32, baixe este número.</summary>
-    private const int ManualImportCeiling = 216;
+    private const int ManualImportCeiling = 189;
 
     [Fact]
     public void Declaracoes_manuais_so_diminuem()

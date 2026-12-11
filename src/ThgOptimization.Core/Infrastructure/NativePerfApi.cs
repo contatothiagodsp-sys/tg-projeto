@@ -2,6 +2,11 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Security;
+using Windows.Win32.System.SystemInformation;
+using Win32GroupAffinity = Windows.Win32.System.SystemInformation.GROUP_AFFINITY;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -75,31 +80,42 @@ public static class NativePerfApi
     }
 
     /// <summary>Liga um privilégio que o token do processo já tem (administrador), mas que vem desligado.</summary>
-    public static void EnablePrivilege(string name)
+    public static unsafe void EnablePrivilege(string name)
     {
         using var self = Process.GetCurrentProcess();
-        if (!OpenProcessToken(self.Handle, 0x0020 | 0x0008, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token)) // ADJUST | QUERY
+        if (!PInvoke.OpenProcessToken(self.SafeHandle, TOKEN_ACCESS_MASK.TOKEN_ADJUST_PRIVILEGES | TOKEN_ACCESS_MASK.TOKEN_QUERY, out var token))
             throw new Win32Exception();
         using (token) // dono desde a volta da chamada: nenhuma exceção daqui em diante deixa o handle aberto
         {
-            if (!LookupPrivilegeValue(null, name, out long luid)) throw new Win32Exception();
-            var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = 2 }; // SE_PRIVILEGE_ENABLED
-            if (!AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
-            ThrowIfNotAssigned(Marshal.GetLastWin32Error(), name); // devolver true não quer dizer que o privilégio veio
+            if (!PInvoke.LookupPrivilegeValue(null, name, out LUID luid)) throw new Win32Exception();
+            var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1 };
+            tp.Privileges[0] = new LUID_AND_ATTRIBUTES { Luid = luid, Attributes = TOKEN_PRIVILEGES_ATTRIBUTES.SE_PRIVILEGE_ENABLED };
+            bool addRef = false;
+            token.DangerousAddRef(ref addRef);
+            try
+            {
+                if (!PInvoke.AdjustTokenPrivileges((HANDLE)token.DangerousGetHandle(), false, &tp, 0, null, null)) throw new Win32Exception();
+                ThrowIfNotAssigned(Marshal.GetLastWin32Error(), name); // devolver true não quer dizer que o privilégio veio
+            }
+            finally { if (addRef) token.DangerousRelease(); }
             EnabledPrivileges[name] = true;
         }
     }
 
-    internal static void DisablePrivilege(string name)
+    internal static unsafe void DisablePrivilege(string name)
     {
         using var self = Process.GetCurrentProcess();
-        if (!OpenProcessToken(self.Handle, 0x0020 | 0x0008, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token))
+        if (!PInvoke.OpenProcessToken(self.SafeHandle, TOKEN_ACCESS_MASK.TOKEN_ADJUST_PRIVILEGES | TOKEN_ACCESS_MASK.TOKEN_QUERY, out var token))
             return;
         using (token)
         {
-            if (!LookupPrivilegeValue(null, name, out long luid)) return;
-            var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = 0 }; // desabilita privilégio no token
-            _ = AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+            if (!PInvoke.LookupPrivilegeValue(null, name, out LUID luid)) return;
+            var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1 };
+            tp.Privileges[0] = new LUID_AND_ATTRIBUTES { Luid = luid, Attributes = 0 }; // desabilita privilégio no token
+            bool addRef = false;
+            token.DangerousAddRef(ref addRef);
+            try { _ = PInvoke.AdjustTokenPrivileges((HANDLE)token.DangerousGetHandle(), false, &tp, 0, null, null); }
+            finally { if (addRef) token.DangerousRelease(); }
             EnabledPrivileges.TryRemove(name, out _);
         }
     }
@@ -133,12 +149,12 @@ public static class NativePerfApi
     public static unsafe ulong? FirstCoreMask()
     {
         uint len = 0;
-        GetLogicalProcessorInformationEx(0 /* RelationProcessorCore */, null, ref len);
+        PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore, null, &len);
         if (len == 0) return null;
         byte* buf = (byte*)NativeMemory.Alloc(len);
         try
         {
-            if (!GetLogicalProcessorInformationEx(0, buf, ref len)) return null;
+            if (!PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)buf, &len)) return null;
             for (uint off = 0; off + 48 <= len;)
             {
                 byte* p = buf + off;
@@ -153,15 +169,29 @@ public static class NativePerfApi
         finally { NativeMemory.Free(buf); }
     }
 
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    private struct TOKEN_PRIVILEGES { public uint PrivilegeCount; public long Luid; public uint Attributes; }
-
     [StructLayout(LayoutKind.Sequential)]
     public struct GROUP_AFFINITY
     {
         public nuint Mask;
         public ushort Group;
         public ushort Reserved0, Reserved1, Reserved2;
+    }
+
+    /// <summary>Define a afinidade de grupo da thread via SetThreadGroupAffinity do CsWin32.</summary>
+    public static unsafe bool SetThreadGroupAffinity(IntPtr hThread, ref GROUP_AFFINITY groupAffinity, out GROUP_AFFINITY previousGroupAffinity)
+    {
+        var aff = new Win32GroupAffinity { Mask = groupAffinity.Mask, Group = groupAffinity.Group };
+        Win32GroupAffinity prev;
+        bool ok = PInvoke.SetThreadGroupAffinity((HANDLE)hThread, &aff, &prev);
+        previousGroupAffinity = new GROUP_AFFINITY
+        {
+            Mask = prev.Mask,
+            Group = prev.Group,
+            Reserved0 = prev.Reserved[0],
+            Reserved1 = prev.Reserved[1],
+            Reserved2 = prev.Reserved[2],
+        };
+        return ok;
     }
 
     /// <summary>Cria bytes para AssignmentSetOverride de afinidade de IRQ compatível com grupos de processadores (&gt;64 núcleos).</summary>
@@ -180,14 +210,4 @@ public static class NativePerfApi
     private static extern int NtSetTimerResolution(uint desiredResolution, [MarshalAs(UnmanagedType.U1)] bool setResolution, out uint currentResolution);
     [DllImport("ntdll.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int NtSetSystemInformation(int infoClass, ref int info, int length);
-    [DllImport("kernel32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern unsafe bool GetLogicalProcessorInformationEx(int relationship, byte* buffer, ref uint length);
-    [DllImport("kernel32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    public static extern bool SetThreadGroupAffinity(IntPtr hThread, ref GROUP_AFFINITY groupAffinity, out GROUP_AFFINITY previousGroupAffinity);
-    [DllImport("advapi32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool OpenProcessToken(IntPtr process, uint access, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token);
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool LookupPrivilegeValue(string? system, string name, out long luid);
-    [DllImport("advapi32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool AdjustTokenPrivileges(SafeHandle token, [MarshalAs(UnmanagedType.Bool)] bool disableAll, ref TOKEN_PRIVILEGES state, uint len, IntPtr prev, IntPtr retLen);
 }

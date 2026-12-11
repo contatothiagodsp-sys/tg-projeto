@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Windows.Win32;
+using Windows.Win32.System.Threading;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -149,7 +151,7 @@ public static class ProcessUtil
     /// <summary>O Windows daria estes direitos sobre o processo? Falha sem exceção, ao contrário das propriedades de Process.</summary>
     public static bool CanOpen(int pid, uint access)
     {
-        using SafeProcessHandle h = OpenProcessSafe(access, false, pid);
+        using SafeFileHandle h = PInvoke.OpenProcess_SafeHandle((PROCESS_ACCESS_RIGHTS)access, false, (uint)pid);
         return !h.IsInvalid;
     }
 
@@ -160,7 +162,7 @@ public static class ProcessUtil
     /// </summary>
     public static bool WithHandle(int pid, uint access, Func<IntPtr, bool> action)
     {
-        using SafeProcessHandle h = OpenProcessSafe(access, false, pid);
+        using SafeFileHandle h = PInvoke.OpenProcess_SafeHandle((PROCESS_ACCESS_RIGHTS)access, false, (uint)pid);
         return !h.IsInvalid && action(h.DangerousGetHandle());
     }
 
@@ -201,24 +203,18 @@ public static class ProcessUtil
     public static string? ImagePath(Process p) => ImagePath(p.Id);
 
     /// <inheritdoc cref="ImagePath(Process)"/>
-    public static unsafe string? ImagePath(int pid)
+    public static string? ImagePath(int pid)
     {
         try
         {
-            using SafeProcessHandle h = OpenProcessSafe(QueryLimited, false, pid);
+            using SafeFileHandle h = PInvoke.OpenProcess_SafeHandle((PROCESS_ACCESS_RIGHTS)QueryLimited, false, (uint)pid);
             if (h.IsInvalid) return null;
             Span<char> buf = stackalloc char[1024];
-            int size = buf.Length;
-            fixed (char* p = buf)
-                return QueryFullProcessImageName(h, 0, p, ref size) && size > 0 ? new string(buf[..size]) : null;
+            uint size = (uint)buf.Length;
+            return PInvoke.QueryFullProcessImageName(h, PROCESS_NAME_FORMAT.PROCESS_NAME_WIN32, buf, ref size) && size > 0 ? new string(buf[..(int)size]) : null;
         }
         catch { return null; }
     }
-
-    [DllImport("kernel32.dll", EntryPoint = "OpenProcess", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern SafeProcessHandle OpenProcessSafe(uint access, bool inherit, int pid);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern unsafe bool QueryFullProcessImageName(SafeProcessHandle h, int flags, char* name, ref int size);
 
     /// <summary>Há algum processo com este nome (sem ".exe")?</summary>
     public static bool IsRunning(string name)

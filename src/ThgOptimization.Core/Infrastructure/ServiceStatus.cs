@@ -1,17 +1,13 @@
 using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.System.Services;
 
 namespace ThgOptimization.Infrastructure;
 
 /// <summary>Controle e consulta de serviços do Windows direto pelo SCM (advapi32.dll), evitando abrir sc.exe em caminhos quentes.</summary>
 public static class ServiceStatus
 {
-    private sealed class SafeServiceHandle : SafeHandle
-    {
-        public SafeServiceHandle() : base(IntPtr.Zero, ownsHandle: true) { }
-        public override bool IsInvalid => handle == IntPtr.Zero;
-        protected override bool ReleaseHandle() => CloseServiceHandle(handle);
-    }
-
     /// <summary>true = rodando, false = parado/em transição, null = serviço inexistente ou sem acesso.</summary>
     public static bool? IsRunning(string name) => State(name, out _) is uint st ? st == ServiceRunning : null;
 
@@ -30,16 +26,16 @@ public static class ServiceStatus
     }
 
     /// <summary>Para um serviço via ControlService(STOP) + WaitStopped nativos. false = não parou ou sem permissão.</summary>
-    public static bool StopService(string name, int timeoutMs = 20_000)
+    public static unsafe bool StopService(string name, int timeoutMs = 20_000)
     {
         try
         {
-            using var scm = OpenSCManager(null, null, ScManagerConnect);
+            using var scm = PInvoke.OpenSCManager((string?)null, (string?)null, ScManagerConnect);
             if (scm.IsInvalid) return false;
-            using var svc = OpenService(scm, name, ServiceStop | ServiceQueryStatus);
+            using var svc = PInvoke.OpenService(scm, name, ServiceStop | ServiceQueryStatus);
             if (svc.IsInvalid) return Marshal.GetLastWin32Error() == ErrorServiceDoesNotExist;
-            if (QueryServiceStatus(svc, out var cur) && cur.CurrentState == ServiceStopped) return true;
-            if (!ControlService(svc, ServiceControlStop, out _))
+            if (PInvoke.QueryServiceStatus(svc, out var cur) && (uint)cur.dwCurrentState == ServiceStopped) return true;
+            if (!PInvoke.ControlService(svc, ServiceControlStop, out _))
             {
                 int err = Marshal.GetLastWin32Error();
                 if (err == ErrorServiceNotActive) return true;
@@ -51,16 +47,16 @@ public static class ServiceStatus
     }
 
     /// <summary>Inicia um serviço via StartServiceW nativo.</summary>
-    public static bool StartService(string name, int timeoutMs = 20_000)
+    public static unsafe bool StartService(string name, int timeoutMs = 20_000)
     {
         try
         {
-            using var scm = OpenSCManager(null, null, ScManagerConnect);
+            using var scm = PInvoke.OpenSCManager((string?)null, (string?)null, ScManagerConnect);
             if (scm.IsInvalid) return false;
-            using var svc = OpenService(scm, name, ServiceStart | ServiceQueryStatus);
+            using var svc = PInvoke.OpenService(scm, name, ServiceStart | ServiceQueryStatus);
             if (svc.IsInvalid) return false;
-            if (QueryServiceStatus(svc, out var cur) && cur.CurrentState == ServiceRunning) return true;
-            if (!StartServiceW(svc, 0, IntPtr.Zero))
+            if (PInvoke.QueryServiceStatus(svc, out var cur) && (uint)cur.dwCurrentState == ServiceRunning) return true;
+            if (!PInvoke.StartService(svc, default))
             {
                 int err = Marshal.GetLastWin32Error();
                 if (err == ErrorServiceAlreadyRunning) return true;
@@ -69,7 +65,7 @@ public static class ServiceStatus
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (clock.ElapsedMilliseconds < timeoutMs)
             {
-                if (QueryServiceStatus(svc, out var st) && st.CurrentState == ServiceRunning) return true;
+                if (PInvoke.QueryServiceStatus(svc, out var st) && (uint)st.dwCurrentState == ServiceRunning) return true;
                 Thread.Sleep(150);
             }
             return false;
@@ -82,16 +78,23 @@ public static class ServiceStatus
     {
         try
         {
-            using var scm = OpenSCManager(null, null, ScManagerConnect);
+            using var scm = PInvoke.OpenSCManager((string?)null, (string?)null, ScManagerConnect);
             if (scm.IsInvalid) return false;
-            using var svc = OpenService(scm, name, ServiceChangeConfig);
+            using var svc = PInvoke.OpenService(scm, name, ServiceChangeConfig);
             if (svc.IsInvalid) return false;
-            if (!ChangeServiceConfigW(svc, ServiceNoChange, startType, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null))
-                return false;
+            bool addRef = false;
+            svc.DangerousAddRef(ref addRef);
+            try
+            {
+                if (!PInvoke.ChangeServiceConfig((SC_HANDLE)svc.DangerousGetHandle(), (ENUM_SERVICE_TYPE)ServiceNoChange, (SERVICE_START_TYPE)startType, (SERVICE_ERROR)ServiceNoChange,
+                    null, null, null, null, null, null, null))
+                    return false;
+            }
+            finally { if (addRef) svc.DangerousRelease(); }
             if (delayedAutoStart is bool delayed && startType == 2)
             {
-                int flag = delayed ? 1 : 0;
-                ChangeServiceConfig2W(svc, ServiceConfigDelayedAutoStartInfo, &flag);
+                var info = new SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart = delayed };
+                PInvoke.ChangeServiceConfig2W(svc, SERVICE_CONFIG.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, &info);
             }
             return true;
         }
@@ -101,38 +104,15 @@ public static class ServiceStatus
     private static uint? State(string name, out int win32Err)
     {
         win32Err = 0;
-        using var scm = OpenSCManager(null, null, ScManagerConnect);
+        using var scm = PInvoke.OpenSCManager((string?)null, (string?)null, ScManagerConnect);
         if (scm.IsInvalid) { win32Err = Marshal.GetLastWin32Error(); return null; }
-        using var svc = OpenService(scm, name, ServiceQueryStatus);
+        using var svc = PInvoke.OpenService(scm, name, ServiceQueryStatus);
         if (svc.IsInvalid) { win32Err = Marshal.GetLastWin32Error(); return null; }
-        return QueryServiceStatus(svc, out var st) ? st.CurrentState : null;
+        return PInvoke.QueryServiceStatus(svc, out var st) ? (uint)st.dwCurrentState : null;
     }
 
     private const uint ScManagerConnect = 0x0001, ServiceQueryStatus = 0x0004, ServiceChangeConfig = 0x0002,
         ServiceStart = 0x0010, ServiceStop = 0x0020, ServiceControlStop = 0x00000001,
-        ServiceStopped = 1, ServiceRunning = 4, ServiceNoChange = 0xFFFFFFFF, ServiceConfigDelayedAutoStartInfo = 3;
+        ServiceStopped = 1, ServiceRunning = 4, ServiceNoChange = 0xFFFFFFFF;
     private const int ErrorServiceDoesNotExist = 1060, ErrorServiceAlreadyRunning = 1056, ErrorServiceNotActive = 1062, ErrorServiceCannotAcceptCtrl = 1061;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SERVICE_STATUS
-    {
-        public uint ServiceType, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint;
-    }
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern SafeServiceHandle OpenSCManager(string? machine, string? database, uint access);
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern SafeServiceHandle OpenService(SafeServiceHandle scm, string name, uint access);
-    [DllImport("advapi32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool QueryServiceStatus(SafeServiceHandle service, out SERVICE_STATUS status);
-    [DllImport("advapi32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool ControlService(SafeServiceHandle service, uint control, out SERVICE_STATUS status);
-    [DllImport("advapi32.dll", EntryPoint = "StartServiceW", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool StartServiceW(SafeServiceHandle service, uint numServiceArgs, IntPtr serviceArgVectors);
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool ChangeServiceConfigW(SafeServiceHandle service, uint serviceType, uint startType, uint errorControl, string? binaryPath, string? loadOrderGroup, IntPtr tagId, string? deps, string? startName, string? password, string? displayName);
-    [DllImport("advapi32.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern unsafe bool ChangeServiceConfig2W(SafeServiceHandle service, uint infoLevel, int* info);
-    [DllImport("advapi32.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool CloseServiceHandle(IntPtr handle);
 }

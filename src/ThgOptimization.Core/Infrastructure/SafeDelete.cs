@@ -1,6 +1,8 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Windows.Win32;
+using Windows.Win32.Storage.FileSystem;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -14,7 +16,7 @@ namespace ThgOptimization.Infrastructure;
 /// fica aberta sem FILE_SHARE_DELETE enquanto se trabalha dentro dela, então não pode ser renomeada nem trocada. E o caminho
 /// final de cada item precisa ser exatamente pasta-pai + nome: se algo no caminho virou atalho, o item fica de fora.
 /// </summary>
-internal static partial class SafeDelete
+internal static class SafeDelete
 {
     public readonly record struct Result(int Files, long Bytes, int Left);
 
@@ -134,10 +136,8 @@ internal static partial class SafeDelete
     // ------------------------------------------------------------------ Win32
 
     private const uint DELETE = 0x00010000, SYNCHRONIZE = 0x00100000, FILE_LIST_DIRECTORY = 0x0001, FILE_READ_ATTRIBUTES = 0x0080;
-    private const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3;
-    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    private const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
-    private const int FileBasicInfo = 0, FileStandardInfo = 1, FileDispositionInfo = 4, FileAttributeTagInfo = 9, FileDispositionInfoEx = 21;
     private const uint FILE_DISPOSITION_FLAG_DELETE = 0x1, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x2, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE = 0x10;
 
     /// <summary>
@@ -148,14 +148,14 @@ internal static partial class SafeDelete
     {
         uint access = FILE_READ_ATTRIBUTES | SYNCHRONIZE | (wantDelete ? DELETE : 0) | (directory ? FILE_LIST_DIRECTORY : 0);
         uint share = directory ? FILE_SHARE_READ | FILE_SHARE_WRITE : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        return CreateFileW(path, access, share, IntPtr.Zero, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+        return PInvoke.CreateFile(path, access, (FILE_SHARE_MODE)share, null, FILE_CREATION_DISPOSITION.OPEN_EXISTING,
+                                  FILE_FLAGS_AND_ATTRIBUTES.FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAGS_AND_ATTRIBUTES.FILE_FLAG_OPEN_REPARSE_POINT, null);
     }
 
     private static unsafe bool TryAttributes(SafeFileHandle h, out uint attributes)
     {
         uint* buf = stackalloc uint[2]; // FILE_ATTRIBUTE_TAG_INFO: FileAttributes, ReparseTag
-        bool ok = GetFileInformationByHandleEx(h, FileAttributeTagInfo, buf, 8);
+        bool ok = PInvoke.GetFileInformationByHandleEx(h, FILE_INFO_BY_HANDLE_CLASS.FileAttributeTagInfo, new Span<byte>(buf, 8));
         attributes = ok ? buf[0] : 0;
         return ok;
     }
@@ -163,7 +163,7 @@ internal static partial class SafeDelete
     private static unsafe bool TryStandard(SafeFileHandle h, out long endOfFile)
     {
         long* buf = stackalloc long[3]; // FILE_STANDARD_INFO: AllocationSize, EndOfFile, NumberOfLinks/DeletePending/Directory
-        bool ok = GetFileInformationByHandleEx(h, FileStandardInfo, buf, 24);
+        bool ok = PInvoke.GetFileInformationByHandleEx(h, FILE_INFO_BY_HANDLE_CLASS.FileStandardInfo, new Span<byte>(buf, 24));
         endOfFile = ok ? buf[1] : 0;
         return ok;
     }
@@ -171,7 +171,7 @@ internal static partial class SafeDelete
     private static unsafe bool TryLastWriteUtc(SafeFileHandle h, out DateTime lastWriteUtc)
     {
         long* buf = stackalloc long[5]; // FILE_BASIC_INFO: Creation, LastAccess, LastWrite, Change, FileAttributes (+pad)
-        bool ok = GetFileInformationByHandleEx(h, FileBasicInfo, buf, 40);
+        bool ok = PInvoke.GetFileInformationByHandleEx(h, FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo, new Span<byte>(buf, 40));
         lastWriteUtc = ok && buf[2] > 0 ? DateTime.FromFileTimeUtc(buf[2]) : DateTime.MaxValue;
         return ok;
     }
@@ -180,39 +180,22 @@ internal static partial class SafeDelete
     private static unsafe bool TryDispose(SafeFileHandle h)
     {
         uint flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
-        if (SetFileInformationByHandle(h, FileDispositionInfoEx, &flags, sizeof(uint))) return true;
-        int err = Marshal.GetLastPInvokeError();
+        if (PInvoke.SetFileInformationByHandle(h, FILE_INFO_BY_HANDLE_CLASS.FileDispositionInfoEx, new ReadOnlySpan<byte>(&flags, sizeof(uint)))) return true;
+        int err = Marshal.GetLastWin32Error();
         if (err is not (87 or 50 or 1)) return false; // ERROR_INVALID_PARAMETER / NOT_SUPPORTED / INVALID_FUNCTION: sem a versão Ex
         byte delete = 1;
-        return SetFileInformationByHandle(h, FileDispositionInfo, &delete, 1);
+        return PInvoke.SetFileInformationByHandle(h, FILE_INFO_BY_HANDLE_CLASS.FileDispositionInfo, new ReadOnlySpan<byte>(&delete, 1));
     }
 
     internal static unsafe string? FinalPath(SafeFileHandle h)
     {
-        const uint FILE_NAME_NORMALIZED = 0, VOLUME_NAME_DOS = 0;
-        char* small = stackalloc char[512];
-        uint n = GetFinalPathNameByHandleW(h, small, 512, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        const GETFINALPATHNAMEBYHANDLE_FLAGS flags = GETFINALPATHNAMEBYHANDLE_FLAGS.FILE_NAME_NORMALIZED | GETFINALPATHNAMEBYHANDLE_FLAGS.VOLUME_NAME_DOS;
+        Span<char> small = stackalloc char[512];
+        uint n = PInvoke.GetFinalPathNameByHandle(h, small, flags);
         if (n == 0) return null;
-        if (n < 512) return new string(small, 0, (int)n);
+        if (n < 512) return new string(small[..(int)n]);
         var big = new char[n + 1];
-        fixed (char* p = big)
-        {
-            uint m = GetFinalPathNameByHandleW(h, p, (uint)big.Length, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-            return m == 0 || m >= big.Length ? null : new string(p, 0, (int)m);
-        }
+        uint m = PInvoke.GetFinalPathNameByHandle(h, big, flags);
+        return m == 0 || m >= big.Length ? null : new string(big, 0, (int)m);
     }
-
-    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    private static partial SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static unsafe partial bool GetFileInformationByHandleEx(SafeFileHandle h, int infoClass, void* info, uint size);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static unsafe partial bool SetFileInformationByHandle(SafeFileHandle h, int infoClass, void* info, uint size);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    private static unsafe partial uint GetFinalPathNameByHandleW(SafeFileHandle h, char* buffer, uint size, uint flags);
 }
