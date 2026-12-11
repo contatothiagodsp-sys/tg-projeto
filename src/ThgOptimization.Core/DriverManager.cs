@@ -1,12 +1,12 @@
 ﻿using System.Diagnostics;
 using System.IO;
 using System.Globalization;
-using System.Management;
 using System.Net.Http;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -109,42 +109,27 @@ public static class DriverManager
 
     // ------------------------------------------------------------------ WMI
 
-    private static string? Str(ManagementBaseObject o, string p) => o[p]?.ToString()?.Trim();
-
-    private static string WmiDate(string? s)
-    {
-        try { if (!string.IsNullOrEmpty(s)) return ManagementDateTimeConverter.ToDateTime(s).ToString("dd/MM/yyyy"); } catch { }
-        return "—";
-    }
-
     /// <summary>Drivers instalados (sem os genéricos da Microsoft, exceto vídeo, rede e áudio).</summary>
     public static List<DriverRow> Inventory()
     {
-        var list = new List<DriverRow>();
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT DeviceName, DeviceClass, Manufacturer, DriverVersion, DriverDate, IsSigned FROM Win32_PnPSignedDriver");
-            using var col = s.Get();
-            foreach (ManagementObject o in col)
-            using (o)
+        var list = Wmi.Query("drivermanager",
+            "SELECT DeviceName, DeviceClass, Manufacturer, DriverVersion, DriverDate, IsSigned FROM Win32_PnPSignedDriver",
+            o =>
             {
-                string name = Str(o, "DeviceName") ?? "";
-                if (name.Length == 0) continue;
-                string cls = Str(o, "DeviceClass") ?? "";
-                string maker = Str(o, "Manufacturer") ?? "";
+                string name = o.Str("DeviceName") ?? "";
+                string cls = o.Str("DeviceClass") ?? "";
+                string maker = o.Str("Manufacturer") ?? "";
                 bool main = cls is "DISPLAY" or "NET" or "MEDIA" or "BLUETOOTH" or "HDC" or "SCSIADAPTER" or "USB" or "SYSTEM";
-                if (maker.StartsWith("Microsoft", StringComparison.OrdinalIgnoreCase) && cls is not ("DISPLAY" or "NET" or "MEDIA")) continue;
-                if (!main) continue;
-                list.Add(new DriverRow
+                if (name.Length == 0 || !main) return null;
+                if (maker.StartsWith("Microsoft", StringComparison.OrdinalIgnoreCase) && cls is not ("DISPLAY" or "NET" or "MEDIA")) return null;
+                return new DriverRow
                 {
                     Device = name, Class = cls, Vendor = maker,
-                    Version = Str(o, "DriverVersion") ?? "—",
-                    Date = WmiDate(Str(o, "DriverDate")),
-                    Signed = o["IsSigned"] is bool b && b
-                });
-            }
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
+                    Version = o.Str("DriverVersion") ?? "—",
+                    Date = Wmi.FormatDate(o.Str("DriverDate")),
+                    Signed = o.Bool("IsSigned") == true
+                };
+            }).Where(r => r != null).Select(r => r!).ToList();
         return list.OrderBy(r => r.Class).ThenBy(r => r.Device).ToList();
     }
 
@@ -187,58 +172,53 @@ public static class DriverManager
     public static List<GpuDriverStatus> ReadGpus()
     {
         var list = new List<GpuDriverStatus>();
-        try
+        foreach (var vc in Wmi.Query("drivermanager",
+                     "SELECT Name, DriverVersion, AdapterCompatibility, PNPDeviceID FROM Win32_VideoController",
+                     o => (Name: o.Str("Name") ?? "", Ver: o.Str("DriverVersion") ?? "", Compat: o.Str("AdapterCompatibility") ?? "", Pnp: o.Str("PNPDeviceID") ?? "")))
         {
-            using var s = new ManagementObjectSearcher("SELECT Name, DriverVersion, AdapterCompatibility, PNPDeviceID FROM Win32_VideoController");
-            using var col = s.Get();
-            foreach (ManagementObject o in col)
-            using (o)
+            string name = vc.Name;
+            string ver = vc.Ver;
+            // Sem driver (ex.: logo depois da DDU) o Windows chama a placa de "Adaptador de Vídeo Básico da Microsoft":
+            // reconhece pelo ID PCI, que continua o mesmo.
+            string? lookup = null;
+            var pci = Regex.Match(vc.Pnp, @"VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})(?:.*?REV_([0-9A-F]{2}))?", RegexOptions.IgnoreCase);
+            bool basic = name.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) || name.Contains("Basic", StringComparison.OrdinalIgnoreCase)
+                         || name.Contains("Básico", StringComparison.OrdinalIgnoreCase);
+            if (basic)
             {
-                string name = Str(o, "Name") ?? "";
-                string ver = Str(o, "DriverVersion") ?? "";
-                // Sem driver (ex.: logo depois da DDU) o Windows chama a placa de "Adaptador de Vídeo Básico da Microsoft":
-                // reconhece pelo ID PCI, que continua o mesmo.
-                string? lookup = null;
-                var pci = Regex.Match(Str(o, "PNPDeviceID") ?? "", @"VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})(?:.*?REV_([0-9A-F]{2}))?", RegexOptions.IgnoreCase);
-                bool basic = name.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) || name.Contains("Basic", StringComparison.OrdinalIgnoreCase)
-                             || name.Contains("Básico", StringComparison.OrdinalIgnoreCase);
-                if (basic)
+                if (!pci.Success) continue; // adaptador virtual, sem placa por trás
+                string ven = pci.Groups[1].Value.ToUpperInvariant(), dev = pci.Groups[2].Value.ToUpperInvariant();
+                var known = GpuSpecDb.ByPciId(ven, dev, pci.Groups[3].Value);
+                name = known?.Display ?? ven switch
                 {
-                    if (!pci.Success) continue; // adaptador virtual, sem placa por trás
-                    string ven = pci.Groups[1].Value.ToUpperInvariant(), dev = pci.Groups[2].Value.ToUpperInvariant();
-                    var known = GpuSpecDb.ByPciId(ven, dev, pci.Groups[3].Value);
-                    name = known?.Display ?? ven switch
-                    {
-                        "10DE" => $"NVIDIA (ID {dev})", "1002" => $"AMD Radeon (ID {dev})", "8086" => $"Intel (ID {dev})", _ => "",
-                    };
-                    lookup = known?.Lookup;
-                    if (name.Length == 0) continue;
-                    ver = "";
-                }
+                    "10DE" => $"NVIDIA (ID {dev})", "1002" => $"AMD Radeon (ID {dev})", "8086" => $"Intel (ID {dev})", _ => "",
+                };
+                lookup = known?.Lookup;
                 if (name.Length == 0) continue;
-                string maker = (Str(o, "AdapterCompatibility") ?? "") + " " + name;
-                var g = new GpuDriverStatus { GpuName = name, NoDriver = basic, LookupName = lookup ?? name };
-                if (maker.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
-                {
-                    g.Vendor = "NVIDIA"; g.Installed = NvidiaFriendly(ver);
-                    g.OfficialPage = "https://www.nvidia.com/Download/index.aspx";
-                }
-                else if (maker.Contains("AMD", StringComparison.OrdinalIgnoreCase) || maker.Contains("Radeon", StringComparison.OrdinalIgnoreCase) || maker.Contains("Advanced Micro", StringComparison.OrdinalIgnoreCase))
-                {
-                    g.Vendor = "AMD";
-                    g.Installed = basic ? ver : (ReadAmdAdrenalinVersion() ?? ver);
-                    g.OfficialPage = "https://www.amd.com/en/support/download/drivers.html";
-                }
-                else if (maker.Contains("Intel", StringComparison.OrdinalIgnoreCase))
-                {
-                    g.Vendor = "Intel"; g.Installed = ver;
-                    g.OfficialPage = "https://www.intel.com/content/www/us/en/download-center/home.html";
-                }
-                else { g.Vendor = ""; g.Installed = ver; }
-                list.Add(g);
+                ver = "";
             }
+            if (name.Length == 0) continue;
+            string maker = vc.Compat + " " + name;
+            var g = new GpuDriverStatus { GpuName = name, NoDriver = basic, LookupName = lookup ?? name };
+            if (maker.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
+            {
+                g.Vendor = "NVIDIA"; g.Installed = NvidiaFriendly(ver);
+                g.OfficialPage = "https://www.nvidia.com/Download/index.aspx";
+            }
+            else if (maker.Contains("AMD", StringComparison.OrdinalIgnoreCase) || maker.Contains("Radeon", StringComparison.OrdinalIgnoreCase) || maker.Contains("Advanced Micro", StringComparison.OrdinalIgnoreCase))
+            {
+                g.Vendor = "AMD";
+                g.Installed = basic ? ver : (ReadAmdAdrenalinVersion() ?? ver);
+                g.OfficialPage = "https://www.amd.com/en/support/download/drivers.html";
+            }
+            else if (maker.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+            {
+                g.Vendor = "Intel"; g.Installed = ver;
+                g.OfficialPage = "https://www.intel.com/content/www/us/en/download-center/home.html";
+            }
+            else { g.Vendor = ""; g.Installed = ver; }
+            list.Add(g);
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("drivermanager", swallowed); }
         return list;
     }
 
@@ -576,23 +556,23 @@ public static class DriverManager
             }
             if (b.Maker.Length == 0 && b.Model.Length == 0)
             {
-                using var s = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");
-                using var col = s.Get();
-                foreach (ManagementObject o in col) using (o) { b.Maker = Str(o, "Manufacturer") ?? ""; b.Model = Str(o, "Product") ?? ""; break; }
+                foreach (var row in Wmi.Query("drivermanager", "SELECT Manufacturer, Product FROM Win32_BaseBoard",
+                             o => (Maker: o.Str("Manufacturer") ?? "", Model: o.Str("Product") ?? "")))
+                { b.Maker = row.Maker; b.Model = row.Model; break; }
             }
             if (b.Bios.Length == 0)
             {
-                using var s = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS");
-                using var col = s.Get();
-                foreach (ManagementObject o in col) using (o) { b.Bios = $"{Str(o, "SMBIOSBIOSVersion")} ({WmiDate(Str(o, "ReleaseDate"))})"; break; }
+                foreach (var row in Wmi.Query("drivermanager", "SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS",
+                             o => $"{o.Str("SMBIOSBIOSVersion")} ({Wmi.FormatDate(o.Str("ReleaseDate"))})"))
+                { b.Bios = row; break; }
             }
-            string sys = Infrastructure.NativeSystemInfo.ReadSystemManufacturer() ?? "";
-            string sysModel = Infrastructure.NativeSystemInfo.ReadSystemModel() ?? "";
+            string sys = NativeSystemInfo.ReadSystemManufacturer() ?? "";
+            string sysModel = NativeSystemInfo.ReadSystemModel() ?? "";
             if (sys.Length == 0 && sysModel.Length == 0)
             {
-                using var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem");
-                using var col = s.Get();
-                foreach (ManagementObject o in col) using (o) { sys = Str(o, "Manufacturer") ?? ""; sysModel = Str(o, "Model") ?? ""; break; }
+                foreach (var row in Wmi.Query("drivermanager", "SELECT Manufacturer, Model FROM Win32_ComputerSystem",
+                             o => (Maker: o.Str("Manufacturer") ?? "", Model: o.Str("Model") ?? "")))
+                { sys = row.Maker; sysModel = row.Model; break; }
             }
 
             string all = b.Maker + " " + sys;

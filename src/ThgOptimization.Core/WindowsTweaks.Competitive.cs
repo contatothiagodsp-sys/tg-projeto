@@ -109,16 +109,13 @@ public static partial class WindowsTweaks
     private static List<string> HidUsbParamKeys()
     {
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
+        foreach (string devId in Infrastructure.Wmi.Query("windowstweaks.competitive",
+                     "SELECT DeviceID FROM Win32_PnPEntity WHERE PNPClass = 'Mouse' OR PNPClass = 'Keyboard'",
+                     o => o.RawStr("DeviceID") ?? ""))
         {
-            using var q = new System.Management.ManagementObjectSearcher("SELECT DeviceID FROM Win32_PnPEntity WHERE PNPClass = 'Mouse' OR PNPClass = 'Keyboard'");
-            using var res = q.Get();
-            foreach (System.Management.ManagementObject o in res)
-                using (o)
-                    if (Regex.Match(o["DeviceID"]?.ToString() ?? "", @"VID_[0-9A-F]{4}&PID_[0-9A-F]{4}", RegexOptions.IgnoreCase) is { Success: true } m)
-                        ids.Add(m.Value);
+            if (Regex.Match(devId, @"VID_[0-9A-F]{4}&PID_[0-9A-F]{4}", RegexOptions.IgnoreCase) is { Success: true } m)
+                ids.Add(m.Value);
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         var list = new List<string>();
         if (ids.Count == 0) return list;
         try
@@ -280,19 +277,12 @@ public static partial class WindowsTweaks
         var list = new List<IrqDevice>();
         void Add(string wql, string kind)
         {
-            try
+            foreach (var row in Infrastructure.Wmi.Query("windowstweaks.competitive", wql,
+                         o => (Id: o.RawStr("PNPDeviceID") ?? "", Name: o.RawStr("Name"))))
             {
-                using var q = new System.Management.ManagementObjectSearcher(wql);
-                using var res = q.Get();
-                foreach (System.Management.ManagementObject o in res)
-                    using (o)
-                    {
-                        string id = o["PNPDeviceID"]?.ToString() ?? "";
-                        if (id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase) && list.All(d => d.PnpId != id))
-                            list.Add(new IrqDevice(o["Name"]?.ToString() ?? id, id, kind));
-                    }
+                if (row.Id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase) && list.All(d => d.PnpId != row.Id))
+                    list.Add(new IrqDevice(row.Name ?? row.Id, row.Id, kind));
             }
-            catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks.competitive", swallowed); }
         }
         Add("SELECT Name, PNPDeviceID FROM Win32_VideoController", "Vídeo");
         Add("SELECT Name, PNPDeviceID FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE", "Rede");

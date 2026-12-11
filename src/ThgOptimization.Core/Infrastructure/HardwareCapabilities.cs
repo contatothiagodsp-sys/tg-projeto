@@ -1,5 +1,4 @@
 using System.IO;
-using System.Management;
 using System.Net.NetworkInformation;
 using Microsoft.Win32;
 
@@ -82,19 +81,12 @@ public static class HardwareCapabilities
     private static (bool Amd, bool Nvidia) GpuVendors()
     {
         bool amd = false, nv = false;
-        try
+        foreach (string id in Wmi.Query("hardwarecapabilities", "SELECT PNPDeviceID FROM Win32_VideoController",
+                     o => o.Str("PNPDeviceID") ?? ""))
         {
-            using var s = new ManagementObjectSearcher("SELECT PNPDeviceID FROM Win32_VideoController");
-            using var res = s.Get();
-            foreach (ManagementObject o in res)
-                using (o)
-                {
-                    string id = o["PNPDeviceID"]?.ToString() ?? "";
-                    amd |= id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase);
-                    nv |= id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase);
-                }
+            amd |= id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase);
+            nv |= id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase);
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("hardwarecapabilities", swallowed); }
         return (amd, nv);
     }
 

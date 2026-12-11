@@ -1,4 +1,4 @@
-using System.Management;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization.Core.Performance;
 
@@ -36,17 +36,13 @@ public static class X3dGuardian
         {
             if (svcKey != null && svcKey.GetValue("Start") is not 4) return true;
         }
-        try
+        int count = Wmi.Count("x3d", "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%3D V-Cache%'", out var err);
+        if (err != null)
         {
-            using var searcher = new ManagementObjectSearcher("SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%3D V-Cache%'");
-            using var results = searcher.Get();
-            return results.Count > 0;
-        }
-        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
-        {
-            Infrastructure.AppLog.Warn("x3d", ex);
+            AppLog.Warn("x3d", err);
             return true; // sem conseguir ler, não acusa falta: o item do otimizador no TURBO mostra o estado dele
         }
+        return count > 0;
     }
 
     /// <summary>Sem o valor no registro, o Windows deixa ligado.</summary>

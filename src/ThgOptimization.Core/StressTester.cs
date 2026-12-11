@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Management;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace ThgOptimization;
@@ -400,25 +398,10 @@ public sealed class StressTester : IDisposable
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MEMORYSTATUSEX { public uint dwLength, dwMemoryLoad; public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual; }
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
-
     private static long FreePhysicalMemory()
     {
-        var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        if (GlobalMemoryStatusEx(ref ms) && ms.ullAvailPhys > 0)
-            return (long)Math.Min(ms.ullAvailPhys, (ulong)long.MaxValue);
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT FreePhysicalMemory FROM Win32_OperatingSystem");
-            using (var results = s.Get())
-            foreach (ManagementObject mo in results)
-            using (mo)
-                return Convert.ToInt64(mo["FreePhysicalMemory"]) * 1024; // vem em KB
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("stresstester", swallowed); }
-        return 1L << 30;
+        long avail = Optimizer.MemoryStatus().Available;
+        return avail > 0 ? avail : 1L << 30;
     }
 }
 

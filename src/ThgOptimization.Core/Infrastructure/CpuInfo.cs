@@ -1,4 +1,3 @@
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using LibreHardwareMonitor.Hardware;
@@ -42,27 +41,42 @@ public static class CpuInfo
     {
         var rows = new List<InfoRow>();
         void Add(string k, string? v) => rows.Add(new(k, string.IsNullOrWhiteSpace(v) ? Dash : v.Trim()));
-        string name = Dash, vendor = "";
-        try
+        var nat = NativeSystemInfo.ReadCpuInfo();
+        string name = string.IsNullOrWhiteSpace(nat.Name) ? Dash : nat.Name!;
+        string vendor = "";
+        var wmiRows = Wmi.Query("cpuinfo",
+            "SELECT Name, Manufacturer, SocketDesignation, NumberOfCores, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled, MaxClockSpeed FROM Win32_Processor",
+            r => (
+                Name: r.Str("Name"),
+                Vendor: r.Str("Manufacturer"),
+                Socket: r.Str("SocketDesignation"),
+                Cores: r.Int("NumberOfCores"),
+                Logical: r.Int("NumberOfLogicalProcessors"),
+                MaxMhz: r.Int("MaxClockSpeed"),
+                Virt: r.Bool("VirtualizationFirmwareEnabled")
+            ), out var wmiErr);
+        if (wmiRows.Count > 0)
         {
-            using var s = new ManagementObjectSearcher("SELECT Name, Manufacturer, SocketDesignation, NumberOfCores, NumberOfLogicalProcessors, " +
-                                                       "VirtualizationFirmwareEnabled, MaxClockSpeed FROM Win32_Processor");
-            using (var results = s.Get())
-            foreach (ManagementObject mo in results)
-            using (mo)
-            {
-                name = mo["Name"]?.ToString()?.Trim() ?? Dash;
-                vendor = mo["Manufacturer"]?.ToString()?.Trim() ?? "";
-                Add("Fabricante", vendor);
-                Add("Soquete", mo["SocketDesignation"]?.ToString());
-                Add("Núcleos físicos", mo["NumberOfCores"]?.ToString());
-                Add("Threads (lógicos)", mo["NumberOfLogicalProcessors"]?.ToString());
-                Add("Clock máximo declarado (WMI)", mo["MaxClockSpeed"] is { } mhz ? $"{mhz} MHz" : null);
-                Add("Virtualização na BIOS", mo["VirtualizationFirmwareEnabled"] switch { true => "Ativada", false => "Desativada", _ => null });
-                break; // um soquete: os outros (servidores) repetiriam a mesma ficha
-            }
+            var c = wmiRows[0];
+            if (name == Dash && !string.IsNullOrWhiteSpace(c.Name)) name = c.Name!;
+            vendor = c.Vendor ?? "";
+            int cores = nat.PhysicalCores > 0 ? nat.PhysicalCores : c.Cores ?? 0;
+            int logical = nat.LogicalProcessors > 0 ? nat.LogicalProcessors : c.Logical ?? 0;
+            int? maxMhz = c.MaxMhz ?? nat.BaseClockMhz;
+            Add("Fabricante", vendor);
+            Add("Soquete", c.Socket);
+            Add("Núcleos físicos", cores > 0 ? cores.ToString() : null);
+            Add("Threads (lógicos)", logical > 0 ? logical.ToString() : null);
+            Add("Clock máximo declarado (WMI)", maxMhz is int mhz ? $"{mhz} MHz" : null);
+            Add("Virtualização na BIOS", c.Virt switch { true => "Ativada", false => "Desativada", _ => null });
         }
-        catch (Exception ex) { Add("WMI", "erro: " + ex.Message); }
+        else
+        {
+            if (nat.PhysicalCores > 0) Add("Núcleos físicos", nat.PhysicalCores.ToString());
+            if (nat.LogicalProcessors > 0) Add("Threads (lógicos)", nat.LogicalProcessors.ToString());
+            if (nat.BaseClockMhz is int mhz) Add("Clock máximo declarado (WMI)", $"{mhz} MHz");
+            if (wmiErr != null) Add("WMI", "erro: " + wmiErr.Message);
+        }
 
         var (family, model, stepping, micro) = Registry0();
         Add("Família / modelo / stepping", family != null ? $"{family} / {model} / {stepping}" : null);
@@ -175,21 +189,17 @@ public static class CpuInfo
     /// </summary>
     private static (int Parked, int Total)? ParkedNow()
     {
-        try
+        var rows = Wmi.Query("cpuinfo",
+            "SELECT Name, ParkingStatus FROM Win32_PerfFormattedData_Counters_ProcessorInformation",
+            r => (Name: r.Str("Name"), Parked: (r.UInt("ParkingStatus") ?? 0u) != 0));
+        int parked = 0, total = 0;
+        foreach (var row in rows)
         {
-            using var s = new ManagementObjectSearcher("SELECT Name, ParkingStatus FROM Win32_PerfFormattedData_Counters_ProcessorInformation");
-            int parked = 0, total = 0;
-            using (var results = s.Get())
-            foreach (ManagementObject mo in results)
-            using (mo)
-            {
-                if (mo["Name"]?.ToString()?.Contains("_Total") != false) continue; // "_Total" e "0,_Total"
-                total++;
-                if (Convert.ToUInt32(mo["ParkingStatus"] ?? 0u) != 0) parked++;
-            }
-            return total > 0 ? (parked, total) : null;
+            if (row.Name?.Contains("_Total") != false) continue; // "_Total" e "0,_Total"
+            total++;
+            if (row.Parked) parked++;
         }
-        catch { return null; }
+        return total > 0 ? (parked, total) : null;
     }
 
     // ---------------- ao vivo (sensores) ----------------

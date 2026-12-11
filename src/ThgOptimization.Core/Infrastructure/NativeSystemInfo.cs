@@ -1,7 +1,10 @@
 using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
+using Windows.Win32;
+using Windows.Win32.System.SystemInformation;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -24,6 +27,8 @@ public static partial class NativeSystemInfo
         string BiosDate);
 
     public readonly record struct GpuDriverEntry(string Name, string Version);
+
+    public readonly record struct CpuNativeInfo(string? Name, int? BaseClockMhz, int PhysicalCores, int LogicalProcessors);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryStatusEx
@@ -145,6 +150,70 @@ public static partial class NativeSystemInfo
             return null;
         }
     }
+
+    /// <summary>Clock nominal do processador pelo Registro (~MHz), sem consultar Win32_Processor.</summary>
+    public static int? ReadCpuClockMhz()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            return k?.GetValue("~MHz") is int mhz && mhz > 0 ? mhz : null;
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
+        {
+            AppLog.Debug("sistema", ex);
+            return null;
+        }
+    }
+
+    /// <summary>Contagem de núcleos físicos e processadores lógicos via Win32 GetLogicalProcessorInformationEx.</summary>
+    public static unsafe (int PhysicalCores, int LogicalProcessors) ReadCpuTopology()
+    {
+        try
+        {
+            uint len = 0;
+            PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore, null, &len);
+            if (len == 0) return (0, Environment.ProcessorCount);
+            byte* buf = (byte*)NativeMemory.Alloc(len);
+            try
+            {
+                if (!PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)buf, &len))
+                    return (0, Environment.ProcessorCount);
+                int physical = 0, logical = 0;
+                for (uint off = 0; off + 8 <= len;)
+                {
+                    var entry = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)(buf + off);
+                    uint size = entry->Size;
+                    if (size < 8 || off + size > len) break;
+                    if (entry->Relationship == LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore)
+                    {
+                        physical++;
+                        ushort groups = entry->Anonymous.Processor.GroupCount;
+                        for (int g = 0; g < groups; g++)
+                            logical += BitOperations.PopCount((ulong)entry->Anonymous.Processor.GroupMask[g].Mask);
+                    }
+                    off += size;
+                }
+                return (physical, logical > 0 ? logical : Environment.ProcessorCount);
+            }
+            finally { NativeMemory.Free(buf); }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug("sistema", ex);
+            return (0, Environment.ProcessorCount);
+        }
+    }
+
+    /// <summary>Nome, clock e contagem de núcleos/threads da CPU via Registro e API nativa.</summary>
+    public static CpuNativeInfo ReadCpuInfo()
+    {
+        var (phys, log) = ReadCpuTopology();
+        return new CpuNativeInfo(ReadCpuName(), ReadCpuClockMhz(), phys, log);
+    }
+
+    /// <summary>Tempo desde a inicialização do sistema via Environment.TickCount64.</summary>
+    public static TimeSpan ReadUptime() => TimeSpan.FromMilliseconds(Environment.TickCount64);
 
     /// <summary>Fabricante do sistema/notebook pelo Registro (SMBIOS), sem consultar Win32_ComputerSystem.</summary>
     public static string? ReadSystemManufacturer()

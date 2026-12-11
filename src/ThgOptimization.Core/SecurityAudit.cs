@@ -1,8 +1,8 @@
 using System.IO;
-using System.Management;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -105,44 +105,23 @@ public static class SecurityAudit
     private sealed record AvProduct(string Name, bool On, bool UpToDate);
 
     /// <summary>Produtos registrados na Central de Segurança (productState: dígitos 3-4 = ligado, 5-6 = atualizado).</summary>
-    private static List<AvProduct> SecurityCenter(string cls)
-    {
-        var list = new List<AvProduct>();
-        try
+    private static List<AvProduct> SecurityCenter(string cls) =>
+        Wmi.Query("securityaudit", $"SELECT displayName, productState FROM {cls}", o =>
         {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\SecurityCenter2"),
-                                                       new ObjectQuery($"SELECT displayName, productState FROM {cls}"));
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                uint state = Convert.ToUInt32(o["productState"] ?? 0u);
-                bool on = ((state >> 12) & 0xFF) is 0x10 or 0x11;
-                bool upToDate = ((state >> 4) & 0xFF) == 0x00;
-                list.Add(new AvProduct(o["displayName"]?.ToString() ?? "?", on, upToDate));
-            }
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
-        return list;
-    }
+            uint state = o.UInt("productState") ?? 0u;
+            bool on = ((state >> 12) & 0xFF) is 0x10 or 0x11;
+            bool upToDate = ((state >> 4) & 0xFF) == 0x00;
+            return new AvProduct(o.RawStr("displayName") ?? "?", on, upToDate);
+        }, @"\\.\root\SecurityCenter2");
 
     private sealed record Defender(bool AntivirusEnabled, bool RealTime, int SignatureAge, bool Tamper);
 
-    private static Defender? DefenderStatus()
-    {
-        try
-        {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\Microsoft\Windows\Defender"),
-                new ObjectQuery("SELECT AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureAge, IsTamperProtected FROM MSFT_MpComputerStatus"));
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o)
-                return new Defender(o["AntivirusEnabled"] is true, o["RealTimeProtectionEnabled"] is true,
-                                    Convert.ToInt32(o["AntivirusSignatureAge"] ?? 0), o["IsTamperProtected"] is true);
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
-        return null;
-    }
+    private static Defender? DefenderStatus() =>
+        Wmi.Query("securityaudit",
+            "SELECT AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureAge, IsTamperProtected FROM MSFT_MpComputerStatus",
+            o => new Defender(o.Bool("AntivirusEnabled") == true, o.Bool("RealTimeProtectionEnabled") == true,
+                o.Int("AntivirusSignatureAge") ?? 0, o.Bool("IsTamperProtected") == true),
+            @"\\.\root\Microsoft\Windows\Defender").FirstOrDefault();
 
     private static GamerCheck CheckAntivirus(List<AvProduct> av, Defender? d)
     {
@@ -346,15 +325,9 @@ public static class SecurityAudit
         };
     }
 
-    private static int MpPreference(string prop)
-    {
-        using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\Microsoft\Windows\Defender"),
-                                                   new ObjectQuery($"SELECT {prop} FROM MSFT_MpPreference"));
-        using (var results = s.Get())
-        foreach (ManagementObject o in results)
-        using (o) return Convert.ToInt32(o[prop] ?? 0);
-        return 0;
-    }
+    private static int MpPreference(string prop) =>
+        Wmi.Query("securityaudit", $"SELECT {prop} FROM MSFT_MpPreference", o => o.Int(prop) ?? 0,
+            @"\\.\root\Microsoft\Windows\Defender").FirstOrDefault();
 
     private static GamerCheck CheckSmartScreen()
     {
@@ -605,40 +578,21 @@ public static class SecurityAudit
 
     private static TpmProbe ReadTpm()
     {
-        bool present = false, enabled = false; string spec = "";
-        try
-        {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftTpm"),
-                                                       new ObjectQuery("SELECT IsEnabled_InitialValue, SpecVersion FROM Win32_Tpm"));
-            using var results = s.Get();
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                present = true; enabled = o["IsEnabled_InitialValue"] is true;
-                spec = (o["SpecVersion"]?.ToString() ?? "").Split(',')[0].Trim();
-            }
-            return new TpmProbe(present, enabled, spec, null);
-        }
-        catch (Exception ex) { return new TpmProbe(false, false, "", ex); }
+        var rows = Wmi.Query("securityaudit", "SELECT IsEnabled_InitialValue, SpecVersion FROM Win32_Tpm",
+            o => (Enabled: o.Bool("IsEnabled_InitialValue") == true, Spec: (o.RawStr("SpecVersion") ?? "").Split(',')[0].Trim()),
+            out var err, @"\\.\root\CIMV2\Security\MicrosoftTpm");
+        if (err != null) return new TpmProbe(false, false, "", err);
+        return rows.Count > 0 ? new TpmProbe(true, rows[^1].Enabled, rows[^1].Spec, null) : new TpmProbe(false, false, "", null);
     }
 
     private static DeviceGuardProbe ReadDeviceGuard()
     {
-        int vbs = 0; bool hvci = false;
-        try
-        {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard"),
-                                                       new ObjectQuery("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard"));
-            using var results = s.Get();
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                vbs = o["VirtualizationBasedSecurityStatus"] is uint v ? (int)v : 0;
-                hvci = o["SecurityServicesRunning"] is uint[] r && r.Contains(2u);
-            }
-            return new DeviceGuardProbe(vbs, hvci, null);
-        }
-        catch (Exception ex) { return new DeviceGuardProbe(0, false, ex); }
+        var rows = Wmi.Query("securityaudit",
+            "SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard",
+            o => (Vbs: o.Int("VirtualizationBasedSecurityStatus") ?? 0, Hvci: o.As<uint[]>("SecurityServicesRunning")?.Contains(2u) == true),
+            out var err, @"\\.\root\Microsoft\Windows\DeviceGuard");
+        if (err != null) return new DeviceGuardProbe(0, false, err);
+        return rows.Count > 0 ? new DeviceGuardProbe(rows[^1].Vbs, rows[^1].Hvci, null) : new DeviceGuardProbe(0, false, null);
     }
 
     private static GamerCheck? CheckTpm(TpmProbe p)
@@ -754,17 +708,10 @@ public static class SecurityAudit
 
     private static BitLockerProbe ReadBitLockerStatus(string drive)
     {
-        int status = -1;
-        try
-        {
-            using var s = new ManagementObjectSearcher(new ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption"),
-                new ObjectQuery($"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter = '{drive}'"));
-            using var results = s.Get();
-            foreach (ManagementObject o in results)
-            using (o) status = Convert.ToInt32(o["ProtectionStatus"] ?? 0);
-            return new BitLockerProbe(status, null);
-        }
-        catch (Exception ex) { return new BitLockerProbe(-1, ex); }
+        var rows = Wmi.Query("securityaudit", $"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter = '{drive}'",
+            o => o.Int("ProtectionStatus") ?? 0, out var err, @"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption");
+        if (err != null) return new BitLockerProbe(-1, err);
+        return new BitLockerProbe(rows.Count > 0 ? rows[^1] : -1, null);
     }
 
     private static GamerCheck? CheckBitLocker(bool laptop, BitLockerProbe probe)
@@ -792,14 +739,8 @@ public static class SecurityAudit
         bool srServiceDisabled = ReadLmValue(@"SYSTEM\CurrentControlSet\Services\srservice", "Start") is 4;
         bool disabledByPolicy = ReadLmValue(pol, "DisableSR") is 1 || ReadLmValue(pol, "DisableConfig") is 1;
         bool rpOff = ReadLmValue(path, "RPSessionInterval") is 0;
-        bool vssConfigured = true;
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT Volume FROM Win32_ShadowStorage");
-            using var col = s.Get();
-            vssConfigured = col.Count > 0;
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("securityaudit", swallowed); }
+        int shadowCount = Wmi.Count("securityaudit", "SELECT Volume FROM Win32_ShadowStorage", out var shadowErr);
+        bool vssConfigured = shadowErr != null || shadowCount > 0;
         bool off = srServiceDisabled || disabledByPolicy || rpOff || !vssConfigured;
         return new GamerCheck
         {
@@ -954,20 +895,12 @@ public static class SecurityAudit
 
     private static SharesProbe ReadNetworkShares()
     {
-        var shares = new List<string>();
-        try
+        var shares = Wmi.Query("securityaudit", "SELECT Name, Path, Type FROM Win32_Share", o =>
         {
-            using var s = new ManagementObjectSearcher("SELECT Name, Path, Type FROM Win32_Share");
-            using var results = s.Get();
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                string name = o["Name"]?.ToString() ?? "";
-                if (!name.EndsWith("$") && Convert.ToUInt32(o["Type"] ?? 0u) == 0) shares.Add($"{name} ({o["Path"]})");
-            }
-            return new SharesProbe(shares, null);
-        }
-        catch (Exception ex) { return new SharesProbe(null, ex); }
+            string name = o.RawStr("Name") ?? "";
+            return !name.EndsWith("$") && (o.UInt("Type") ?? 0u) == 0 ? $"{name} ({o.Raw("Path")})" : null;
+        }, out var err).Where(s => s != null).Select(s => s!).ToList();
+        return err != null ? new SharesProbe(null, err) : new SharesProbe(shares, null);
     }
 
     private static GamerCheck CheckShares(SharesProbe probe)
@@ -989,17 +922,13 @@ public static class SecurityAudit
 
     private static GuestProbe ReadGuestAccount()
     {
+        var rows = Wmi.Query("securityaudit", "SELECT Name, Disabled, SID FROM Win32_UserAccount WHERE LocalAccount = TRUE",
+            o => (Name: o.RawStr("Name"), Disabled: o.Bool("Disabled") == true, Sid: o.RawStr("SID")), out var err);
+        if (err != null) return new GuestProbe(null, true, err);
         string? name = null; bool disabled = true;
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT Name, Disabled, SID FROM Win32_UserAccount WHERE LocalAccount = TRUE");
-            using var results = s.Get();
-            foreach (ManagementObject o in results)
-            using (o)
-                if (o["SID"]?.ToString()?.EndsWith("-501") == true) { name = o["Name"]?.ToString(); disabled = o["Disabled"] is true; }
-            return new GuestProbe(name, disabled, null);
-        }
-        catch (Exception ex) { return new GuestProbe(null, true, ex); }
+        foreach (var row in rows)
+            if (row.Sid?.EndsWith("-501") == true) { name = row.Name; disabled = row.Disabled; }
+        return new GuestProbe(name, disabled, null);
     }
 
     private static GamerCheck? CheckGuest(GuestProbe probe)

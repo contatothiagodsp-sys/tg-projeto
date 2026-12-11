@@ -1,4 +1,3 @@
-using System.Management;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -46,21 +45,10 @@ public static class MemoryDiagnostics
     /// Mesma fonte do Get-MMAgent, sem abrir o PowerShell: o método estático Get da classe PS_MMAgent. O cmdlet é só uma casca em volta dela.
     /// Win32_DeviceGuard não serve aqui: fala de VBS e HVCI, não de memória. Null = indisponível neste Windows: quem chama cai no cmdlet.
     /// </summary>
-    public static MmAgentState? ReadMmAgent()
-    {
-        try
-        {
-            using var cls = new System.Management.ManagementClass(@"root\Microsoft\Windows\PS_MMAgent", "PS_MMAgent", null);
-            using var result = cls.InvokeMethod("Get", null, null);
-            if (result?["cmdletOutput"] is not System.Management.ManagementBaseObject output) return null;
-            using (output) return new MmAgentState(output["MemoryCompression"] as bool?, output["PageCombining"] as bool?);
-        }
-        catch (Exception ex) when (ex is System.Management.ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or InvalidCastException)
-        {
-            AppLog.Debug("diagnóstico", ex);
-            return null;
-        }
-    }
+    public static MmAgentState? ReadMmAgent() =>
+        Wmi.InvokeClassMethod<MmAgentState?>("diagnóstico", @"root\Microsoft\Windows\PS_MMAgent", "PS_MMAgent", "Get", null,
+            result => result.MapObject("cmdletOutput",
+                output => new MmAgentState(output.Bool("MemoryCompression"), output.Bool("PageCombining"))));
 
     /// <summary>Lê o JSON de Get-MMAgent. Texto vazio ou inválido vira null: indisponível, sem chutar.</summary>
     public static MmAgentState? ParseMmAgent(string? json)
@@ -198,20 +186,20 @@ public static class NetworkDiagnostics
 
     public static List<NetAdapterSettings> ReadAdapters()
     {
+        const string scope = @"\\.\root\StandardCimv2";
         var byName = new Dictionary<string, (string Description, bool Connected, bool Virtual, Dictionary<string, string> Properties)>(StringComparer.OrdinalIgnoreCase);
-        var scope = new ManagementScope(@"\\.\root\StandardCimv2");
-        using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Name, InterfaceDescription, MediaConnectState, Virtual FROM MSFT_NetAdapter")))
-        using (var all = s.Get())
-            foreach (ManagementObject o in all)
-                using (o)
-                    if (o["Name"]?.ToString() is string name)
-                        byName[name] = (o["InterfaceDescription"]?.ToString() ?? "", Convert.ToUInt32(o["MediaConnectState"] ?? 0u) == 1, o["Virtual"] is true, new(StringComparer.OrdinalIgnoreCase));
-        using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Name, RegistryKeyword, DisplayValue FROM MSFT_NetAdapterAdvancedPropertySettingData")))
-        using (var all = s.Get())
-            foreach (ManagementObject o in all)
-                using (o)
-                    if (o["Name"]?.ToString() is string name && byName.TryGetValue(name, out var adapter) && o["RegistryKeyword"]?.ToString() is string key)
-                        adapter.Properties[key] = o["DisplayValue"]?.ToString() ?? "";
+        foreach (var row in Wmi.Query("diagnóstico", "SELECT Name, InterfaceDescription, MediaConnectState, Virtual FROM MSFT_NetAdapter",
+                     o => (Name: o.RawStr("Name"), Desc: o.RawStr("InterfaceDescription") ?? "", Connected: (o.UInt("MediaConnectState") ?? 0u) == 1, Virt: o.Bool("Virtual") == true), scope))
+        {
+            if (row.Name is string name)
+                byName[name] = (row.Desc, row.Connected, row.Virt, new(StringComparer.OrdinalIgnoreCase));
+        }
+        foreach (var row in Wmi.Query("diagnóstico", "SELECT Name, RegistryKeyword, DisplayValue FROM MSFT_NetAdapterAdvancedPropertySettingData",
+                     o => (Name: o.RawStr("Name"), Key: o.RawStr("RegistryKeyword"), Val: o.RawStr("DisplayValue") ?? ""), scope))
+        {
+            if (row.Name is string name && byName.TryGetValue(name, out var adapter) && row.Key is string key)
+                adapter.Properties[key] = row.Val;
+        }
         return byName.Select(kv => new NetAdapterSettings(kv.Key, kv.Value.Description, kv.Value.Connected, kv.Value.Virtual, kv.Value.Properties)).ToList();
     }
 

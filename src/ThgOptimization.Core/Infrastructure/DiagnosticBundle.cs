@@ -1,7 +1,6 @@
 using System.Diagnostics.Eventing.Reader;
 using System.IO;
 using System.IO.Compression;
-using System.Management;
 using System.Text;
 using System.Text.Json;
 using ThgOptimization.Core.Benchmark;
@@ -66,7 +65,7 @@ public static class DiagnosticBundle
     private static string? Try(string what, Func<string> read)
     {
         try { return read(); }
-        catch (Exception ex) when (ex is ManagementException or EventLogException or UnauthorizedAccessException or IOException or System.Runtime.InteropServices.COMException or JsonException)
+        catch (Exception ex) when (ex is System.Management.ManagementException or EventLogException or UnauthorizedAccessException or IOException or System.Runtime.InteropServices.COMException or JsonException)
         {
             AppLog.Warn("suporte", $"Parte do pacote não lida ({what}): {ex.GetType().Name}");
             return null;
@@ -213,14 +212,12 @@ public static class DiagnosticBundle
     private static string DriversCsv()
     {
         var sb = new StringBuilder("Dispositivo,Fabricante,Versao,Data\r\n");
-        using var searcher = new ManagementObjectSearcher("SELECT DeviceName, Manufacturer, DriverVersion, DriverDate FROM Win32_PnPSignedDriver");
-        using var results = searcher.Get();
-        foreach (ManagementObject o in results)
-            using (o)
-            {
-                if (o["DeviceName"] is not string name) continue;
-                sb.Append(Csv(name, o["Manufacturer"]?.ToString(), o["DriverVersion"]?.ToString(), o["DriverDate"]?.ToString())).Append("\r\n");
-            }
+        foreach (var row in Wmi.Query("suporte", "SELECT DeviceName, Manufacturer, DriverVersion, DriverDate FROM Win32_PnPSignedDriver",
+                     o => (Name: o.RawStr("DeviceName"), Maker: o.RawStr("Manufacturer"), Ver: o.RawStr("DriverVersion"), Date: o.RawStr("DriverDate"))))
+        {
+            if (row.Name is not string name) continue;
+            sb.Append(Csv(name, row.Maker, row.Ver, row.Date)).Append("\r\n");
+        }
         return sb.ToString();
     }
 

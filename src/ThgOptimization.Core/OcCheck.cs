@@ -1,5 +1,5 @@
 ﻿using System.Diagnostics.Eventing.Reader;
-using System.Management;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -50,18 +50,11 @@ public static class OcCheck
 
     public static (string Maker, string Model) Motherboard()
     {
-        if (Infrastructure.NativeSystemInfo.ReadMotherboardAndBios() is { } info &&
+        if (NativeSystemInfo.ReadMotherboardAndBios() is { } info &&
             (info.BoardMaker.Length > 0 || info.BoardModel.Length > 0))
             return (info.BoardMaker, info.BoardModel);
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");
-            using (var results = s.Get())
-            foreach (ManagementObject mo in results)
-            using (mo)
-                return (mo["Manufacturer"]?.ToString()?.Trim() ?? "", mo["Product"]?.ToString()?.Trim() ?? "");
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("occheck", swallowed); }
-        return ("", "");
+        var rows = Wmi.Query("occheck", "SELECT Manufacturer, Product FROM Win32_BaseBoard",
+            r => (Maker: r.Str("Manufacturer") ?? "", Model: r.Str("Product") ?? ""));
+        return rows.Count > 0 ? rows[0] : ("", "");
     }
 }

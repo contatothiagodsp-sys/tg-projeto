@@ -860,21 +860,13 @@ public static partial class WindowsTweaks
     private static List<string> QueryPciKeys(string wql, string? vendorRegex)
     {
         var list = new List<string>();
-        try
+        foreach (string id in Infrastructure.Wmi.Query("windowstweaks", wql, o => o.RawStr("PNPDeviceID") ?? ""))
         {
-            using var q = new System.Management.ManagementObjectSearcher(wql);
-            using var results = q.Get();
-            foreach (System.Management.ManagementObject o in results)
-            using (o) // cada objeto WMI segura um COM: libera na hora, não no próximo GC
-            {
-                string id = o["PNPDeviceID"]?.ToString() ?? "";
-                if (!id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase)) continue;
-                if (vendorRegex != null && !System.Text.RegularExpressions.Regex.IsMatch(id, vendorRegex, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
-                string k = MsiKey(id);
-                if (!list.Contains(k)) list.Add(k);
-            }
+            if (!id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase)) continue;
+            if (vendorRegex != null && !System.Text.RegularExpressions.Regex.IsMatch(id, vendorRegex, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
+            string k = MsiKey(id);
+            if (!list.Contains(k)) list.Add(k);
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("windowstweaks", swallowed); }
         return list;
     }
 

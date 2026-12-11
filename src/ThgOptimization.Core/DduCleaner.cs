@@ -1,8 +1,8 @@
 using System.IO;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -103,21 +103,15 @@ public static class DduCleaner
 
     private static List<DriverPackage> PackagesFromWmi()
     {
-        var list = new List<DriverPackage>();
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT InfName, DriverProviderName, DeviceClass, DriverVersion FROM Win32_PnPSignedDriver");
-            using var all = s.Get();
-            foreach (ManagementObject o in all)
-            using (o) // cada objeto WMI segura um COM: libera na hora, não no próximo GC
+        var list = Wmi.Query("ddu", "SELECT InfName, DriverProviderName, DeviceClass, DriverVersion FROM Win32_PnPSignedDriver",
+            o =>
             {
-                string inf = o["InfName"]?.ToString() ?? "";
-                if (!inf.StartsWith("oem", StringComparison.OrdinalIgnoreCase)) continue;
-                string cls = (o["DeviceClass"]?.ToString() ?? "") switch { "DISPLAY" => "Display", "MEDIA" => "MEDIA", "SOFTWARECOMPONENT" => "SoftwareComponent", "EXTENSION" => "Extension", var c => c };
-                list.Add(new DriverPackage(inf, OriginalInf(inf), o["DriverProviderName"]?.ToString() ?? "", cls, o["DriverVersion"]?.ToString() ?? ""));
-            }
-        }
-        catch (Exception ex) { Infrastructure.AppLog.Warn("ddu", $"Pacotes pelo WMI: {ex.Message}"); }
+                string inf = o.RawStr("InfName") ?? "";
+                if (!inf.StartsWith("oem", StringComparison.OrdinalIgnoreCase)) return null;
+                string cls = (o.RawStr("DeviceClass") ?? "") switch { "DISPLAY" => "Display", "MEDIA" => "MEDIA", "SOFTWARECOMPONENT" => "SoftwareComponent", "EXTENSION" => "Extension", var c => c };
+                return new DriverPackage(inf, OriginalInf(inf), o.RawStr("DriverProviderName") ?? "", cls, o.RawStr("DriverVersion") ?? "");
+            }, out var err).Where(p => p != null).Select(p => p!).ToList();
+        if (err != null) AppLog.Warn("ddu", $"Pacotes pelo WMI: {err.Message}");
         return list;
     }
 
@@ -196,13 +190,10 @@ public static class DduCleaner
     public static List<(string Id, string Name)> Devices(VideoVendor v)
     {
         var list = new List<(string, string)>();
-        using var s = new ManagementObjectSearcher("SELECT PNPDeviceID, Name, PNPClass FROM Win32_PnPEntity");
-        using var all = s.Get();
-        foreach (ManagementObject o in all)
-        using (o)
+        foreach (var row in Wmi.Query("ddu", "SELECT PNPDeviceID, Name, PNPClass FROM Win32_PnPEntity",
+                     o => (Id: o.RawStr("PNPDeviceID") ?? "", Name: o.RawStr("Name"), Cls: o.RawStr("PNPClass") ?? "")))
         {
-            string id = o["PNPDeviceID"]?.ToString() ?? "", cls = o["PNPClass"]?.ToString() ?? "";
-            if (IsDevice(v, id, cls)) list.Add((id, o["Name"]?.ToString() ?? id));
+            if (IsDevice(v, row.Id, row.Cls)) list.Add((row.Id, row.Name ?? row.Id));
         }
         return list;
     }
@@ -818,19 +809,11 @@ public static class DduCleaner
     {
         string sysDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
         if (!System.Text.RegularExpressions.Regex.IsMatch(sysDrive, @"^[A-Za-z]:$")) sysDrive = "C:";
-        bool blActive = false;
-        try
-        {
-            var scope = new System.Management.ManagementScope(@"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption");
-            using var s = new System.Management.ManagementObjectSearcher(scope,
-                new System.Management.ObjectQuery($"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter='{sysDrive}'"));
-            using var res = s.Get();
-            foreach (System.Management.ManagementObject mo in res)
-                using (mo)
-                    if (Convert.ToInt32(mo["ProtectionStatus"] ?? 0) == 1)
-                        blActive = true;
-        }
-        catch (Exception ex) { Infrastructure.AppLog.Warn("ddu", $"Estado do BitLocker não lido: {ex.Message}"); }
+        var statuses = Wmi.Query("ddu",
+            $"SELECT ProtectionStatus FROM Win32_EncryptableVolume WHERE DriveLetter='{sysDrive}'",
+            mo => mo.Int("ProtectionStatus") ?? 0, out var blErr, @"\\.\root\CIMV2\Security\MicrosoftVolumeEncryption");
+        if (blErr != null) AppLog.Warn("ddu", $"Estado do BitLocker não lido: {blErr.Message}");
+        bool blActive = statuses.Any(st => st == 1);
 
         bool hasPin = HasWindowsHelloPin();
         string pinNote = hasPin

@@ -1,5 +1,5 @@
-using System.Management;
 using System.Text.RegularExpressions;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization.Core.Performance;
 
@@ -77,30 +77,22 @@ public static class SystemSecurityAdvisor
     /// <summary>Lê o estado no Windows (WMI com fallback nativo no Registro). WMI: fora da thread da janela.</summary>
     public static (bool VbsOn, bool HvciOn) ReadStatus()
     {
-        try
+        var rows = Wmi.Query("security",
+            "SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard",
+            o => (
+                Vbs: o.Int("VirtualizationBasedSecurityStatus") ?? 0,
+                Hvci: o.As<uint[]>("SecurityServicesRunning")?.Contains(2u) == true
+            ), out var err, @"\\.\root\Microsoft\Windows\DeviceGuard");
+        if (err != null)
         {
-            int vbs = 0;
-            bool hvci = false;
-            var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\DeviceGuard");
-            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard"));
-            using var results = searcher.Get();
-            foreach (ManagementObject o in results)
-                using (o)
-                {
-                    vbs = Convert.ToInt32(o["VirtualizationBasedSecurityStatus"] ?? 0);
-                    hvci = o["SecurityServicesRunning"] is uint[] running && running.Contains(2u);
-                }
-            return (vbs == 2, hvci);
-        }
-        catch (Exception ex)
-        {
-            Infrastructure.AppLog.Warn("security", ex);
+            AppLog.Warn("security", err);
             using var dg = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\DeviceGuard");
             using var hv = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity");
             bool vbsOn = dg?.GetValue("EnableVirtualizationBasedSecurity") is int v && v == 1;
             bool hvciOn = hv?.GetValue("Enabled") is int h && h == 1;
             return (vbsOn, hvciOn);
         }
+        return rows.Count > 0 ? (rows[^1].Vbs == 2, rows[^1].Hvci) : (false, false);
     }
 
     /// <summary>Item do TURBO. Peso 0: é uma escolha do usuário entre proteção e desempenho, e não entra na nota.</summary>

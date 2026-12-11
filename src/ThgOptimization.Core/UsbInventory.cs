@@ -1,6 +1,6 @@
-using System.Management;
 using System.Text;
 using System.Text.RegularExpressions;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -76,23 +76,20 @@ public static class UsbInventory
 
     public static List<UsbDev> Scan()
     {
-        var list = new List<UsbDev>();
-        using var s = new ManagementObjectSearcher(
-            "SELECT DeviceID, Name, PNPClass, Service, Status, Manufacturer FROM Win32_PnPEntity WHERE DeviceID LIKE 'USB\\\\VID_%' OR DeviceID LIKE 'HID\\\\VID_%'");
-        using (var results = s.Get())
-        foreach (ManagementObject o in results)
-        using (o)
-        {
-            string id = o["DeviceID"]?.ToString() ?? "";
-            var m = Regex.Match(id, @"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&MI_([0-9A-F]{2}))?", RegexOptions.IgnoreCase);
-            if (!m.Success) continue;
-            string vid = m.Groups[1].Value.ToUpperInvariant(), pid = m.Groups[2].Value.ToUpperInvariant();
-            string name = o["Name"]?.ToString() ?? "";
-            string? com = Regex.Match(name, @"\((COM\d+)\)") is { Success: true } c ? c.Groups[1].Value : null;
-            Known.TryGetValue((vid, pid), out var k);
-            list.Add(new UsbDev(vid, pid, m.Groups[3].Success ? m.Groups[3].Value : "", name, o["PNPClass"]?.ToString() ?? "",
-                                o["Service"]?.ToString() ?? "", o["Status"]?.ToString() ?? "", o["Manufacturer"]?.ToString() ?? "", com, id, k));
-        }
+        var list = Wmi.Query("usbinventory",
+            "SELECT DeviceID, Name, PNPClass, Service, Status, Manufacturer FROM Win32_PnPEntity WHERE DeviceID LIKE 'USB\\\\VID_%' OR DeviceID LIKE 'HID\\\\VID_%'",
+            o =>
+            {
+                string id = o.Str("DeviceID") ?? "";
+                var m = Regex.Match(id, @"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&MI_([0-9A-F]{2}))?", RegexOptions.IgnoreCase);
+                if (!m.Success) return null;
+                string vid = m.Groups[1].Value.ToUpperInvariant(), pid = m.Groups[2].Value.ToUpperInvariant();
+                string name = o.Str("Name") ?? "";
+                string? com = Regex.Match(name, @"\((COM\d+)\)") is { Success: true } c ? c.Groups[1].Value : null;
+                Known.TryGetValue((vid, pid), out var k);
+                return new UsbDev(vid, pid, m.Groups[3].Success ? m.Groups[3].Value : "", name, o.Str("PNPClass") ?? "",
+                    o.Str("Service") ?? "", o.Str("Status") ?? "", o.Str("Manufacturer") ?? "", com, id, k);
+            }).Where(d => d != null).Select(d => d!).ToList();
         return list.OrderBy(d => d.Known == null).ThenBy(d => d.Vid).ThenBy(d => d.Pid).ThenBy(d => d.Interface).ToList();
     }
 

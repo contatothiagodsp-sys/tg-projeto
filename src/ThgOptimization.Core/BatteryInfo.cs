@@ -1,5 +1,5 @@
-﻿using System.Management;
-using LibreHardwareMonitor.Hardware;
+﻿using LibreHardwareMonitor.Hardware;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -9,24 +9,8 @@ namespace ThgOptimization;
 /// </summary>
 public static class BatteryInfo
 {
-    private static List<Dictionary<string, object?>> Q(string scope, string cls)
-    {
-        var list = new List<Dictionary<string, object?>>();
-        try
-        {
-            using var s = new ManagementObjectSearcher(scope, "SELECT * FROM " + cls);
-            using var col = s.Get();
-            foreach (ManagementObject o in col)
-            using (o)
-            {
-                var d = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-                foreach (PropertyData p in o.Properties) d[p.Name] = p.Value;
-                list.Add(d);
-            }
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("batteryinfo", swallowed); }
-        return list;
-    }
+    private static List<Dictionary<string, object?>> Q(string scope, string cls) =>
+        Wmi.Query("batteryinfo", "SELECT * FROM " + cls, r => r.ToDictionary(), scope);
 
     private static Dictionary<string, object?>? At(List<Dictionary<string, object?>> l, int i) => i < l.Count ? l[i] : null;
 

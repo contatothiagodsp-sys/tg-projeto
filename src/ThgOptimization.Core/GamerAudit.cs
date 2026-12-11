@@ -2,10 +2,10 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Management;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -93,12 +93,8 @@ public static class GamerAudit
         // O nome da CPU decide ajustes (Ryzen X3D); se a tela ainda não o leu, busca pelo Registro antes de cair no WMI.
         string cpu = ctx.CpuName.Length > 0 ? ctx.CpuName : Try(() =>
         {
-            if (Infrastructure.NativeSystemInfo.ReadCpuName() is { Length: > 0 } regCpu) return regCpu;
-            using var s = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor");
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o) return o["Name"]?.ToString()?.Trim() ?? "";
-            return "";
+            if (NativeSystemInfo.ReadCpuName() is { Length: > 0 } regCpu) return regCpu;
+            return Wmi.Query("gameraudit", "SELECT Name FROM Win32_Processor", o => o.Str("Name") ?? "").FirstOrDefault() ?? "";
         }, "");
 
         void Add(string id, string area, string title, Func<GamerCheck?> build)
@@ -269,25 +265,16 @@ public static class GamerAudit
 
     private sealed record Dimm(long Bytes, int Configured, int Speed, int Type, string Part, string Slot);
 
-    private static List<Dimm> Memory()
-    {
-        var list = new List<Dimm>();
-        using var s = new ManagementObjectSearcher(
-            "SELECT Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType, PartNumber, DeviceLocator, BankLabel FROM Win32_PhysicalMemory");
-        using (var results = s.Get())
-        foreach (ManagementObject o in results)
-        using (o)
-        {
-            list.Add(new Dimm(
-                Convert.ToInt64(o["Capacity"] ?? 0L),
-                Convert.ToInt32(o["ConfiguredClockSpeed"] ?? 0),
-                Convert.ToInt32(o["Speed"] ?? 0),
-                Convert.ToInt32(o["SMBIOSMemoryType"] ?? 0),
-                (o["PartNumber"]?.ToString() ?? "").Trim(),
-                $"{o["BankLabel"]} {o["DeviceLocator"]}".Trim()));
-        }
-        return list;
-    }
+    private static List<Dimm> Memory() =>
+        Wmi.Query("gameraudit",
+            "SELECT Capacity, ConfiguredClockSpeed, Speed, SMBIOSMemoryType, PartNumber, DeviceLocator, BankLabel FROM Win32_PhysicalMemory",
+            o => new Dimm(
+                o.Long("Capacity") ?? 0L,
+                o.Int("ConfiguredClockSpeed") ?? 0,
+                o.Int("Speed") ?? 0,
+                o.Int("SMBIOSMemoryType") ?? 0,
+                o.Str("PartNumber") ?? "",
+                $"{o.RawStr("BankLabel")} {o.RawStr("DeviceLocator")}".Trim()));
 
     private static string DdrName(int type) => type switch { 24 => "DDR3", 26 => "DDR4", 34 => "DDR5", 35 => "LPDDR5", 30 => "LPDDR4", _ => "DDR" };
 
@@ -321,7 +308,7 @@ public static class GamerAudit
     {
         List<Dimm> ram;
         try { ram = Memory(); }
-        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { Infrastructure.AppLog.Debug("ram", ex); return null; }
+        catch (Exception ex) when (ex is System.Management.ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { AppLog.Debug("ram", ex); return null; }
         if (ram.Count == 0) return null;
         int configured = ram.Min(d => d.Configured > 0 ? d.Configured : d.Speed);
         string ddr = DdrName(ram[0].Type);
@@ -570,24 +557,15 @@ public static class GamerAudit
     internal static (int Media, int Bus, string Model)? PhysicalDiskOf(char letter)
     {
         if (!char.IsAsciiLetter(letter)) return null; // a letra entra na consulta WMI: só A–Z
-        var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\Storage");
-        uint? number = null;
-        using (var s = new ManagementObjectSearcher(scope, new ObjectQuery($"SELECT DiskNumber FROM MSFT_Partition WHERE DriveLetter = '{letter}'")))
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o) number = Convert.ToUInt32(o["DiskNumber"]);
+        const string scope = @"\\.\root\Microsoft\Windows\Storage";
+        var numbers = Wmi.Query("gameraudit", $"SELECT DiskNumber FROM MSFT_Partition WHERE DriveLetter = '{letter}'",
+            o => o.UInt("DiskNumber"), scope);
+        uint? number = numbers.Count > 0 ? numbers[^1] : null;
         if (number == null) return null;
 
-        int media = 0, bus = 0; string model = "";
-        using (var s = new ManagementObjectSearcher(scope, new ObjectQuery($"SELECT FriendlyName, MediaType, BusType FROM MSFT_PhysicalDisk WHERE DeviceId = '{number}'")))
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o)
-            {
-                media = Convert.ToInt32(o["MediaType"] ?? 0); bus = Convert.ToInt32(o["BusType"] ?? 0);
-                model = o["FriendlyName"]?.ToString() ?? "";
-            }
-        return (media, bus, model);
+        var disks = Wmi.Query("gameraudit", $"SELECT FriendlyName, MediaType, BusType FROM MSFT_PhysicalDisk WHERE DeviceId = '{number}'",
+            o => (Media: o.Int("MediaType") ?? 0, Bus: o.Int("BusType") ?? 0, Model: o.RawStr("FriendlyName") ?? ""), scope);
+        return disks.Count > 0 ? disks[^1] : (0, 0, "");
     }
 
     private static GamerCheck? CheckSystemDisk()
@@ -632,19 +610,13 @@ public static class GamerAudit
 
     private static bool? DetectPortableChassis()
     {
-        try
+        foreach (var types in Wmi.Query("gameraudit", "SELECT ChassisTypes FROM Win32_SystemEnclosure",
+                     o => o.As<ushort[]>("ChassisTypes")))
         {
-            using var s = new ManagementObjectSearcher("SELECT ChassisTypes FROM Win32_SystemEnclosure");
-            using var col = s.Get();
-            foreach (ManagementObject o in col)
-            using (o)
-            {
-                if (o["ChassisTypes"] is not ushort[] types || types.Length == 0) continue;
-                // SMBIOS: 8=Portable, 9=Laptop, 10=Notebook, 11=Hand Held, 14=Sub Notebook, 30=Tablet, 31=Convertible, 32=Detachable
-                return types.Any(t => t is 8 or 9 or 10 or 11 or 14 or 30 or 31 or 32);
-            }
+            if (types == null || types.Length == 0) continue;
+            // SMBIOS: 8=Portable, 9=Laptop, 10=Notebook, 11=Hand Held, 14=Sub Notebook, 30=Tablet, 31=Convertible, 32=Detachable
+            return types.Any(t => t is 8 or 9 or 10 or 11 or 14 or 30 or 31 or 32);
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
         return null;
     }
 
@@ -705,13 +677,9 @@ public static class GamerAudit
 
     private static GamerCheck? CheckPagefile()
     {
-        bool auto = false; int files = 0;
-        using (var s = new ManagementObjectSearcher("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem"))
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o) auto = o["AutomaticManagedPagefile"] is true;
-        using (var s = new ManagementObjectSearcher("SELECT Name FROM Win32_PageFileUsage"))
-            using (var results = s.Get()) files = results.Count;
+        bool auto = Wmi.Query("gameraudit", "SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem",
+            o => o.Bool("AutomaticManagedPagefile") == true).Any(v => v);
+        int files = Wmi.Count("gameraudit", "SELECT Name FROM Win32_PageFileUsage");
         bool ok = auto || files > 0;
         return new GamerCheck
         {
@@ -834,52 +802,36 @@ public static class GamerAudit
     /// </summary>
     internal static string? RebarFromWmi(string gpuName)
     {
-        try
+        foreach (var vc in Wmi.Query("gameraudit", "SELECT PNPDeviceID, Name FROM Win32_VideoController",
+                     o => (Name: o.Str("Name"), Id: o.RawStr("PNPDeviceID") ?? "")))
         {
-            using var s = new ManagementObjectSearcher("SELECT PNPDeviceID, Name FROM Win32_VideoController");
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o)
+            if (!string.Equals(vc.Name, gpuName.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (!vc.Id.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)) return null;
+            ulong biggest = 0;
+            foreach (var range in Wmi.Query("gameraudit",
+                         $"ASSOCIATORS OF {{Win32_PnPEntity.DeviceID='{vc.Id.Replace("\\", "\\\\").Replace("'", "\\'")}'}} WHERE ResultClass = Win32_DeviceMemoryAddress",
+                         m => (Start: m.ULong("StartingAddress") ?? 0UL, End: m.ULong("EndingAddress") ?? 0UL)))
             {
-                if (!string.Equals(o["Name"]?.ToString()?.Trim(), gpuName.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
-                string id = o["PNPDeviceID"]?.ToString() ?? "";
-                if (!id.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)) return null;
-                ulong biggest = 0;
-                using var a = new ManagementObjectSearcher(
-                    $"ASSOCIATORS OF {{Win32_PnPEntity.DeviceID='{id.Replace("\\", "\\\\").Replace("'", "\\'")}'}} WHERE ResultClass = Win32_DeviceMemoryAddress");
-                using (var addresses = a.Get())
-                foreach (ManagementObject m in addresses)
-                using (m)
-                {
-                    ulong st = Convert.ToUInt64(m["StartingAddress"] ?? 0UL), en = Convert.ToUInt64(m["EndingAddress"] ?? 0UL);
-                    if (en > st) biggest = Math.Max(biggest, en - st + 1);
-                }
-                if (biggest > 300UL << 20) return $"Ativado (a CPU enxerga {biggest >> 20:N0} MB da placa)";
-                if (biggest >= 250UL << 20) return "Desativado (a CPU enxerga só 256 MB da placa)";
-                return null;
+                if (range.End > range.Start) biggest = Math.Max(biggest, range.End - range.Start + 1);
             }
+            if (biggest > 300UL << 20) return $"Ativado (a CPU enxerga {biggest >> 20:N0} MB da placa)";
+            if (biggest >= 250UL << 20) return "Desativado (a CPU enxerga só 256 MB da placa)";
+            return null;
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
         return null;
     }
 
     /// <summary>Dispositivos de driver da AMD (chipset, PPM, otimizador do 3D V-Cache) com versão e data.</summary>
-    private static List<(string Name, string Version, DateTime? Date)> AmdDevices()
-    {
-        var list = new List<(string, string, DateTime?)>();
-        using var s = new ManagementObjectSearcher(
-            "SELECT DeviceName, DriverVersion, DriverDate FROM Win32_PnPSignedDriver WHERE DeviceName LIKE 'AMD%'");
-        using (var results = s.Get())
-        foreach (ManagementObject o in results)
-        using (o)
-        {
-            DateTime? date = null;
-            if (o["DriverDate"]?.ToString() is { Length: >= 8 } d &&
-                DateTime.TryParseExact(d[..8], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)) date = dt;
-            list.Add((o["DeviceName"]?.ToString() ?? "", o["DriverVersion"]?.ToString() ?? "", date));
-        }
-        return list;
-    }
+    private static List<(string Name, string Version, DateTime? Date)> AmdDevices() =>
+        Wmi.Query("gameraudit",
+            "SELECT DeviceName, DriverVersion, DriverDate FROM Win32_PnPSignedDriver WHERE DeviceName LIKE 'AMD%'",
+            o =>
+            {
+                DateTime? date = null;
+                if (o.RawStr("DriverDate") is { Length: >= 8 } d &&
+                    DateTime.TryParseExact(d[..8], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)) date = dt;
+                return (o.RawStr("DeviceName") ?? "", o.RawStr("DriverVersion") ?? "", date);
+            });
 
     private static GamerCheck? CheckAmdChipset(List<(string Name, string Version, DateTime? Date)> amd, string cpu)
     {
@@ -988,14 +940,8 @@ public static class GamerAudit
         if (displays.Count == 0 || !gpus.Any(g => IsDiscrete(g.Name))) return null;
         var main = displays.FirstOrDefault(d => d.Primary) ?? displays[0];
         bool onDiscrete = IsDiscrete(main.Adapter);
-        string maker = Infrastructure.NativeSystemInfo.ReadSystemManufacturer() ?? Try2(() =>
-        {
-            using var s = new ManagementObjectSearcher("SELECT Manufacturer FROM Win32_ComputerSystem");
-            using (var results = s.Get())
-            foreach (ManagementObject o in results)
-            using (o) return o["Manufacturer"]?.ToString() ?? "";
-            return "";
-        }) ?? "";
+        string maker = NativeSystemInfo.ReadSystemManufacturer() ?? Try2(() =>
+            Wmi.Query("gameraudit", "SELECT Manufacturer FROM Win32_ComputerSystem", o => o.RawStr("Manufacturer") ?? "").FirstOrDefault() ?? "") ?? "";
         string m = maker.ToUpperInvariant();
         string how = m.Contains("ASUS") ? "Armoury Crate → Modo de GPU (GPU Mode) → \"Ultimate\" (ou \"Somente dGPU\") e reinicie."
                    : m.Contains("LENOVO") ? "Lenovo Vantage ou Legion Space → Modo de GPU/\"Hybrid Mode\" → Somente GPU dedicada (dGPU) e reinicie."

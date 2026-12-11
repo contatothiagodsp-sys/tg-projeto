@@ -53,24 +53,17 @@ public static class UpdateRegression
             _driverAt = DateTime.Now;
             return _driverCache;
         }
-        try
+        string? best = null;
+        foreach (var row in Infrastructure.Wmi.Query("regressão", "SELECT DriverVersion, AdapterRAM, Name FROM Win32_VideoController",
+                     o => (Name: o.RawStr("Name") ?? "", Ver: o.RawStr("DriverVersion"))))
         {
-            using var q = new System.Management.ManagementObjectSearcher("SELECT DriverVersion, AdapterRAM, Name FROM Win32_VideoController");
-            string? best = null;
-            foreach (System.Management.ManagementObject o in q.Get())
-                using (o)
-                {
-                    string name = o["Name"]?.ToString() ?? "";
-                    if (name.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)) continue;
-                    string? v = o["DriverVersion"]?.ToString();
-                    // GPU dedicada primeiro: NVIDIA/AMD/Arc antes da integrada.
-                    if (best == null || name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) || name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase) || name.Contains("Arc", StringComparison.OrdinalIgnoreCase))
-                        best = v;
-                }
-            _driverCache = best;
-            _driverAt = DateTime.Now;
+            if (row.Name.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)) continue;
+            // GPU dedicada primeiro: NVIDIA/AMD/Arc antes da integrada.
+            if (best == null || row.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) || row.Name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase) || row.Name.Contains("Arc", StringComparison.OrdinalIgnoreCase))
+                best = row.Ver;
         }
-        catch (Exception ex) { Infrastructure.AppLog.Debug("regressão", ex); }
+        _driverCache = best;
+        _driverAt = DateTime.Now;
         return _driverCache;
     }
 

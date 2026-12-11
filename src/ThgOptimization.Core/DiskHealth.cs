@@ -1,6 +1,5 @@
 ﻿using System.Buffers.Binary;
 using System.IO;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -64,86 +63,77 @@ public static class DiskHealth
         var raws = new Dictionary<int, Raw>();
 
         // 1) Base: Win32_DiskDrive (existe em qualquer Windows)
-        try
-        {
-            using var s = new ManagementObjectSearcher("SELECT Index, Model, SerialNumber, FirmwareRevision, InterfaceType, Size, PNPDeviceID, MediaType FROM Win32_DiskDrive");
-            using var col = s.Get();
-            foreach (ManagementObject d in col)
-            using (d)
+        var disks = Wmi.Query("diskhealth",
+            "SELECT Index, Model, SerialNumber, FirmwareRevision, InterfaceType, Size, PNPDeviceID, MediaType FROM Win32_DiskDrive",
+            d =>
             {
-                int idx = Convert.ToInt32(d["Index"] ?? 0);
-                string pnp = d["PNPDeviceID"]?.ToString() ?? "";
-                raws[idx] = new Raw
+                int idx = d.Int("Index") ?? 0;
+                string pnp = d.RawStr("PNPDeviceID") ?? "";
+                return new Raw
                 {
                     Index = idx,
-                    Model = d["Model"]?.ToString()?.Trim() ?? $"Disco {idx}",
-                    Serial = d["SerialNumber"]?.ToString()?.Trim() ?? "",
-                    Firmware = d["FirmwareRevision"]?.ToString()?.Trim() ?? "",
-                    Bus = pnp.StartsWith("USBSTOR", StringComparison.OrdinalIgnoreCase) ? "USB" : (d["InterfaceType"]?.ToString() ?? ""),
-                    Size = Convert.ToInt64(d["Size"] ?? 0L),
+                    Model = d.Str("Model") ?? $"Disco {idx}",
+                    Serial = d.Str("SerialNumber") ?? "",
+                    Firmware = d.Str("FirmwareRevision") ?? "",
+                    Bus = pnp.StartsWith("USBSTOR", StringComparison.OrdinalIgnoreCase) ? "USB" : (d.RawStr("InterfaceType") ?? ""),
+                    Size = d.Long("Size") ?? 0L,
                     Pnp = pnp,
                 };
-            }
-        }
-        catch (Exception ex) { return new List<DiskHealthCard> { ErrorCard(ex.Message) }; }
+            }, out var diskErr);
+        if (diskErr != null) return new List<DiskHealthCard> { ErrorCard(diskErr.Message) };
+        foreach (var r in disks) raws[r.Index] = r;
 
         // 2) API de armazenamento: tipo de mídia, saúde geral e contadores de confiabilidade (temperatura, desgaste, horas...)
-        try
+        var idByDeviceId = new Dictionary<string, int>();
+        foreach (var d in Wmi.Query("diskhealth", "SELECT DeviceId, HealthStatus, MediaType, BusType FROM MSFT_PhysicalDisk",
+                     o => (DevId: o.RawStr("DeviceId") ?? "", Health: o.Int("HealthStatus") ?? 5, Media: o.Int("MediaType") ?? 0, Bus: o.Int("BusType") ?? 0),
+                     StorageScope))
         {
-            var scope = new ManagementScope(StorageScope);
-            scope.Connect();
-            var idByDeviceId = new Dictionary<string, int>();
-            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT DeviceId, HealthStatus, MediaType, BusType FROM MSFT_PhysicalDisk")))
-            using (var col = s.Get())
-                foreach (ManagementObject d in col)
-                using (d)
-                {
-                    string devId = d["DeviceId"]?.ToString() ?? "";
-                    if (!int.TryParse(devId, out int idx) || !raws.TryGetValue(idx, out var r)) continue;
-                    idByDeviceId[devId] = idx;
-                    r.Health = Convert.ToInt32(d["HealthStatus"] ?? 5);
-                    r.Media = Convert.ToInt32(d["MediaType"] ?? 0) switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => "" };
-                    int bus = Convert.ToInt32(d["BusType"] ?? 0);
-                    r.Bus = bus switch { 17 => "NVMe", 11 => "SATA", 7 => "USB", 10 => "SAS", 8 => "RAID", _ => r.Bus };
-                }
-
-            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT DeviceId, Temperature, TemperatureMax, Wear, PowerOnHours, ReadErrorsTotal, WriteErrorsTotal, ReadErrorsUncorrected, WriteErrorsUncorrected, StartStopCycleCount FROM MSFT_StorageReliabilityCounter")))
-            using (var col = s.Get())
-                foreach (ManagementObject c in col)
-                using (c)
-                {
-                    string devId = c["DeviceId"]?.ToString() ?? "";
-                    if (!idByDeviceId.TryGetValue(devId, out int idx)) continue;
-                    var r = raws[idx];
-                    r.Temp = Num(c["Temperature"]);
-                    r.TempMax = Num(c["TemperatureMax"]);
-                    r.Wear = Num(c["Wear"]);
-                    r.PowerOnHours = (long?)Num(c["PowerOnHours"]);
-                    r.ReadErr = (long?)Num(c["ReadErrorsTotal"]);
-                    r.WriteErr = (long?)Num(c["WriteErrorsTotal"]);
-                    r.ReadErrUncorrected = (long?)Num(c["ReadErrorsUncorrected"]);
-                    r.WriteErrUncorrected = (long?)Num(c["WriteErrorsUncorrected"]);
-                    r.StartStop = (long?)Num(c["StartStopCycleCount"]);
-                }
+            if (!int.TryParse(d.DevId, out int idx) || !raws.TryGetValue(idx, out var r)) continue;
+            idByDeviceId[d.DevId] = idx;
+            r.Health = d.Health;
+            r.Media = d.Media switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => "" };
+            r.Bus = d.Bus switch { 17 => "NVMe", 11 => "SATA", 7 => "USB", 10 => "SAS", 8 => "RAID", _ => r.Bus };
         }
-        catch { /* sem a API de armazenamento (ou sem permissão): segue só com o resto */ }
-
-        // 3) S.M.A.R.T. "falha prevista" (o disco avisa que vai falhar)
-        try
+        if (idByDeviceId.Count > 0)
         {
-            using var s = new ManagementObjectSearcher(@"root\wmi", "SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus");
-            using var col = s.Get();
-            foreach (ManagementObject p in col)
-            using (p)
+            foreach (var c in Wmi.Query("diskhealth",
+                         "SELECT DeviceId, Temperature, TemperatureMax, Wear, PowerOnHours, ReadErrorsTotal, WriteErrorsTotal, ReadErrorsUncorrected, WriteErrorsUncorrected, StartStopCycleCount FROM MSFT_StorageReliabilityCounter",
+                         o => (
+                             DevId: o.RawStr("DeviceId") ?? "",
+                             Temp: Num(o.Raw("Temperature")),
+                             TempMax: Num(o.Raw("TemperatureMax")),
+                             Wear: Num(o.Raw("Wear")),
+                             PowerOn: (long?)Num(o.Raw("PowerOnHours")),
+                             ReadErr: (long?)Num(o.Raw("ReadErrorsTotal")),
+                             WriteErr: (long?)Num(o.Raw("WriteErrorsTotal")),
+                             ReadUnc: (long?)Num(o.Raw("ReadErrorsUncorrected")),
+                             WriteUnc: (long?)Num(o.Raw("WriteErrorsUncorrected")),
+                             StartStop: (long?)Num(o.Raw("StartStopCycleCount"))
+                         ), StorageScope))
             {
-                string inst = p["InstanceName"]?.ToString() ?? "";
-                bool fail = p["PredictFailure"] is bool b && b;
-                foreach (var r in raws.Values)
-                    if (r.Pnp.Length > 0 && inst.StartsWith(r.Pnp, StringComparison.OrdinalIgnoreCase))
-                        r.PredictFail = (r.PredictFail ?? false) || fail;
+                if (!idByDeviceId.TryGetValue(c.DevId, out int idx)) continue;
+                var r = raws[idx];
+                r.Temp = c.Temp;
+                r.TempMax = c.TempMax;
+                r.Wear = c.Wear;
+                r.PowerOnHours = c.PowerOn;
+                r.ReadErr = c.ReadErr;
+                r.WriteErr = c.WriteErr;
+                r.ReadErrUncorrected = c.ReadUnc;
+                r.WriteErrUncorrected = c.WriteUnc;
+                r.StartStop = c.StartStop;
             }
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("diskhealth", swallowed); }
+
+        // 3) S.M.A.R.T. "falha prevista" (o disco avisa que vai falhar)
+        foreach (var p in Wmi.Query("diskhealth", "SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus",
+                     o => (Inst: o.RawStr("InstanceName") ?? "", Fail: o.Bool("PredictFailure") == true), @"root\wmi"))
+        {
+            foreach (var r in raws.Values)
+                if (r.Pnp.Length > 0 && p.Inst.StartsWith(r.Pnp, StringComparison.OrdinalIgnoreCase))
+                    r.PredictFail = (r.PredictFail ?? false) || p.Fail;
+        }
 
         // 4) Letras das unidades de cada disco
         try { FillLetters(raws); } catch { }
@@ -226,26 +216,25 @@ public static class DiskHealth
     private static void FillLetters(Dictionary<int, Raw> raws)
     {
         var diskOfPart = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        using (var s = new ManagementObjectSearcher("SELECT Antecedent, Dependent FROM Win32_DiskDriveToDiskPartition"))
-        using (var col = s.Get())
-            foreach (ManagementObject a in col)
-            using (a)
-                if (RefId(a["Antecedent"]) is string disk && RefId(a["Dependent"]) is string part) diskOfPart[part] = disk;
+        foreach (var a in Wmi.Query("diskhealth", "SELECT Antecedent, Dependent FROM Win32_DiskDriveToDiskPartition",
+                     o => (Disk: RefId(o.Raw("Antecedent")), Part: RefId(o.Raw("Dependent")))))
+        {
+            if (a.Disk is string disk && a.Part is string part) diskOfPart[part] = disk;
+        }
 
         var letters = new Dictionary<int, List<string>>();
-        using (var s = new ManagementObjectSearcher("SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition"))
-        using (var col = s.Get())
-            foreach (ManagementObject a in col)
-            using (a)
-                if (RefId(a["Antecedent"]) is string part && RefId(a["Dependent"]) is string letter &&
-                    diskOfPart.TryGetValue(part, out var disk))
-                {
-                    var m = Regex.Match(disk, @"PHYSICALDRIVE(\d+)", RegexOptions.IgnoreCase);
-                    if (!m.Success) continue;
-                    int idx = int.Parse(m.Groups[1].Value);
-                    if (!letters.TryGetValue(idx, out var l)) letters[idx] = l = new List<string>();
-                    l.Add(letter);
-                }
+        foreach (var a in Wmi.Query("diskhealth", "SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition",
+                     o => (Part: RefId(o.Raw("Antecedent")), Letter: RefId(o.Raw("Dependent")))))
+        {
+            if (a.Part is string part && a.Letter is string letter && diskOfPart.TryGetValue(part, out var disk))
+            {
+                var m = Regex.Match(disk, @"PHYSICALDRIVE(\d+)", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                int idx = int.Parse(m.Groups[1].Value);
+                if (!letters.TryGetValue(idx, out var l)) letters[idx] = l = new List<string>();
+                l.Add(letter);
+            }
+        }
         foreach (var kv in letters)
             if (raws.TryGetValue(kv.Key, out var r)) r.Letters = string.Join(" ", kv.Value.Distinct().OrderBy(x => x));
     }

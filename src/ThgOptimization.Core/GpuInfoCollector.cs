@@ -1,7 +1,7 @@
 using System.IO;
-using System.Management;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -75,33 +75,29 @@ public static class GpuInfoCollector
 {
     public static List<GpuInfo> Collect()
     {
-        var result = new List<GpuInfo>();
         var adapters = Dxgi.Enumerate();
         var nvDevices = Nvml.Devices();
 
-        using var searcher = new ManagementObjectSearcher("SELECT * FROM Win32_VideoController");
-        using (var results = searcher.Get())
-        foreach (ManagementObject vc in results)
-        using (vc)
+        var result = Wmi.Query("gpuinfocollector", "SELECT * FROM Win32_VideoController", vc =>
         {
-            try { result.Add(Build(vc, adapters, nvDevices)); }
+            try { return Build(vc, adapters, nvDevices); }
             catch (Exception ex)
             {
-                var g = new GpuInfo { Name = vc["Name"]?.ToString() ?? "GPU" };
+                var g = new GpuInfo { Name = vc.RawStr("Name") ?? "GPU" };
                 g.Sections.Add(new InfoNode { Header = "ERRO" }.Also(n => n.Add("Falha ao ler", ex.Message)));
-                result.Add(g);
+                return g;
             }
-        }
+        });
         // Placa dedicada primeiro (mais VRAM).
         return result.OrderByDescending(g => g.VramBytes).ToList();
     }
 
     private static InfoNode Also(this InfoNode n, Action<InfoNode> a) { a(n); return n; }
 
-    private static GpuInfo Build(ManagementObject vc, List<Dxgi.Adapter> adapters, List<(IntPtr Handle, Nvml.PciInfo Pci)> nvDevices)
+    private static GpuInfo Build(WmiRow vc, List<Dxgi.Adapter> adapters, List<(IntPtr Handle, Nvml.PciInfo Pci)> nvDevices)
     {
-        string name = vc["Name"]?.ToString()?.Trim() ?? "GPU";
-        string pnp = vc["PNPDeviceID"]?.ToString() ?? "";
+        string name = vc.Str("Name") ?? "GPU";
+        string pnp = vc.RawStr("PNPDeviceID") ?? "";
         var m = Regex.Match(pnp, @"VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})(?:&SUBSYS_([0-9A-F]{4})([0-9A-F]{4}))?(?:&REV_([0-9A-F]{2}))?",
                             RegexOptions.IgnoreCase);
         string ven = m.Groups[1].Value.ToUpperInvariant(), dev = m.Groups[2].Value.ToUpperInvariant();
@@ -246,11 +242,11 @@ public static class GpuInfoCollector
         string? vbios = h != IntPtr.Zero ? Nvml.Vbios(h) : null;
         vbios ??= RegString(reg, "HardwareInformation.BiosString");
         drv.Add("BIOS (VBIOS)", vbios ?? "—");
-        string wmiVer = vc["DriverVersion"]?.ToString() ?? "—";
+        string wmiVer = vc.RawStr("DriverVersion") ?? "—";
         string? nvVer = h != IntPtr.Zero ? Nvml.DriverVersion() : null;
         drv.Add("Versão do driver", nvVer != null ? $"{nvVer} ({wmiVer})" : wmiVer);
-        if (vc["DriverDate"] is string dd && dd.Length >= 8)
-            drv.Add("Data do driver", ManagementDateTimeConverter.ToDateTime(dd).ToString("dd/MM/yyyy"));
+        if (vc.RawStr("DriverDate") is string dd && dd.Length >= 8 && Wmi.ParseDate(dd) is DateTime drvDate)
+            drv.Add("Data do driver", drvDate.ToString("dd/MM/yyyy"));
         drv.Add("Assinatura digital", DriverSigner(pnp));
         if (h != IntPtr.Zero)
         {
@@ -299,30 +295,22 @@ public static class GpuInfoCollector
     {
         var dict = new Dictionary<string, object?>();
         if (pnpId.Length == 0) return dict;
-        try
+        var keys = new Dictionary<string, object?>
         {
-            // Instanciar pelo caminho do objeto falha ("Não encontrado"); via consulta funciona.
-            using var s = new ManagementObjectSearcher($"SELECT * FROM Win32_PnPEntity WHERE DeviceID='{pnpId.Replace("\\", "\\\\")}'");
-            using var results = s.Get();
-            foreach (ManagementObject mo in results)
-            using (mo)
+            ["devicePropertyKeys"] = new[]
             {
-                using var input = mo.GetMethodParameters("GetDeviceProperties");
-                input["devicePropertyKeys"] = new[]
-                {
-                    "DEVPKEY_PciDevice_CurrentLinkSpeed", "DEVPKEY_PciDevice_CurrentLinkWidth",
-                    "DEVPKEY_PciDevice_MaxLinkSpeed", "DEVPKEY_PciDevice_MaxLinkWidth",
-                    "DEVPKEY_Device_Driver", "DEVPKEY_Device_LocationInfo"
-                };
-                using var output = mo.InvokeMethod("GetDeviceProperties", input, null);
-                if (output?["deviceProperties"] is ManagementBaseObject[] props)
-                    foreach (var p in props)
-                    using (p)
-                        if (p["KeyName"] is string k) dict[k] = p["Data"];
-                break; // o DeviceID é único: só existe um
+                "DEVPKEY_PciDevice_CurrentLinkSpeed", "DEVPKEY_PciDevice_CurrentLinkWidth",
+                "DEVPKEY_PciDevice_MaxLinkSpeed", "DEVPKEY_PciDevice_MaxLinkWidth",
+                "DEVPKEY_Device_Driver", "DEVPKEY_Device_LocationInfo"
             }
-        }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gpuinfocollector", swallowed); }
+        };
+        // Instanciar pelo caminho do objeto falha ("Não encontrado"); via consulta funciona.
+        var rows = Wmi.Query("gpuinfocollector", $"SELECT * FROM Win32_PnPEntity WHERE DeviceID='{pnpId.Replace("\\", "\\\\")}'",
+            mo => mo.Invoke("gpuinfocollector", "GetDeviceProperties", keys, output =>
+                output.MapArray("deviceProperties", p => (Key: p.RawStr("KeyName"), Data: p.Raw("Data")))));
+        if (rows.Count > 0 && rows[0] != null)
+            foreach (var (k, data) in rows[0]!)
+                if (k != null) dict[k] = data;
         return dict;
     }
 
@@ -353,22 +341,16 @@ public static class GpuInfoCollector
 
     private static string DriverSigner(string pnpId)
     {
-        try
+        var rows = Wmi.Query("gpuinfocollector",
+            $"SELECT IsSigned, Signer FROM Win32_PnPSignedDriver WHERE DeviceID='{pnpId.Replace("\\", "\\\\")}'",
+            d => (Signed: d.Bool("IsSigned") == true, Signer: d.RawStr("Signer") ?? ""));
+        if (rows.Count > 0)
         {
-            using var s = new ManagementObjectSearcher(
-                $"SELECT IsSigned, Signer FROM Win32_PnPSignedDriver WHERE DeviceID='{pnpId.Replace("\\", "\\\\")}'");
-            using (var results = s.Get())
-            foreach (ManagementObject d in results)
-            using (d)
-            {
-                bool signed = d["IsSigned"] is bool b && b;
-                string signer = d["Signer"]?.ToString() ?? "";
-                if (!signed) return "Não assinado";
-                return signer.Contains("Windows Hardware Compatibility", StringComparison.OrdinalIgnoreCase)
-                    ? "WHQL (Microsoft)" : $"Assinado · {signer}";
-            }
+            var (signed, signer) = rows[0];
+            if (!signed) return "Não assinado";
+            return signer.Contains("Windows Hardware Compatibility", StringComparison.OrdinalIgnoreCase)
+                ? "WHQL (Microsoft)" : $"Assinado · {signer}";
         }
-        catch (Exception swallowed) { Infrastructure.AppLog.Debug("gpuinfocollector", swallowed); }
         return "—";
     }
 
