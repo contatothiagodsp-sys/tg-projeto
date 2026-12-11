@@ -51,11 +51,13 @@ public partial class MainWindow : Window
     private bool _tickRunning;
 
     private TrayIcon? _tray;
+    private Action? _initTray;
     private ToastWindow? _toast;
     private OverlayWindow? _overlay;
     private UpdateInfo? _update;
     private bool _updating;
     private bool _exiting;
+    private bool _postPaintStarted;
     private bool _hardwareLoadStarted;
     private bool _agentStartAttempted;
     private bool _usingRustOverlay;
@@ -122,31 +124,23 @@ public partial class MainWindow : Window
             try { await _tickGuard.StepAsync("tique", MainTickAsync); }
             finally { _tickRunning = false; }
         };
-        _tickTimer.Start();
-
         ThemeManager.Changed += ApplyDwmThemeAttributes;
-        Opened += async (_, _) =>
+        Opened += (_, _) =>
         {
             StartupLog.Mark("MainWindow.Opened");
             StartupLog.Flush();
-            // O segundo quadro só é pedido depois que o primeiro foi desenhado: a marca fica logo após a primeira pintura.
-            // O medir.yml lê esta linha e compara com a meta de 1,5 s.
-            RequestAnimationFrame(_ => RequestAnimationFrame(_ => StartupLog.Mark("Primeira pintura")));
-            // Retrato da memória com o app parado (o medir.yml mede aos 60 s): quanto é do .NET e o que foi carregado.
-            _ = Task.Delay(TimeSpan.FromSeconds(55)).ContinueWith(_ => AppLog.Info("memória", DescribeMemoryWithSkia()), TaskScheduler.Default);
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
             RegisterAllHotkeys();
-            await LoadHardwareAsync();
-            if (FirstRunAssistant.ShouldRun(_settings) && IsVisible)
+            // Retrato da memória com o app parado (o medir.yml mede aos 60 s): quanto é do .NET e o que foi carregado.
+            _ = Task.Delay(TimeSpan.FromSeconds(55)).ContinueWith(_ => AppLog.Info("memória", DescribeMemoryWithSkia()), TaskScheduler.Default);
+            // O segundo quadro só é pedido depois que o primeiro foi desenhado: a marca fica logo após a primeira pintura.
+            // O medir.yml lê esta linha e compara com a meta de 1,5 s. Bandeja, sensores, lojas e alertas entram só depois dela.
+            RequestAnimationFrame(t1 => RequestAnimationFrame(t2 =>
             {
-                try
-                {
-                    await new FirstRunAssistant((t, m, yes, no) => DialogWindow.ConfirmAsync(this, t, m, yes, no), NavigateTo, () => _settings.RequestSave()).RunAsync(_settings);
-                    if (PageHost.Content is ILazyPage lp) lp.OnActivated();
-                }
-                catch (Exception ex) { AppLog.Warn("primeira abertura", ex); }
-            }
+                StartupLog.Mark("Primeira pintura");
+                Dispatcher.UIThread.Post(() => { _ = StartAfterFirstPaintAsync(immediateTray: false); }, DispatcherPriority.Background);
+            }));
         };
         Activated += (_, _) => { if (ThemeManager.Mode == ThemeManager.System) ThemeManager.SetMode(ThemeManager.System); };
         Closing += OnWindowClosing;
@@ -170,7 +164,39 @@ public partial class MainWindow : Window
         }
     }
 
+    internal void SetTrayInitializer(Action initTray) => _initTray = initTray;
+
     internal void AttachTray(TrayIcon tray) => _tray = tray;
+
+    private void EnsureTrayInitialized()
+    {
+        if (_exiting || _tray != null) return;
+        var init = _initTray;
+        _initTray = null;
+        init?.Invoke();
+    }
+
+    private async Task StartAfterFirstPaintAsync(bool immediateTray)
+    {
+        if (_postPaintStarted || _exiting) return;
+        _postPaintStarted = true;
+        _tickTimer.Start();
+        if (immediateTray)
+            EnsureTrayInitialized();
+        else if (_initTray != null)
+            _ = Task.Delay(1500).ContinueWith(_ => Dispatcher.UIThread.Post(EnsureTrayInitialized, DispatcherPriority.Background), TaskScheduler.Default);
+
+        await LoadHardwareAsync();
+        if (!_exiting && FirstRunAssistant.ShouldRun(_settings) && IsVisible)
+        {
+            try
+            {
+                await new FirstRunAssistant((t, m, yes, no) => DialogWindow.ConfirmAsync(this, t, m, yes, no), NavigateTo, () => _settings.RequestSave()).RunAsync(_settings);
+                if (PageHost.Content is ILazyPage lp) lp.OnActivated();
+            }
+            catch (Exception ex) { AppLog.Warn("primeira abertura", ex); }
+        }
+    }
 
     private static string DescribeMemoryWithSkia()
     {
@@ -624,14 +650,15 @@ public partial class MainWindow : Window
         return _settings.AlertsEnabled;
     }
 
-    private readonly BackgroundAlerts _alerts = new();
+    private BackgroundAlerts? _alerts;
     private DateTime _nextHealthCheck = DateTime.Now.AddMinutes(2);
     private bool _healthRunning;
 
     /// <summary>Temperatura a cada tique; disco e bateria a cada 6 h, em segundo plano. Desligável em Configurações.</summary>
     private void CheckAlerts()
     {
-        if (!_settings.AlertsEnabled) return;
+        if (!_settings.AlertsEnabled || !_postPaintStarted) return;
+        _alerts ??= new BackgroundAlerts();
         if (_alerts.Temperature(_monitor.CpuTemperature, _monitor.GpuTemperature, DateTime.Now) is AppAlert a)
         {
             AppLog.Info("alertas", a.Title + ": " + a.Text);
@@ -822,6 +849,7 @@ public partial class MainWindow : Window
     {
         Show();
         Hide();
+        Dispatcher.UIThread.Post(() => _ = StartAfterFirstPaintAsync(immediateTray: true), DispatcherPriority.Background);
     }
 
     public void AnnounceUpdated()
@@ -853,6 +881,7 @@ public partial class MainWindow : Window
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
         if (_exiting) return;
+        if (_settings.CloseToTray) EnsureTrayInitialized();
         if (_tray != null && _settings.CloseToTray)
         {
             e.Cancel = true;
@@ -868,6 +897,7 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        _initTray = null;
         _tickTimer.Stop();
         ThemeManager.Changed -= ApplyDwmThemeAttributes;
         UnregisterAllHotkeys();
