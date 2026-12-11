@@ -496,6 +496,52 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public void SettingsPage_binds_options_theme_and_hotkeys_via_viewmodel()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new SettingsPage(ctx);
+        var saved = new List<SettingsOptions>();
+        var vm = new SettingsViewModel(new SettingsServices(
+            () => new SettingsOptions(true, true, false, true),
+            o => saved.Add(o),
+            () => ThemeModes.Dark,
+            _ => { },
+            () => Task.CompletedTask,
+            () => "{}",
+            _ => Task.FromResult<string?>(null),
+            () => Task.FromResult<string?>(null),
+            (_, _, _, _) => Task.FromResult(false),
+            _ => (0, null),
+            () => new ThgOptimization.Infrastructure.CryptoVault.VaultHealth(true, "AES-256-GCM", 1, 0),
+            () => new ThgOptimization.Infrastructure.MemorySnapshot(50, 60, 40, 20),
+            () => { },
+            (_, _) => { },
+            () => Task.FromResult<ThgOptimization.Infrastructure.AgentResponse?>(null),
+            () => Task.FromResult(false),
+            () => "ok",
+            GlobalHotkeys.Default,
+            _ => true,
+            _ => { },
+            _ => { },
+            (_, _, _) => null),
+            "3.1.3");
+        vm.LoadAll();
+        page.DataContext = vm;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal("Versão instalada: 3.1.3", page.FindControl<TextBlock>("TxtVersion")!.Text);
+        Assert.Contains("Active", page.FindControl<Button>("BtnThemeDark")!.Classes);
+        Assert.Equal(GlobalHotkeys.All.Length, page.FindControl<ItemsControl>("HotkeyRows")!.ItemsSource!.Cast<object>().Count());
+
+        page.FindControl<ToggleSwitch>("ChkBetaUpdates")!.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Single(saved);
+        Assert.True(saved[0].BetaUpdates);
+    }
+
+    [AvaloniaFact]
     public void All_seven_pages_move_padding_off_root_ScrollViewer_and_disable_horizontal_scroll()
     {
         using var monitor = new SensorMonitor();

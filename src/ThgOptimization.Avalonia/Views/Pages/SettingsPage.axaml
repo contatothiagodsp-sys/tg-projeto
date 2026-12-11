@@ -1,6 +1,8 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="ThgOptimization.Views.Pages.SettingsPage">
+             xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
+             x:Class="ThgOptimization.Views.Pages.SettingsPage"
+             x:DataType="vm:SettingsViewModel">
     <ScrollViewer HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
                   AllowAutoHide="False">
@@ -15,10 +17,10 @@
                 <StackPanel Spacing="12">
                     <TextBlock Text="APARÊNCIA" Classes="SectionTitle" />
                     <WrapPanel Orientation="Horizontal">
-                        <Button x:Name="BtnThemeSys" Classes="FilterChip" Content="Igual ao Windows" Margin="0,0,8,4" Click="Theme_Click" />
-                        <Button x:Name="BtnThemeDark" Classes="FilterChip" Content="Escuro" Margin="0,0,8,4" Click="Theme_Click" />
-                        <Button x:Name="BtnThemeObsidian" Classes="FilterChip" Content="Obsidian (OLED)" Margin="0,0,8,4" Click="Theme_Click" />
-                        <Button x:Name="BtnThemeLight" Classes="FilterChip" Content="Claro" Margin="0,0,8,4" Click="Theme_Click" />
+                        <Button x:Name="BtnThemeSys" Classes="FilterChip" Classes.Active="{Binding IsThemeSystem}" Content="Igual ao Windows" Margin="0,0,8,4" Command="{Binding SelectThemeCommand}" CommandParameter="system" />
+                        <Button x:Name="BtnThemeDark" Classes="FilterChip" Classes.Active="{Binding IsThemeDark}" Content="Escuro" Margin="0,0,8,4" Command="{Binding SelectThemeCommand}" CommandParameter="dark" />
+                        <Button x:Name="BtnThemeObsidian" Classes="FilterChip" Classes.Active="{Binding IsThemeObsidian}" Content="Obsidian (OLED)" Margin="0,0,8,4" Command="{Binding SelectThemeCommand}" CommandParameter="obsidian" />
+                        <Button x:Name="BtnThemeLight" Classes="FilterChip" Classes.Active="{Binding IsThemeLight}" Content="Claro" Margin="0,0,8,4" Command="{Binding SelectThemeCommand}" CommandParameter="light" />
                     </WrapPanel>
                 </StackPanel>
             </Border>
@@ -31,32 +33,32 @@
                             <TextBlock Text="Fechar no X envia para a bandeja" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Mantém monitoramento e atalhos ativos em segundo plano" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" x:Name="ChkCloseToTray" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkCloseToTray" Classes="Compact" IsChecked="{Binding CloseToTray}" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
                             <TextBlock Text="Verificar e baixar atualizações automaticamente" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Confere assinatura e integridade SHA-256 antes de atualizar" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" x:Name="ChkAutoUpdate" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkAutoUpdate" Classes="Compact" IsChecked="{Binding AutoCheckUpdates}" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
                             <TextBlock Text="Receber versões de teste (beta)" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Instala a versão beta antes de ela virar estável. Pode ter problemas; desligue para voltar à estável na próxima versão." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" x:Name="ChkBetaUpdates" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkBetaUpdates" Classes="Compact" IsChecked="{Binding BetaUpdates}" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
                             <TextBlock Text="Alertas em segundo plano" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Avisa quando CPU ou GPU ficam muito quentes por mais de um minuto, e quando a saúde de um disco ou da bateria piora. Funciona com o app na bandeja." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" x:Name="ChkAlerts" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkAlerts" Classes="Compact" IsChecked="{Binding AlertsEnabled}" />
                     </Grid>
                     <Grid ColumnDefinitions="Auto,*" Margin="0,4,0,0">
-                        <Button Classes="Primary" Content="Procurar atualização agora" Click="BtnCheckUpdate_Click" />
-                        <TextBlock Grid.Column="1" x:Name="TxtVersion" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
+                        <Button Classes="Primary" Content="Procurar atualização agora" Command="{Binding CheckUpdateCommand}" />
+                        <TextBlock Grid.Column="1" x:Name="TxtVersion" Text="{Binding VersionText}" Margin="12,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
                     </Grid>
                 </StackPanel>
             </Border>
@@ -67,10 +69,10 @@
                     <TextBlock Classes="Muted" TextWrapping="Wrap"
                                Text="Salva suas preferências num arquivo para levar a outro PC ou reinstalar: perfis de jogo, GAME BOOST, overlay, atalhos e tema. Não entram curvas de fan, perfis de overclock nem os valores guardados para desfazer ajustes, que são deste PC. Importar não mexe no sistema." />
                     <WrapPanel>
-                        <Button x:Name="BtnExportSettings" Classes="Primary" Content="Exportar…" Margin="0,0,8,4" Click="BtnExportSettings_Click" />
-                        <Button x:Name="BtnImportSettings" Classes="Subtle" Content="Importar…" Margin="0,0,8,4" Click="BtnImportSettings_Click" />
+                        <Button x:Name="BtnExportSettings" Classes="Primary" Content="Exportar…" Margin="0,0,8,4" Command="{Binding ExportSettingsCommand}" />
+                        <Button x:Name="BtnImportSettings" Classes="Subtle" Content="Importar…" Margin="0,0,8,4" Command="{Binding ImportSettingsCommand}" />
                     </WrapPanel>
-                    <TextBlock x:Name="TxtBackup" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtBackup" Text="{Binding BackupText}" Classes="Muted" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
 
@@ -78,20 +80,41 @@
                 <StackPanel Spacing="12">
                     <TextBlock Text="ATALHOS GLOBAIS" Classes="SectionTitle" />
                     <TextBlock Text="Funcionam dentro do jogo e com o tHg na bandeja. Clique no atalho para trocar; Esc cancela. Dentro da janela, Ctrl+1 a Ctrl+7 trocam de área e Ctrl+K abre a busca." Classes="Muted" TextWrapping="Wrap" />
-                    <StackPanel x:Name="HotkeyRows" Spacing="12" />
+                    <ItemsControl x:Name="HotkeyRows" ItemsSource="{Binding Hotkeys}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="12" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:HotkeyRow">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Spacing="2" Margin="0,0,12,0">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding HintText}" Classes="Muted ToneText" Classes.Warn="{Binding IsWarn}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Classes="Subtle" Content="{Binding KeyText}" MinWidth="170" HorizontalContentAlignment="Center" Command="{Binding CaptureCommand}" />
+                                        <Button Classes="Subtle" Content="Padrão" Margin="8,0,0,0" Command="{Binding ResetCommand}" />
+                                        <Button Classes="Subtle" Content="Desligar" Margin="8,0,0,0" Command="{Binding DisableCommand}" ToolTip.Tip="Solta a combinação para outros programas." />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 
             <Border Classes="Card">
                 <StackPanel Spacing="10">
                     <TextBlock Text="COFRE CRIPTOGRÁFICO, AGENTE E MEMÓRIA" Classes="SectionTitle" />
-                    <TextBlock x:Name="TxtVault" Text="" Classes="Muted" TextWrapping="Wrap" />
-                    <TextBlock x:Name="TxtMem" Text="" Classes="Muted" TextWrapping="Wrap" />
-                    <TextBlock x:Name="TxtAgent" Text="Verificando o ThgAgent…" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtVault" Text="{Binding VaultText}" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtMem" Text="{Binding MemoryText}" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtAgent" Text="{Binding AgentText}" Classes="Muted" TextWrapping="Wrap" />
                     <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
-                        <Button Classes="Subtle" Content="Compactar memória" Margin="0,0,8,8" Click="BtnTrimHeap_Click" />
-                        <Button Classes="Subtle" Content="Verificar agente" Margin="0,0,8,8" Click="BtnPingAgent_Click" />
-                        <Button x:Name="BtnStartAgent" Classes="Primary" Content="Iniciar ThgAgent" Margin="0,0,8,8" IsVisible="False" Click="BtnStartAgent_Click" />
+                        <Button Classes="Subtle" Content="Compactar memória" Margin="0,0,8,8" Command="{Binding TrimHeapCommand}" />
+                        <Button Classes="Subtle" Content="Verificar agente" Margin="0,0,8,8" Command="{Binding RefreshAgentStatusCommand}" />
+                        <Button x:Name="BtnStartAgent" Classes="Primary" Content="Iniciar ThgAgent" Margin="0,0,8,8" IsVisible="{Binding ShowStartAgent}" IsEnabled="{Binding !StartingAgent}" Command="{Binding StartAgentCommand}" />
                     </WrapPanel>
                 </StackPanel>
             </Border>
@@ -99,9 +122,9 @@
             <Border Classes="Card">
                 <Expander Header="Registro técnico local (thg.log)" IsExpanded="False" HorizontalAlignment="Stretch">
                     <StackPanel Spacing="10" Margin="0,10,0,0">
-                        <Button Classes="Subtle" Content="Atualizar log" HorizontalAlignment="Left" Click="BtnRefreshLog_Click" />
+                        <Button Classes="Subtle" Content="Atualizar log" HorizontalAlignment="Left" Command="{Binding RefreshLogCommand}" />
                         <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="12">
-                            <TextBlock x:Name="TxtLog" FontFamily="Cascadia Mono, Consolas" FontSize="11" Classes="Muted" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtLog" Text="{Binding LogText}" FontFamily="Cascadia Mono, Consolas" FontSize="11" Classes="Muted" TextWrapping="Wrap" />
                         </Border>
                     </StackPanel>
                 </Expander>
