@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
+using Windows.Win32;
+using Windows.Win32.Devices.DeviceAndDriverInstallation;
+using Windows.Win32.Foundation;
 
 namespace ThgOptimization;
 
@@ -49,67 +52,67 @@ public static class UsbCleaner
         ["2E8A"] = "Raspberry Pi Pico", ["067B"] = "Prolific PL2303", ["0483"] = "STMicro", ["1366"] = "SEGGER",
     };
 
-    public static List<UsbDevice> List()
+    public static unsafe List<UsbDevice> List()
     {
         var list = new List<UsbDevice>();
-        IntPtr set = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DIGCF_ALLCLASSES); // sem DIGCF_PRESENT: inclui ausentes
-        if (set == INVALID_HANDLE) throw new Win32Exception();
+        HDEVINFO set = PInvoke.SetupDiGetClassDevs((Guid*)null, null, HWND.Null, SETUP_DI_GET_CLASS_DEVS_FLAGS.DIGCF_ALLCLASSES); // sem DIGCF_PRESENT: inclui ausentes
+        if (set.IsNull || set.Value == INVALID_HANDLE) throw new Win32Exception();
         try
         {
             var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
-            for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+            for (uint i = 0; SetupDiEnumDeviceInfo(set.Value, i, ref data); i++)
             {
-                string cls = RegString(set, ref data, SPDRP_CLASS) ?? "";
-                string id = InstanceId(set, ref data);
+                string cls = RegString(set.Value, ref data, SPDRP_CLASS) ?? "";
+                string id = InstanceId(set.Value, ref data);
                 var vid = System.Text.RegularExpressions.Regex.Match(id, @"VID_([0-9A-F]{4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 bool knownVid = vid.Success && Vendors.ContainsKey(vid.Groups[1].Value);
                 // Placa conectada sem driver não tem classe ("Outros dispositivos"): entra pelo VID conhecido.
                 if (!Classes.Contains(cls) && !knownVid) continue;
-                bool present = CM_Get_DevNode_Status(out uint status, out uint problem, data.DevInst, 0) == 0;
+                bool present = PInvoke.CM_Get_DevNode_Status(out var status, out var problem, data.DevInst, 0) == CONFIGRET.CR_SUCCESS;
                 // Hubs e controladores USB raiz não interessam aqui (e não devem ser mexidos).
                 if (cls.Equals("USB", StringComparison.OrdinalIgnoreCase) && (id.StartsWith("USB\\ROOT_HUB") || id.StartsWith("PCI\\"))) continue;
 
-                string name = RegString(set, ref data, SPDRP_FRIENDLYNAME) ?? RegString(set, ref data, SPDRP_DEVICEDESC) ?? id;
+                string name = RegString(set.Value, ref data, SPDRP_FRIENDLYNAME) ?? RegString(set.Value, ref data, SPDRP_DEVICEDESC) ?? id;
                 var pid = System.Text.RegularExpressions.Regex.Match(id, @"PID_([0-9A-F]{4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 list.Add(new UsbDevice
                 {
-                    InstanceId = id, Name = name, Class = cls, Present = present, Port = PortName(set, ref data),
+                    InstanceId = id, Name = name, Class = cls, Present = present, Port = PortName(set.Value, ref data),
                     Maker = knownVid ? Vendors[vid.Groups[1].Value] : null,
                     Vid = vid.Success ? vid.Groups[1].Value.ToUpperInvariant() : null,
                     Pid = pid.Success ? pid.Groups[1].Value.ToUpperInvariant() : null,
-                    Problem = present && (status & DN_HAS_PROBLEM) != 0 ? problem : null,
-                    DriverKey = RegString(set, ref data, SPDRP_DRIVER),
+                    Problem = present && (status & CM_DEVNODE_STATUS_FLAGS.DN_HAS_PROBLEM) != 0 ? (uint)problem : null,
+                    DriverKey = RegString(set.Value, ref data, SPDRP_DRIVER),
                     // Pré-marca só fantasmas USB de porta COM ou de placas/conversores conhecidos (não a serial da placa-mãe,
                     // que vem como ACPI); o resto o usuário decide.
                     Selected = !present && !id.StartsWith("ACPI\\", StringComparison.OrdinalIgnoreCase) && (cls.Equals("Ports", StringComparison.OrdinalIgnoreCase) || vid.Success && Vendors.ContainsKey(vid.Groups[1].Value)),
                 });
             }
         }
-        finally { SetupDiDestroyDeviceInfoList(set); }
+        finally { PInvoke.SetupDiDestroyDeviceInfoList(set); }
         return list.OrderBy(d => d.Present).ThenByDescending(d => d.Maker != null).ThenBy(d => d.Port == null).ThenBy(d => d.Name).ToList();
     }
 
     /// <summary>Remove os dispositivos (só os ausentes; conectados são ignorados por segurança).</summary>
-    public static (int Removed, List<string> Failed) Remove(IEnumerable<string> instanceIds)
+    public static unsafe (int Removed, List<string> Failed) Remove(IEnumerable<string> instanceIds)
     {
         var wanted = new HashSet<string>(instanceIds, StringComparer.OrdinalIgnoreCase);
         int removed = 0;
         var failed = new List<string>();
-        IntPtr set = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DIGCF_ALLCLASSES);
-        if (set == INVALID_HANDLE) throw new Win32Exception();
+        HDEVINFO set = PInvoke.SetupDiGetClassDevs((Guid*)null, null, HWND.Null, SETUP_DI_GET_CLASS_DEVS_FLAGS.DIGCF_ALLCLASSES);
+        if (set.IsNull || set.Value == INVALID_HANDLE) throw new Win32Exception();
         try
         {
             var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
-            for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+            for (uint i = 0; SetupDiEnumDeviceInfo(set.Value, i, ref data); i++)
             {
-                string id = InstanceId(set, ref data);
+                string id = InstanceId(set.Value, ref data);
                 if (!wanted.Contains(id)) continue;
-                if (CM_Get_DevNode_Status(out _, out _, data.DevInst, 0) == 0) { failed.Add($"{id} (está conectado)"); continue; }
-                if (SetupDiCallClassInstaller(DIF_REMOVE, set, ref data)) removed++;
+                if (PInvoke.CM_Get_DevNode_Status(out _, out _, data.DevInst, 0) == CONFIGRET.CR_SUCCESS) { failed.Add($"{id} (está conectado)"); continue; }
+                if (SetupDiCallClassInstaller(DIF_REMOVE, set.Value, ref data)) removed++;
                 else failed.Add($"{id} ({new Win32Exception(Marshal.GetLastWin32Error()).Message})");
             }
         }
-        finally { SetupDiDestroyDeviceInfoList(set); }
+        finally { PInvoke.SetupDiDestroyDeviceInfoList(set); }
         return (removed, failed);
     }
 
@@ -193,16 +196,13 @@ public static class UsbCleaner
     }
 
     private static readonly IntPtr INVALID_HANDLE = new(-1);
-    private const int DIGCF_ALLCLASSES = 0x4;
     private const uint SPDRP_DEVICEDESC = 0x0, SPDRP_CLASS = 0x7, SPDRP_DRIVER = 0x9, SPDRP_FRIENDLYNAME = 0xC;
-    private const uint DN_HAS_PROBLEM = 0x400;
     private const uint DIF_REMOVE = 0x5, DICS_FLAG_GLOBAL = 0x1, DIREG_DEV = 0x1, KEY_READ = 0x20019;
 
+    // SP_DEVINFO_DATA tem empacotamento diferente entre x86 e x64 (PInvoke005 em AnyCPU): funções que o recebem ficam à mão.
     [StructLayout(LayoutKind.Sequential)]
     private struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
 
-    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr SetupDiGetClassDevsW(IntPtr classGuid, string? enumerator, IntPtr hwnd, int flags);
     [DllImport("setupapi.dll", SetLastError = true)]
     private static extern bool SetupDiEnumDeviceInfo(IntPtr set, uint index, ref SP_DEVINFO_DATA data);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -214,8 +214,4 @@ public static class UsbCleaner
     private static extern IntPtr SetupDiOpenDevRegKey(IntPtr set, ref SP_DEVINFO_DATA data, uint scope, uint hwProfile, uint keyType, uint access);
     [DllImport("setupapi.dll", SetLastError = true)]
     private static extern bool SetupDiCallClassInstaller(uint function, IntPtr set, ref SP_DEVINFO_DATA data);
-    [DllImport("setupapi.dll", SetLastError = true)]
-    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
-    [DllImport("cfgmgr32.dll")]
-    private static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, uint flags);
 }

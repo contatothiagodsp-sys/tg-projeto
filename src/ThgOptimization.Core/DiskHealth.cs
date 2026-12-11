@@ -7,6 +7,8 @@ using System.Text.RegularExpressions;
 using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32.SafeHandles;
 using ThgOptimization.Infrastructure;
+using Windows.Win32;
+using Windows.Win32.Storage.FileSystem;
 
 namespace ThgOptimization;
 
@@ -407,12 +409,13 @@ public static class DiskHealth
 
     internal static unsafe NvmeSmartLog? TryReadNvmeSmart(int physicalDriveIndex)
     {
-        const uint GenericRead = 0x80000000, ShareReadWrite = 3, OpenExisting = 3;
+        const uint GenericRead = 0x80000000;
         const uint IoctlStorageQueryProperty = 0x002D1400;
         const int HeaderBytes = 8 + 40; // STORAGE_PROPERTY_QUERY (8) + STORAGE_PROTOCOL_SPECIFIC_DATA (40)
         const int LogBytes = 512;
 
-        using SafeFileHandle h = CreateFile($@"\\.\PhysicalDrive{physicalDriveIndex}", GenericRead, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        using SafeFileHandle h = PInvoke.CreateFile($@"\\.\PhysicalDrive{physicalDriveIndex}", GenericRead,
+            FILE_SHARE_MODE.FILE_SHARE_READ | FILE_SHARE_MODE.FILE_SHARE_WRITE, null, FILE_CREATION_DISPOSITION.OPEN_EXISTING, 0, null);
         if (h.IsInvalid) return null;
 
         byte[] buf = new byte[HeaderBytes + LogBytes];
@@ -425,24 +428,13 @@ public static class DiskHealth
         BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(24, 4), 40);      // ProtocolDataOffset (from STORAGE_PROTOCOL_SPECIFIC_DATA)
         BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(28, 4), LogBytes);// ProtocolDataLength
 
-        fixed (byte* p = buf)
-        {
-            if (!DeviceIoControl(h, IoctlStorageQueryProperty, p, (uint)buf.Length, p, (uint)buf.Length, out uint ret, IntPtr.Zero))
-                return null;
-            if (ret < HeaderBytes + 176) return null;
-            uint dataOffset = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(24, 4));
-            uint dataLength = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(28, 4));
-            int start = checked((int)(8 + dataOffset));
-            if (dataLength < 176 || start + (int)dataLength > buf.Length) return null;
-            return ParseNvmeHealthLog(buf.AsSpan(start, (int)dataLength));
-        }
+        if (!PInvoke.DeviceIoControl(h, IoctlStorageQueryProperty, buf, buf, out uint ret, null))
+            return null;
+        if (ret < HeaderBytes + 176) return null;
+        uint dataOffset = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(24, 4));
+        uint dataLength = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(28, 4));
+        int start = checked((int)(8 + dataOffset));
+        if (dataLength < 176 || start + (int)dataLength > buf.Length) return null;
+        return ParseNvmeHealthLog(buf.AsSpan(start, (int)dataLength));
     }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern unsafe bool DeviceIoControl(SafeFileHandle hDevice, uint ioControlCode, void* inBuffer, uint inBufferSize, void* outBuffer, uint outBufferSize, out uint bytesReturned, IntPtr overlapped);
 }

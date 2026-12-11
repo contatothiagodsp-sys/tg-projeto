@@ -94,3 +94,22 @@ DestroyEnvironmentBlock
 GetTokenInformation
 STARTUPINFOW
 PROCESS_INFORMATION
+
+// Dispositivos (HID, SetupAPI, USB, discos, sensores, NativeBuffer)
+HidD_GetHidGuid
+HidD_GetPreparsedData
+HidD_FreePreparsedData
+HidP_GetCaps
+HIDP_CAPS
+SetupDiGetClassDevsW
+SetupDiDestroyDeviceInfoList
+WriteFile
+ReadFile
+CancelIoEx
+GetOverlappedResult
+CM_Get_DevNode_Status
+DeviceIoControl
+GetSystemTimes
+GetActiveProcessorCount
+VirtualAlloc
+VirtualFree

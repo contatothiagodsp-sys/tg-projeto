@@ -1,8 +1,12 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32.SafeHandles;
+using Windows.Win32;
+using Windows.Win32.Storage.FileSystem;
+using Windows.Win32.System.Power;
 
 namespace ThgOptimization;
 
@@ -18,7 +22,6 @@ internal readonly record struct NativeCpuReading(float? ClockAvgMhz, float? Cloc
 /// </summary>
 internal sealed class NativeCpuSensors
 {
-    private const int ProcessorInformation = 11;
     private const ushort AllProcessorGroups = 0xFFFF;
     private (long Idle, long Kernel, long User)? _lastTimes;
 
@@ -34,8 +37,9 @@ internal sealed class NativeCpuSensors
             (avg, max) = ReadClock();
             clockFailed = avg == null;
         }
-        if (GetSystemTimes(out long idle, out long kernel, out long user))
+        if (PInvoke.GetSystemTimes(out var idleFt, out var kernelFt, out var userFt))
         {
+            long idle = ToLong(idleFt), kernel = ToLong(kernelFt), user = ToLong(userFt);
             // Lê sempre, mesmo sem precisar: quando a biblioteca falhar, o primeiro delta já sai de um intervalo curto.
             if (wantLoad && _lastTimes is { } last) load = LoadPercent(last, (idle, kernel, user));
             _lastTimes = (idle, kernel, user);
@@ -43,6 +47,8 @@ internal sealed class NativeCpuSensors
         else if (wantLoad) loadFailed = true;
         return new NativeCpuReading(avg, max, clockFailed, load, loadFailed);
     }
+
+    private static long ToLong(FILETIME ft) => ((long)(uint)ft.dwHighDateTime << 32) | (uint)ft.dwLowDateTime;
 
     /// <summary>Uso entre duas leituras de GetSystemTimes. O tempo de kernel já inclui o ocioso. Null = intervalo vazio.</summary>
     internal static float? LoadPercent((long Idle, long Kernel, long User) before, (long Idle, long Kernel, long User) now)
@@ -66,15 +72,16 @@ internal sealed class NativeCpuSensors
         return ((float)sum / cpus.Length, highest > 0 ? highest : null);
     }
 
-    private static (float? Avg, float? Max) ReadClock()
+    private static unsafe (float? Avg, float? Max) ReadClock()
     {
         try
         {
-            uint count = GetActiveProcessorCount(AllProcessorGroups);
+            uint count = PInvoke.GetActiveProcessorCount(AllProcessorGroups);
             if (count == 0) return (null, null);
             var cpus = new ProcessorPowerInformation[count];
             int size = cpus.Length * Marshal.SizeOf<ProcessorPowerInformation>();
-            return CallNtPowerInformation(ProcessorInformation, IntPtr.Zero, 0, cpus, size) == 0 ? Summarize(cpus) : (null, null);
+            fixed (ProcessorPowerInformation* p = cpus)
+                return PInvoke.CallNtPowerInformation(POWER_INFORMATION_LEVEL.ProcessorInformation, null, 0, p, (uint)size) == 0 ? Summarize(cpus) : (null, null);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -86,20 +93,12 @@ internal sealed class NativeCpuSensors
     /// <summary>O dispositivo existe? Acesso negado também responde sim: quem nega é o driver carregado.</summary>
     internal static bool DeviceResponds(string path)
     {
-        const uint GenericRead = 0x80000000, ShareReadWrite = 3, OpenExisting = 3;
+        const uint GenericRead = 0x80000000;
         const int AccessDenied = 5;
-        using SafeFileHandle h = CreateFile(path, GenericRead, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        using SafeFileHandle h = PInvoke.CreateFile(path, GenericRead, FILE_SHARE_MODE.FILE_SHARE_READ | FILE_SHARE_MODE.FILE_SHARE_WRITE,
+            null, FILE_CREATION_DISPOSITION.OPEN_EXISTING, 0, null);
         return !h.IsInvalid || Marshal.GetLastWin32Error() == AccessDenied;
     }
-
-    [DllImport("powrprof.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int CallNtPowerInformation(int level, IntPtr input, int inputLength, [Out] ProcessorPowerInformation[] output, int outputLength);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
-    [DllImport("kernel32.dll")]
-    private static extern uint GetActiveProcessorCount(ushort group);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 }
 
 /// <summary>

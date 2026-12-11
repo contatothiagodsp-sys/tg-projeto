@@ -1,5 +1,6 @@
 using System.Runtime;
-using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.System.Memory;
 
 namespace ThgOptimization;
 
@@ -8,7 +9,7 @@ namespace ThgOptimization;
 /// (VirtualFree/MEM_RELEASE): ao parar um teste de RAM a memória do processo cai no mesmo instante, em vez de ficar
 /// retida no heap de objetos grandes do .NET até a próxima coleta.
 /// </summary>
-public sealed unsafe partial class NativeBuffer : IDisposable
+public sealed unsafe class NativeBuffer : IDisposable
 {
     private nint _ptr;
     public long Bytes { get; }
@@ -22,31 +23,22 @@ public sealed unsafe partial class NativeBuffer : IDisposable
     public static NativeBuffer? TryAlloc(long bytes)
     {
         if (bytes <= 0) return null;
-        void* p = VirtualAlloc(null, (nuint)bytes, 0x1000 | 0x2000 /* COMMIT | RESERVE */, 0x04 /* READWRITE */);
+        void* p = PInvoke.VirtualAlloc(null, (nuint)bytes, VIRTUAL_ALLOCATION_TYPE.MEM_COMMIT | VIRTUAL_ALLOCATION_TYPE.MEM_RESERVE, PAGE_PROTECTION_FLAGS.PAGE_READWRITE);
         return p == null ? null : new NativeBuffer(p, bytes);
     }
 
     public void Dispose()
     {
         nint p = Interlocked.Exchange(ref _ptr, 0);
-        if (p != 0) VirtualFree((void*)p, 0, 0x8000 /* RELEASE */);
+        if (p != 0) PInvoke.VirtualFree((void*)p, 0, VIRTUAL_FREE_TYPE.MEM_RELEASE);
         GC.SuppressFinalize(this);
     }
 
     ~NativeBuffer()
     {
         nint p = Interlocked.Exchange(ref _ptr, 0);
-        if (p != 0) VirtualFree((void*)p, 0, 0x8000);
+        if (p != 0) PInvoke.VirtualFree((void*)p, 0, VIRTUAL_FREE_TYPE.MEM_RELEASE);
     }
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial void* VirtualAlloc(void* addr, nuint size, uint type, uint protect);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool VirtualFree(void* addr, nuint size, uint type);
 }
 
 /// <summary>
