@@ -31,7 +31,7 @@ jobs:
     outputs:
       estavel: ${{ steps.v.outputs.estavel }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: v
@@ -69,7 +69,7 @@ jobs:
       # (cargo e scripts de build, choco, ferramentas do dotnet, actions de terceiros) chega a vê-lo.
       HAS_SIGN: ${{ secrets.SIGN_PFX_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
