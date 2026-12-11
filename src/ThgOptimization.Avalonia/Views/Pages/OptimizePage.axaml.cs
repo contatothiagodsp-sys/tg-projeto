@@ -10,11 +10,7 @@ namespace ThgOptimization.Views.Pages;
 public partial class OptimizePage : UserControl, ILazyPage
 {
     private readonly AppSessionContext? _ctx;
-    private List<GamerCheck> _lastTurbo = new();
-    private List<GamerCheck> _lastShield = new();
     private readonly ViewModels.TweaksViewModel? _tweaks;
-    private bool _turboOnlyIssues = true;
-    private bool _shieldOnlyIssues = true;
     private VideoVendor _dduVendor = VideoVendor.Nvidia;
     private bool _dduVendorDetected;
 
@@ -29,6 +25,23 @@ public partial class OptimizePage : UserControl, ILazyPage
         ctx.ConfirmAsync,
         ctx.Toast);
 
+    internal ViewModels.AuditViewModel? Turbo { get; }
+    internal ViewModels.AuditViewModel? Shield { get; }
+
+    internal static ViewModels.AuditServices AuditFor(AppSessionContext ctx, Func<List<GamerCheck>> run) =>
+        new(run, ctx.Settings, ctx.Settings.Save, ctx.ConfirmAsync, ctx.Toast);
+
+    private static GamerAudit.Context TurboContext(AppSessionContext ctx) => new()
+    {
+        Gpus = ctx.Gpus,
+        Tweaks = ctx.Tweaks,
+        CpuName = ctx.CpuName,
+        AutoGameMode = ctx.Settings.AutoGameMode,
+        OverlayActive = ctx.OverlayActive,
+        LastLatency = ctx.LastLatency,
+        HasBackup = id => ctx.Settings.TweakBackup.ContainsKey(id),
+    };
+
     public OptimizePage() => InitializeComponent();
 
     public OptimizePage(AppSessionContext ctx)
@@ -37,6 +50,12 @@ public partial class OptimizePage : UserControl, ILazyPage
         InitializeComponent();
         _tweaks = new ViewModels.TweaksViewModel(TweaksFor(ctx));
         PanelTweaks.DataContext = _tweaks;
+        Turbo = new ViewModels.AuditViewModel(AuditFor(ctx, () => GamerAudit.Run(TurboContext(ctx))), "TURBO", "Auditoria TURBO",
+            "Auditando hardware, BIOS, Windows e rede…", security: false, canFix: true);
+        PanelTurbo.DataContext = Turbo;
+        Shield = new ViewModels.AuditViewModel(AuditFor(ctx, SecurityAudit.Run), "SHIELD", "SHIELD — Segurança para Gamer",
+            "Auditando segurança e cofre criptográfico…", security: true, canFix: true);
+        PanelShield.DataContext = Shield;
         _turboExtras = new ViewModels.TurboExtrasViewModel(ctx.Settings, TurboExtrasFor(ctx));
         PanelTurboExtras.DataContext = _turboExtras;
         _ = _turboExtras.LoadAsync();
@@ -115,65 +134,6 @@ public partial class OptimizePage : UserControl, ILazyPage
         }
         if (sender == TabRecovery) RenderRecovery();
         PageScroll.Offset = Vector.Zero;
-    }
-
-    // ---------------- TURBO ----------------
-
-    private void TurboFilter_Click(object? sender, RoutedEventArgs e)
-    {
-        _turboOnlyIssues = sender == ChipTurboIssues;
-        ChipTurboIssues.Classes.Remove("Active");
-        ChipTurboAll.Classes.Remove("Active");
-        (_turboOnlyIssues ? ChipTurboIssues : ChipTurboAll).Classes.Add("Active");
-        if (_lastTurbo.Count > 0) RenderChecks(TurboList, _lastTurbo, _turboOnlyIssues);
-    }
-
-    private async void BtnRunTurbo_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null) return;
-        BtnRunTurbo.IsEnabled = false;
-        TxtTurboScore.Text = "Auditando hardware, BIOS, Windows e rede…";
-        try
-        {
-            var checks = await Task.Run(() => GamerAudit.Run(new GamerAudit.Context
-            {
-                Gpus = _ctx.Gpus,
-                Tweaks = _ctx.Tweaks,
-                CpuName = _ctx.CpuName,
-                AutoGameMode = _ctx.Settings.AutoGameMode,
-                OverlayActive = _ctx.OverlayActive,
-                LastLatency = _ctx.LastLatency,
-                HasBackup = id => _ctx.Settings.TweakBackup.ContainsKey(id),
-            }));
-            _lastTurbo = checks;
-            var score = GamerAudit.Score(checks);
-            TxtTurboScore.Text = $"Nota TURBO: {score.Total}/100 · {score.Verdict} ({score.Problems} pendência(s))";
-            RenderChecks(TurboList, checks, _turboOnlyIssues);
-        }
-        finally { BtnRunTurbo.IsEnabled = true; }
-    }
-
-    private async void BtnFixTurbo_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_ctx == null || _lastTurbo.Count == 0) return;
-        var fixable = _lastTurbo.Where(c => c.InTurbo && c.AutoFix != null).ToList();
-        if (fixable.Count == 0)
-        {
-            _ctx.Toast("TURBO", "Nenhum item pendente com correção automática.");
-            return;
-        }
-        if (!await _ctx.ConfirmAsync("Aplicar correções TURBO?", $"Aplicar {fixable.Count} melhoria(s) segura(s) com backup automático?", "Aplicar", "Cancelar"))
-            return;
-
-        int ok = 0;
-        await Task.Run(() =>
-        {
-            foreach (var c in fixable)
-                if (string.IsNullOrEmpty(c.AutoFix!(_ctx.Settings))) ok++;
-            _ctx.Settings.Save();
-        });
-        _ctx.Toast("TURBO", $"{ok} de {fixable.Count} correções aplicadas.");
-        BtnRunTurbo_Click(null, new RoutedEventArgs());
     }
 
     // ---------------- Ajustes do Windows ----------------
@@ -381,32 +341,6 @@ public partial class OptimizePage : UserControl, ILazyPage
         _ctx.Toast("DDU", "Windows Update liberado novamente para baixar drivers.");
     }
 
-    // ---------------- SHIELD Gamer ----------------
-
-    private void ShieldFilter_Click(object? sender, RoutedEventArgs e)
-    {
-        _shieldOnlyIssues = sender == ChipShieldIssues;
-        ChipShieldIssues.Classes.Remove("Active");
-        ChipShieldAll.Classes.Remove("Active");
-        (_shieldOnlyIssues ? ChipShieldIssues : ChipShieldAll).Classes.Add("Active");
-        if (_lastShield.Count > 0) RenderChecks(ShieldList, _lastShield, _shieldOnlyIssues);
-    }
-
-    private async void BtnRunShield_Click(object? sender, RoutedEventArgs e)
-    {
-        BtnRunShield.IsEnabled = false;
-        TxtShieldScore.Text = "Auditando segurança e cofre criptográfico…";
-        try
-        {
-            var checks = await Task.Run(SecurityAudit.Run);
-            _lastShield = checks;
-            var score = GamerAudit.Score(checks, security: true);
-            TxtShieldScore.Text = $"Nota SHIELD: {score.Total}/100 · {score.Verdict} ({score.Problems} pendência(s))";
-            RenderChecks(ShieldList, checks, _shieldOnlyIssues);
-        }
-        finally { BtnRunShield.IsEnabled = true; }
-    }
-
     // ---------------- Limpeza, Inicialização e Apps ----------------
 
     private async void BtnMeasureClean_Click(object? sender, RoutedEventArgs e)
@@ -506,85 +440,6 @@ public partial class OptimizePage : UserControl, ILazyPage
     }
 
     // ---------------- Helpers Visuais ----------------
-
-    private void RenderChecks(StackPanel host, List<GamerCheck> checks, bool problemsFirst)
-    {
-        host.Children.Clear();
-        var ordered = checks.OrderByDescending(c => c.IsProblem).ThenByDescending(c => c.Level == CheckLevel.Bad);
-        IEnumerable<GamerCheck> items = problemsFirst && checks.Any(c => c.IsProblem)
-            ? ordered.Where(c => c.IsProblem)
-            : ordered;
-
-        foreach (var c in items)
-        {
-            (string label, string tone) = c.Level switch
-            {
-                CheckLevel.Ok => ("OK", "Ok"),
-                CheckLevel.Warn => ("Atenção", "Warn"),
-                CheckLevel.Bad => ("Crítico", "Bad"),
-                _ => ("Info", ""),
-            };
-
-            Button? action = null;
-            if (c.AutoFix != null && c.IsProblem && _ctx != null)
-            {
-                action = new Button { Classes = { "Subtle" }, Content = string.IsNullOrEmpty(c.FixLabel) ? "Corrigir" : c.FixLabel, VerticalAlignment = VerticalAlignment.Center };
-                var item = c;
-                action.Click += async (_, _) =>
-                {
-                    action.IsEnabled = false;
-                    string err = await Task.Run(() => item.AutoFix(_ctx.Settings));
-                    _ctx.Settings.Save();
-                    action.Content = string.IsNullOrEmpty(err) ? "Aplicado" : "Erro";
-                    if (!string.IsNullOrEmpty(err)) _ctx.Toast(item.Title, err);
-                };
-            }
-
-            var bar = new Border
-            {
-                Width = 4,
-                CornerRadius = new CornerRadius(2),
-                Classes = { "ToneBar" },
-                Margin = new Thickness(0, 2, 12, 2),
-            };
-            if (!string.IsNullOrEmpty(tone)) bar.Classes.Add(tone);
-
-            var content = new StackPanel
-            {
-                Margin = new Thickness(0, 0, 12, 0),
-                Spacing = 4,
-                Children =
-                {
-                    new Grid
-                    {
-                        ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-                        Children =
-                        {
-                            AssignMargin(UiStyle.MakePill(label, tone, tone), new Thickness(0, 0, 8, 0)),
-                            AssignCol(new TextBlock { Text = c.Title, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }, 1)
-                        }
-                    },
-                    new TextBlock
-                    {
-                        Text = string.IsNullOrWhiteSpace(c.Advice) ? c.Found : $"{c.Found} — {c.Advice}",
-                        Classes = { "Muted" },
-                        MaxLines = 2,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        TextWrapping = TextWrapping.Wrap,
-                    }
-                }
-            };
-
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-            row.Children.Add(bar);
-            row.Children.Add(AssignCol(content, 1));
-            if (action != null) row.Children.Add(AssignCol(action, 2));
-
-            var card = new Border { Classes = { "TweakCard" }, Child = row };
-            ToolTip.SetTip(card, $"{c.Found}\n\n{c.Advice}");
-            host.Children.Add(card);
-        }
-    }
 
     private static Border MakeCardRow(string title, string sub, Border? badge, Control? trailing)
     {

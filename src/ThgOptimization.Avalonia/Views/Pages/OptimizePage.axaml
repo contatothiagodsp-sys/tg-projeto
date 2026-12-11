@@ -2,6 +2,29 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
              x:Class="ThgOptimization.Views.Pages.OptimizePage">
+    <UserControl.DataTemplates>
+        <!-- Linha de auditoria (TURBO e SHIELD). -->
+        <DataTemplate DataType="vm:CheckRow">
+            <Border Classes="TweakCard" ToolTip.Tip="{Binding Tip}">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Border Width="4" CornerRadius="2" Classes="ToneBar" Margin="0,2,12,2"
+                            Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsWarn}" Classes.Bad="{Binding IsBad}" />
+                    <StackPanel Grid.Column="1" Margin="0,0,12,0" Spacing="4">
+                        <Grid ColumnDefinitions="Auto,*">
+                            <Border Classes="Pill" Margin="0,0,8,0" Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsWarn}" Classes.Bad="{Binding IsBad}">
+                                <TextBlock Text="{Binding LevelLabel}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText"
+                                           Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsWarn}" Classes.Bad="{Binding IsBad}" />
+                            </Border>
+                            <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        </Grid>
+                        <TextBlock Text="{Binding Text}" Classes="Muted" MaxLines="2" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Classes="Subtle" VerticalAlignment="Center" IsVisible="{Binding HasFix}"
+                            Content="{Binding FixText}" IsEnabled="{Binding FixEnabled}" Command="{Binding FixCommand}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </UserControl.DataTemplates>
     <ScrollViewer x:Name="PageScroll"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
@@ -27,19 +50,24 @@
             <!-- Aba 1: TURBO -->
             <Border x:Name="PanelTurbo" Classes="Card">
                 <StackPanel Spacing="14">
-                    <Grid ColumnDefinitions="*,Auto,Auto">
+                    <Grid ColumnDefinitions="*,Auto,Auto" x:DataType="vm:AuditViewModel">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtTurboScore" Text="Auditoria TURBO" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtTurboScore" Text="{Binding Score}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Verifica energia, BIOS, GPU, agendador e latência com correções reversíveis" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" x:Name="BtnRunTurbo" Classes="Primary" Content="Analisar TURBO" Margin="0,0,10,0" Click="BtnRunTurbo_Click" />
-                        <Button Grid.Column="2" x:Name="BtnFixTurbo" Classes="Subtle" Content="Aplicar seguros" Click="BtnFixTurbo_Click" />
+                        <Button Grid.Column="1" x:Name="BtnRunTurbo" Classes="Primary" Content="Analisar TURBO" Margin="0,0,10,0"
+                                Command="{Binding RunCommand}" IsEnabled="{Binding !Running}" />
+                        <Button Grid.Column="2" x:Name="BtnFixTurbo" Classes="Subtle" Content="Aplicar seguros" Command="{Binding FixAllCommand}" />
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="ChipTurboIssues" Classes="FilterChip Active" Content="Pendências primeiro" Click="TurboFilter_Click" />
-                        <Button x:Name="ChipTurboAll" Classes="FilterChip" Content="Ver tudo" Click="TurboFilter_Click" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" x:DataType="vm:AuditViewModel">
+                        <Button x:Name="ChipTurboIssues" Classes="FilterChip" Classes.Active="{Binding OnlyIssues}" Content="Pendências primeiro"
+                                Command="{Binding ShowIssuesCommand}" CommandParameter="issues" />
+                        <Button x:Name="ChipTurboAll" Classes="FilterChip" Classes.Active="{Binding !OnlyIssues}" Content="Ver tudo"
+                                Command="{Binding ShowIssuesCommand}" CommandParameter="all" />
                     </StackPanel>
-                    <StackPanel x:Name="TurboList" Spacing="8" />
+                    <ItemsControl x:Name="TurboList" x:DataType="vm:AuditViewModel" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    </ItemsControl>
 
                     <StackPanel x:Name="PanelTurboExtras" Spacing="10" Margin="0,10,0,0" x:DataType="vm:TurboExtrasViewModel">
                         <TextBlock Text="MONITORES" Classes="SectionTitle" />
@@ -226,18 +254,23 @@
             <!-- Aba 4: SHIELD Gamer -->
             <Border x:Name="PanelShield" Classes="Card" IsVisible="False">
                 <StackPanel Spacing="14">
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,Auto" x:DataType="vm:AuditViewModel">
                         <StackPanel Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtShieldScore" Text="SHIELD — Segurança para Gamer" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtShieldScore" Text="{Binding Score}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="Anti-cheat, antivírus, exclusões do Defender, firewall, UAC e drivers" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" x:Name="BtnRunShield" Classes="Primary" Content="Auditar SHIELD" Click="BtnRunShield_Click" />
+                        <Button Grid.Column="1" x:Name="BtnRunShield" Classes="Primary" Content="Auditar SHIELD"
+                                Command="{Binding RunCommand}" IsEnabled="{Binding !Running}" />
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="ChipShieldIssues" Classes="FilterChip Active" Content="Pendências primeiro" Click="ShieldFilter_Click" />
-                        <Button x:Name="ChipShieldAll" Classes="FilterChip" Content="Ver tudo" Click="ShieldFilter_Click" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" x:DataType="vm:AuditViewModel">
+                        <Button x:Name="ChipShieldIssues" Classes="FilterChip" Classes.Active="{Binding OnlyIssues}" Content="Pendências primeiro"
+                                Command="{Binding ShowIssuesCommand}" CommandParameter="issues" />
+                        <Button x:Name="ChipShieldAll" Classes="FilterChip" Classes.Active="{Binding !OnlyIssues}" Content="Ver tudo"
+                                Command="{Binding ShowIssuesCommand}" CommandParameter="all" />
                     </StackPanel>
-                    <StackPanel x:Name="ShieldList" Spacing="8" />
+                    <ItemsControl x:Name="ShieldList" x:DataType="vm:AuditViewModel" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 

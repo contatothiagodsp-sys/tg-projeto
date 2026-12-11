@@ -176,6 +176,42 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public async Task OptimizePage_draws_audit_rows_from_the_view_model()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new OptimizePage(ctx);
+        var vm = new AuditViewModel(new AuditServices(
+                () => [new GamerCheck { Id = "a", Title = "Plano de energia", Found = "Equilibrado", Level = CheckLevel.Warn, Fix = FixKind.Auto, AutoFix = _ => "" },
+                       new GamerCheck { Id = "b", Title = "Resizable BAR", Found = "Ligado", Level = CheckLevel.Ok }],
+                new AppSettings(), () => { }, (_, _, _, _) => Task.FromResult(false), (_, _) => { }),
+            "TURBO", "Auditoria TURBO", "…", security: false, canFix: true);
+        page.FindControl<Border>("PanelTurbo")!.DataContext = vm;
+        await vm.Run();
+        vm.ShowIssuesCommand.Execute("all");
+
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            var list = page.FindControl<ItemsControl>("TurboList")!;
+            var cards = list.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("TweakCard")).ToList();
+            Assert.Equal(2, cards.Count);
+            Assert.Contains(cards[0].GetVisualDescendants().OfType<Border>(), b => b.Classes.Contains("ToneBar") && b.Classes.Contains("Warn"));
+            var fix = cards[0].GetVisualDescendants().OfType<Button>().Single();
+            Assert.True(fix.IsVisible);
+            Assert.Equal("Corrigir", fix.Content);
+            Assert.False(cards[1].GetVisualDescendants().OfType<Button>().Single().IsVisible);
+            Assert.StartsWith("Nota TURBO", page.FindControl<TextBlock>("TxtTurboScore")!.Text);
+            Assert.Contains("Active", page.FindControl<Button>("ChipTurboAll")!.Classes);
+        }
+        finally { win.Close(); }
+    }
+
+    [AvaloniaFact]
     public void GamesPage_reflects_visual_game_boost_state()
     {
         using var monitor = new SensorMonitor();
