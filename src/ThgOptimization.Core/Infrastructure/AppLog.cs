@@ -101,9 +101,16 @@ public readonly record struct MemorySnapshot(long WorkingSetMb, long PeakWorking
             var names = all.Select(a => a.GetName().Name ?? "?")
                 .Where(n => !n.StartsWith("System.", StringComparison.Ordinal) && !n.StartsWith("Microsoft.Win32", StringComparison.Ordinal))
                 .OrderBy(n => n, StringComparer.Ordinal);
+            // Módulos fora da pasta do Windows (os do app e de terceiros) e, do Windows, os que pesam: gráficos, WMI, áudio.
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var modules = p.Modules.Cast<System.Diagnostics.ProcessModule>()
+                .Select(m => (Name: m.ModuleName ?? "?", Path: m.FileName ?? "", Kb: m.ModuleMemorySize / 1024))
+                .Where(m => !m.Path.StartsWith(win, StringComparison.OrdinalIgnoreCase) || m.Kb >= 2048)
+                .OrderByDescending(m => m.Kb)
+                .Select(m => $"{m.Name} {m.Kb / 1024.0:0.0}MB");
             return $"privada={p.PrivateMemorySize64 / Mb} MB, heap .NET={GC.GetTotalMemory(false) / Mb} MB, " +
-                   $"comprometido pelo GC={GC.GetGCMemoryInfo().TotalCommittedBytes / Mb} MB, módulos nativos={p.Modules.Count}, " +
-                   $"montagens .NET={all.Length} ({string.Join(", ", names)})";
+                   $"comprometido pelo GC={GC.GetGCMemoryInfo().TotalCommittedBytes / Mb} MB, módulos nativos={p.Modules.Count} " +
+                   $"[{string.Join(", ", modules)}], montagens .NET={all.Length} ({string.Join(", ", names)})";
         }
         catch (Exception ex) { return "falhou: " + ex.Message; }
     }
