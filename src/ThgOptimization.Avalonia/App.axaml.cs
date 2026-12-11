@@ -68,7 +68,6 @@ public partial class App : Application
             desktop.MainWindow = main;
 
             Program.ListenForShowRequests(() => Dispatcher.UIThread.Post(main.ShowFromTray));
-            main.SetTrayInitializer(() => InitTrayIcon(main));
 
             if (args.Contains("--after-update"))
                 main.AnnounceUpdated();
@@ -76,6 +75,8 @@ public partial class App : Application
                 main.StartInTray();
             else
                 main.Show();
+
+            InitTrayIcon(main);
         }
 
         base.OnFrameworkInitializationCompleted();
