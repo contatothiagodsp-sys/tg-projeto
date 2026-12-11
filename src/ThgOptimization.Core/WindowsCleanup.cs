@@ -3,6 +3,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using ThgOptimization.Infrastructure;
+using Windows.Win32;
+using Windows.Win32.Foundation;
 
 namespace ThgOptimization;
 
@@ -67,7 +69,7 @@ public static class WindowsCleanup
             new() { Id = "shaders", Title = "Cache de shaders da placa de vídeo", Detail = "Recriado pelos jogos. Vale limpar depois de trocar o driver; os primeiros minutos de cada jogo podem engasgar enquanto ele se refaz.",
                     Folders = ShaderCache.Folders, Selected = false },
             new() { Id = "recycle", Title = "Lixeira", Detail = "Esvazia a lixeira de todos os discos. Não dá para recuperar depois.", Selected = false,
-                    Custom = () => { SHEmptyRecycleBin(IntPtr.Zero, null, 0x1 | 0x2 | 0x4); return 0; } },
+                    Custom = () => { PInvoke.SHEmptyRecycleBin(HWND.Null, (string?)null, 0x1 | 0x2 | 0x4); return 0; } },
         };
     }
 
@@ -259,9 +261,9 @@ public static class WindowsCleanup
         return back;
     }
 
+    // SHQUERYRBINFO tem empacotamento diferente entre x86 e x64 (PInvoke005 em AnyCPU): SHQueryRecycleBin segue declarada à mão.
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     private struct SHQUERYRBINFO { public int cbSize; public long i64Size; public long i64NumItems; }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? root, uint flags);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHQueryRecycleBin(string? root, ref SHQUERYRBINFO info);
 }

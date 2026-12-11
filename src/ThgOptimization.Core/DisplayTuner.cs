@@ -1,4 +1,6 @@
-using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Gdi;
 
 namespace ThgOptimization;
 
@@ -17,26 +19,26 @@ public sealed record DisplayState(string Device, string Monitor, string Adapter,
 /// </summary>
 public static class DisplayTuner
 {
-    public static List<DisplayState> List()
+    public static unsafe List<DisplayState> List()
     {
         var result = new List<DisplayState>();
-        var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
-        for (uint i = 0; EnumDisplayDevices(null, i, ref dd, 0); i++, dd.cb = Marshal.SizeOf<DISPLAY_DEVICE>())
+        var dd = new DISPLAY_DEVICEW { cb = (uint)sizeof(DISPLAY_DEVICEW) };
+        for (uint i = 0; PInvoke.EnumDisplayDevices((string?)null, i, ref dd, 0); i++, dd.cb = (uint)sizeof(DISPLAY_DEVICEW))
         {
-            if ((dd.StateFlags & AttachedToDesktop) == 0) continue;
-            string device = dd.DeviceName, adapter = dd.DeviceString;
-            bool primary = (dd.StateFlags & PrimaryDevice) != 0;
+            if ((dd.StateFlags & DISPLAY_DEVICE_STATE_FLAGS.DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0) continue;
+            string device = Str(dd.DeviceName.AsSpan()), adapter = Str(dd.DeviceString.AsSpan());
+            bool primary = (dd.StateFlags & DISPLAY_DEVICE_STATE_FLAGS.DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
 
-            var mon = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
-            string monitor = EnumDisplayDevices(device, 0, ref mon, 0) ? mon.DeviceString : "";
+            var mon = new DISPLAY_DEVICEW { cb = (uint)sizeof(DISPLAY_DEVICEW) };
+            string monitor = PInvoke.EnumDisplayDevices(device, 0, ref mon, 0) ? Str(mon.DeviceString.AsSpan()) : "";
             if (monitor is "Generic PnP Monitor" or "Monitor PnP genérico") monitor = "";
 
             var cur = NewMode();
-            if (!EnumDisplaySettings(device, EnumCurrentSettings, ref cur)) continue;
+            if (!PInvoke.EnumDisplaySettings(device, ENUM_DISPLAY_SETTINGS_MODE.ENUM_CURRENT_SETTINGS, ref cur)) continue;
 
             int max = (int)cur.dmDisplayFrequency;
             var m = NewMode();
-            for (int n = 0; EnumDisplaySettings(device, n, ref m); n++, m = NewMode())
+            for (int n = 0; PInvoke.EnumDisplaySettings(device, (ENUM_DISPLAY_SETTINGS_MODE)n, ref m); n++, m = NewMode())
             {
                 if (m.dmPelsWidth != cur.dmPelsWidth || m.dmPelsHeight != cur.dmPelsHeight) continue;
                 if (m.dmBitsPerPel != cur.dmBitsPerPel || (m.dmDisplayFlags & Interlaced) != 0) continue;
@@ -116,66 +118,37 @@ public static class DisplayTuner
     }
 
     /// <summary>Ok = o Windows aceitou (mesmo que só valha depois de reiniciar). Message = "" ou o que dizer ao usuário.</summary>
-    private static (bool Ok, string Message) SetRefresh(string device, int hz, uint flags = CdsUpdateRegistry)
+    private static unsafe (bool Ok, string Message) SetRefresh(string device, int hz, uint flags = CdsUpdateRegistry)
     {
         var dm = NewMode();
-        if (!EnumDisplaySettings(device, EnumCurrentSettings, ref dm)) return (false, "Não foi possível ler o modo atual do monitor.");
+        if (!PInvoke.EnumDisplaySettings(device, ENUM_DISPLAY_SETTINGS_MODE.ENUM_CURRENT_SETTINGS, ref dm)) return (false, "Não foi possível ler o modo atual do monitor.");
         dm.dmDisplayFrequency = (uint)hz;
-        dm.dmFields = DmDisplayFrequency;
+        dm.dmFields = DEVMODE_FIELD_FLAGS.DM_DISPLAYFREQUENCY;
 
-        int test = ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, CdsTest, IntPtr.Zero);
-        if (test != 0) return (false, $"O monitor não aceitou {hz} Hz (código {test}).");
-        int r = ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, flags, IntPtr.Zero);
-        return r switch
+        fixed (char* pDevice = device)
         {
-            0 => (true, ""),
-            1 => (true, $"{hz} Hz gravado; vale depois de reiniciar."),
-            _ => (false, $"O Windows recusou {hz} Hz (código {r})."),
-        };
+            int test = (int)PInvoke.ChangeDisplaySettingsEx(pDevice, &dm, HWND.Null, CDS_TYPE.CDS_TEST, null);
+            if (test != 0) return (false, $"O monitor não aceitou {hz} Hz (código {test}).");
+            int r = (int)PInvoke.ChangeDisplaySettingsEx(pDevice, &dm, HWND.Null, (CDS_TYPE)flags, null);
+            return r switch
+            {
+                0 => (true, ""),
+                1 => (true, $"{hz} Hz gravado; vale depois de reiniciar."),
+                _ => (false, $"O Windows recusou {hz} Hz (código {r})."),
+            };
+        }
     }
 
-    private static DEVMODE NewMode() => new() { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+    private static unsafe DEVMODEW NewMode() => new() { dmSize = (ushort)sizeof(DEVMODEW) };
+
+    private static string Str(ReadOnlySpan<char> span)
+    {
+        int nul = span.IndexOf('\0');
+        return new string(nul >= 0 ? span[..nul] : span);
+    }
 
     // ------------------------------------------------------------------ Win32
 
-    private const int EnumCurrentSettings = -1;
-    private const int AttachedToDesktop = 0x1, PrimaryDevice = 0x4;
     private const uint Interlaced = 0x2;
-    private const uint DmDisplayFrequency = 0x400000;
-    private const uint CdsTransient = 0, CdsUpdateRegistry = 0x1, CdsTest = 0x2;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct DISPLAY_DEVICE
-    {
-        public int cb;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
-        public int StateFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct DEVMODE
-    {
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
-        public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
-        public uint dmFields;
-        public int dmPositionX, dmPositionY;
-        public uint dmDisplayOrientation, dmDisplayFixedOutput;
-        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
-        public ushort dmLogPixels;
-        public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
-        public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool EnumDisplayDevices(string? device, uint devNum, ref DISPLAY_DEVICE dd, uint flags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool EnumDisplaySettings(string device, int modeNum, ref DEVMODE dm);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int ChangeDisplaySettingsEx(string device, ref DEVMODE dm, IntPtr hwnd, uint flags, IntPtr param);
+    private const uint CdsTransient = 0, CdsUpdateRegistry = 0x1;
 }

@@ -2,6 +2,10 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
 using SkiaSharp;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Gdi;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace ThgOptimization.Infrastructure;
 
@@ -45,25 +49,25 @@ public static partial class GameIconCache
         }
     }
 
-    private static byte[]? ExtractPng(string path)
+    private static unsafe byte[]? ExtractPng(string path)
     {
         try
         {
             if (!File.Exists(path)) return null;
-            var large = new IntPtr[1];
-            var small = new IntPtr[1];
-            uint count = ExtractIconEx(path, 0, large, small, 1);
+            Span<HICON> large = stackalloc HICON[1];
+            Span<HICON> small = stackalloc HICON[1];
+            uint count = PInvoke.ExtractIconEx(path, 0, large, small);
             if (count == 0 || count == uint.MaxValue) return null;
-            IntPtr hIcon = large[0] != IntPtr.Zero ? large[0] : small[0];
+            HICON hIcon = !large[0].IsNull ? large[0] : small[0];
             try
             {
-                if (hIcon == IntPtr.Zero) return null;
+                if (hIcon.IsNull) return null;
                 return IconToPng(hIcon);
             }
             finally
             {
-                if (large[0] != IntPtr.Zero) DestroyIcon(large[0]);
-                if (small[0] != IntPtr.Zero) DestroyIcon(small[0]);
+                if (!large[0].IsNull) PInvoke.DestroyIcon(large[0]);
+                if (!small[0].IsNull) PInvoke.DestroyIcon(small[0]);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ExternalException or NotSupportedException)
@@ -72,15 +76,17 @@ public static partial class GameIconCache
         }
     }
 
-    private static unsafe byte[]? IconToPng(IntPtr hIcon)
+    private static unsafe byte[]? IconToPng(HICON hIcon)
     {
-        if (!GetIconInfo(hIcon, out var info)) return null;
+        ICONINFO info;
+        if (!PInvoke.GetIconInfo(hIcon, &info)) return null;
         try
         {
-            IntPtr hbm = info.hbmColor != IntPtr.Zero ? info.hbmColor : info.hbmMask;
-            if (hbm == IntPtr.Zero || GetObject(hbm, sizeof(BITMAP), out var bmp) == 0) return null;
+            HBITMAP hbm = !info.hbmColor.IsNull ? info.hbmColor : info.hbmMask;
+            BITMAP bmp;
+            if (hbm.IsNull || PInvoke.GetObject(new HGDIOBJ(hbm.Value), sizeof(BITMAP), &bmp) == 0) return null;
             int w = bmp.bmWidth;
-            int h = info.hbmColor != IntPtr.Zero ? Math.Abs(bmp.bmHeight) : Math.Abs(bmp.bmHeight) / 2;
+            int h = !info.hbmColor.IsNull ? Math.Abs(bmp.bmHeight) : Math.Abs(bmp.bmHeight) / 2;
             if (w <= 0 || h <= 0 || w > 512 || h > 512) return null;
 
             var bi = new BITMAPINFO
@@ -97,17 +103,17 @@ public static partial class GameIconCache
             };
 
             byte[] pixels = new byte[w * h * 4];
-            IntPtr hdc = GetDC(IntPtr.Zero);
-            if (hdc == IntPtr.Zero) return null;
+            HDC hdc = PInvoke.GetDC(HWND.Null);
+            if (hdc.IsNull) return null;
             try
             {
                 fixed (byte* p = pixels)
                 {
-                    int rows = GetDIBits(hdc, hbm, 0, (uint)h, p, ref bi, 0 /* DIB_RGB_COLORS */);
+                    int rows = PInvoke.GetDIBits(hdc, hbm, 0, (uint)h, p, &bi, DIB_USAGE.DIB_RGB_COLORS);
                     if (rows == 0) return null;
                 }
             }
-            finally { ReleaseDC(IntPtr.Zero, hdc); }
+            finally { PInvoke.ReleaseDC(HWND.Null, hdc); }
 
             // Ícones antigos sem canal alfa vêm com alpha=0 em toda parte: aplica máscara AND se for o caso.
             bool anyAlpha = false;
@@ -115,7 +121,7 @@ public static partial class GameIconCache
             {
                 if (pixels[i] != 0) { anyAlpha = true; break; }
             }
-            if (!anyAlpha && info.hbmColor != IntPtr.Zero)
+            if (!anyAlpha && !info.hbmColor.IsNull)
             {
                 for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
             }
@@ -128,52 +134,8 @@ public static partial class GameIconCache
         }
         finally
         {
-            if (info.hbmColor != IntPtr.Zero) DeleteObject(info.hbmColor);
-            if (info.hbmMask != IntPtr.Zero) DeleteObject(info.hbmMask);
+            if (!info.hbmColor.IsNull) PInvoke.DeleteObject(new HGDIOBJ(info.hbmColor.Value));
+            if (!info.hbmMask.IsNull) PInvoke.DeleteObject(new HGDIOBJ(info.hbmMask.Value));
         }
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAP { public int bmType; public int bmWidth; public int bmHeight; public int bmWidthBytes; public ushort bmPlanes; public ushort bmBitsPixel; public IntPtr bmBits; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public uint bmiColors; }
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern uint ExtractIconEx(string lpszFile, int nIconIndex, IntPtr[] phiconLarge, IntPtr[] phiconSmall, uint nIcons);
-
-    [DllImport("user32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool DestroyIcon(IntPtr hIcon);
-
-    [DllImport("user32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
-
-    [DllImport("user32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern IntPtr GetDC(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
-    [DllImport("gdi32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern int GetObject(IntPtr h, int c, out BITMAP pv);
-
-    [DllImport("gdi32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern unsafe int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint cLines, void* lpvBits, ref BITMAPINFO lpbmi, uint usage);
-
-    [DllImport("gdi32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool DeleteObject(IntPtr ho);
 }

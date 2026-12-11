@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.System.SystemInformation;
 
 namespace ThgOptimization;
 
@@ -192,17 +194,17 @@ public static class Optimizer
         return Math.Max(0, AvailableBytes() - beforeAvail);
     }
 
-    public static (long Total, long Available) MemoryStatus()
+    public static unsafe (long Total, long Available) MemoryStatus()
     {
-        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        return GlobalMemoryStatusEx(ref m) ? ((long)m.ullTotalPhys, (long)m.ullAvailPhys) : (0, 0);
+        var m = new MEMORYSTATUSEX { dwLength = (uint)sizeof(MEMORYSTATUSEX) };
+        return PInvoke.GlobalMemoryStatusEx(ref m) ? ((long)m.ullTotalPhys, (long)m.ullAvailPhys) : (0, 0);
     }
 
     /// <summary>Memória comprometida sobre o limite de commit (RAM + arquivo de paginação), em %. Null se o Windows não informar.</summary>
-    public static double? CommitPercent()
+    public static unsafe double? CommitPercent()
     {
-        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        if (!GlobalMemoryStatusEx(ref m) || m.ullTotalPageFile == 0) return null;
+        var m = new MEMORYSTATUSEX { dwLength = (uint)sizeof(MEMORYSTATUSEX) };
+        if (!PInvoke.GlobalMemoryStatusEx(ref m) || m.ullTotalPageFile == 0) return null;
         return 100.0 * (m.ullTotalPageFile - m.ullAvailPageFile) / m.ullTotalPageFile;
     }
 
@@ -235,13 +237,5 @@ public static class Optimizer
         return (free, standbyPages * page);
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MEMORYSTATUSEX
-    {
-        public uint dwLength, dwMemoryLoad;
-        public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
-    }
-
     [DllImport("ntdll.dll")] private static extern unsafe int NtQuerySystemInformation(int infoClass, long* info, int length, out int returned);
-    [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
 }

@@ -1,6 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Security;
+using Windows.Win32.System.Threading;
 
 namespace ThgOptimization;
 
@@ -137,38 +141,47 @@ public static class Unelevated
 
     internal sealed class ShellUnavailableException() : InvalidOperationException("Sem Explorer");
 
-    private static Process? StartWithShellToken(string exe, string args, string? workingDir)
+    private static unsafe Process? StartWithShellToken(string exe, string args, string? workingDir)
     {
         if (exe.IndexOfAny(['"', '\0', '\r', '\n']) >= 0) throw new ArgumentException("Caminho de executável inválido.", nameof(exe));
-        IntPtr shell = GetShellWindow();
-        if (shell == IntPtr.Zero) throw new ShellUnavailableException();
-        GetWindowThreadProcessId(shell, out uint pid);
-        IntPtr hProc = OpenProcess(0x0400 /* QUERY_INFORMATION */, false, pid);
-        if (hProc == IntPtr.Zero) throw new Win32Exception();
-        IntPtr shellToken = IntPtr.Zero, token = IntPtr.Zero, envBlock = IntPtr.Zero;
+        HWND shell = PInvoke.GetShellWindow();
+        if (shell.IsNull) throw new ShellUnavailableException();
+        PInvoke.GetWindowThreadProcessId(shell, out uint pid);
+        HANDLE hProc = PInvoke.OpenProcess(PROCESS_ACCESS_RIGHTS.PROCESS_QUERY_INFORMATION, false, pid);
+        if (hProc.IsNull) throw new Win32Exception();
+        HANDLE shellToken = HANDLE.Null, token = HANDLE.Null;
+        void* envBlock = null;
         try
         {
-            if (!OpenProcessToken(hProc, 0x000A /* QUERY | DUPLICATE */, out shellToken)) throw new Win32Exception();
+            if (!PInvoke.OpenProcessToken(hProc, TOKEN_ACCESS_MASK.TOKEN_QUERY | TOKEN_ACCESS_MASK.TOKEN_DUPLICATE, &shellToken)) throw new Win32Exception();
             if (IsTokenElevated(shellToken)) throw new ShellUnavailableException();
-            const uint access = 0x0008 | 0x0001 | 0x0002 | 0x0080 | 0x0100; // QUERY | ASSIGN_PRIMARY | DUPLICATE | ADJUST_DEFAULT | ADJUST_SESSIONID
-            if (!DuplicateTokenEx(shellToken, access, IntPtr.Zero, 2 /* Impersonation */, 1 /* Primary */, out token)) throw new Win32Exception();
-            var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>() };
+            const TOKEN_ACCESS_MASK access = TOKEN_ACCESS_MASK.TOKEN_QUERY | TOKEN_ACCESS_MASK.TOKEN_ASSIGN_PRIMARY | TOKEN_ACCESS_MASK.TOKEN_DUPLICATE
+                                         | TOKEN_ACCESS_MASK.TOKEN_ADJUST_DEFAULT | TOKEN_ACCESS_MASK.TOKEN_ADJUST_SESSIONID;
+            if (!PInvoke.DuplicateTokenEx(shellToken, access, null, SECURITY_IMPERSONATION_LEVEL.SecurityImpersonation, TOKEN_TYPE.TokenPrimary, &token))
+                throw new Win32Exception();
+            var si = new STARTUPINFOW { cb = (uint)sizeof(STARTUPINFOW) };
             string cmd = $"\"{exe}\"" + (string.IsNullOrWhiteSpace(args) ? "" : " " + args);
             // CreateProcessW/CreateProcessWithTokenW exige buffer mutável terminado em NUL.
             char[] cmdBuf = new char[cmd.Length + 1];
             cmd.CopyTo(0, cmdBuf, 0, cmd.Length);
-            if (!CreateEnvironmentBlock(out envBlock, token, false)) throw new Win32Exception();
-            uint flags = 0x00000400u; /* CREATE_UNICODE_ENVIRONMENT */
-            if (!CreateProcessWithTokenW(token, 0, exe, cmdBuf, flags, envBlock, workingDir, ref si, out var pi)) throw new Win32Exception();
-            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-            try { return Process.GetProcessById(pi.dwProcessId); } catch { return null; }
+            if (!PInvoke.CreateEnvironmentBlock(&envBlock, token, false)) throw new Win32Exception();
+            const PROCESS_CREATION_FLAGS flags = PROCESS_CREATION_FLAGS.CREATE_UNICODE_ENVIRONMENT;
+            PROCESS_INFORMATION pi;
+            fixed (char* pExe = exe, pCmd = cmdBuf, pDir = workingDir)
+            {
+                if (!PInvoke.CreateProcessWithToken(token, 0, pExe, pCmd, flags, envBlock, pDir, &si, &pi))
+                    throw new Win32Exception();
+            }
+            PInvoke.CloseHandle(pi.hThread);
+            PInvoke.CloseHandle(pi.hProcess);
+            try { return Process.GetProcessById((int)pi.dwProcessId); } catch { return null; }
         }
         finally
         {
-            if (envBlock != IntPtr.Zero) DestroyEnvironmentBlock(envBlock);
-            if (token != IntPtr.Zero) CloseHandle(token);
-            if (shellToken != IntPtr.Zero) CloseHandle(shellToken);
-            CloseHandle(hProc);
+            if (envBlock != null) PInvoke.DestroyEnvironmentBlock(envBlock);
+            if (!token.IsNull) PInvoke.CloseHandle(token);
+            if (!shellToken.IsNull) PInvoke.CloseHandle(shellToken);
+            PInvoke.CloseHandle(hProc);
         }
     }
 
@@ -195,38 +208,10 @@ public static class Unelevated
         }
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct STARTUPINFO
+    private static unsafe bool IsTokenElevated(HANDLE token)
     {
-        public int cb; public string? lpReserved, lpDesktop, lpTitle;
-        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
-        public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        uint elevated = 0;
+        uint retLen = 0;
+        return PInvoke.GetTokenInformation(token, TOKEN_INFORMATION_CLASS.TokenElevation, &elevated, sizeof(uint), &retLen) && elevated != 0;
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
-
-    [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern IntPtr GetShellWindow();
-    [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("kernel32.dll", SetLastError = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
-    [DllImport("advapi32.dll", SetLastError = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-    [DllImport("advapi32.dll", SetLastError = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool DuplicateTokenEx(IntPtr token, uint access, IntPtr attrs, int level, int type, out IntPtr newToken);
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool CreateProcessWithTokenW(IntPtr token, int logonFlags, string app, [In, Out] char[] cmd, uint flags, IntPtr env, string? dir,
-                                                       ref STARTUPINFO si, out PROCESS_INFORMATION pi);
-    [DllImport("userenv.dll", SetLastError = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
-    [DllImport("userenv.dll", SetLastError = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool DestroyEnvironmentBlock(IntPtr lpEnvironment);
-    private static bool IsTokenElevated(IntPtr token)
-    {
-        int elevated = 0;
-        return GetTokenInformation(token, 20 /* TokenElevation */, out elevated, 4, out _) && elevated != 0;
-    }
-
-    [DllImport("advapi32.dll", SetLastError = true)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returnLength);
-
-    [DllImport("kernel32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static extern bool CloseHandle(IntPtr h);
 }

@@ -3,6 +3,11 @@ using System.Text.RegularExpressions;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.System.SystemInformation;
+using Windows.Win32.System.Threading;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace ThgOptimization;
 
@@ -816,9 +821,9 @@ public sealed class GameModeEngine : IDisposable
 
     private int? ForegroundPid()
     {
-        IntPtr h = GetForegroundWindow();
-        if (h == IntPtr.Zero) return null;
-        GetWindowThreadProcessId(h, out uint pid);
+        HWND h = PInvoke.GetForegroundWindow();
+        if (h.IsNull) return null;
+        PInvoke.GetWindowThreadProcessId(h, out uint pid);
         return pid == 0 || pid == Environment.ProcessId ? null : (int)pid;
     }
 
@@ -851,9 +856,6 @@ public sealed class GameModeEngine : IDisposable
     // Fica guardado enquanto o mesmo processo está na frente; End limpa (o jogo que fechou não volta a ser detectado).
     private int _fgPid;
     private string? _fgName;
-
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
 
 /// <summary>Plano de energia ativo (powercfg).</summary>
@@ -1015,12 +1017,12 @@ public static unsafe class CpuTopology
     {
         what = "";
         uint len = 0;
-        GetLogicalProcessorInformationEx(0xFFFF, null, ref len);
+        PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationAll, null, &len);
         if (len == 0) return null;
         byte* buf = (byte*)NativeMemory.Alloc(len);
         try
         {
-            if (!GetLogicalProcessorInformationEx(0xFFFF, buf, ref len)) return null;
+            if (!PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationAll, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)buf, &len)) return null;
             var l3 = new List<(uint Size, ulong Mask)>();
             var cores = new List<(byte Eff, ulong Mask)>();
             for (uint off = 0; off < len;)
@@ -1076,7 +1078,7 @@ public static unsafe class CpuTopology
         {
             return Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetLimitedInformation, h =>
             {
-                fixed (uint* a = ids) return SetProcessDefaultCpuSets(h, a, (uint)ids.Length);
+                fixed (uint* a = ids) return (bool)PInvoke.SetProcessDefaultCpuSets(new HANDLE(h), a, (uint)ids.Length);
             });
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -1088,7 +1090,7 @@ public static unsafe class CpuTopology
 
     /// <summary>Tira os núcleos preferidos: o processo volta a poder rodar em qualquer núcleo. Afinidade não desfaz CPU Sets.</summary>
     public static bool ClearPreferredCoresById(int pid) =>
-        Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetLimitedInformation, h => SetProcessDefaultCpuSets(h, null, 0));
+        Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetLimitedInformation, h => PInvoke.SetProcessDefaultCpuSets(new HANDLE(h), null, 0));
 
     /// <summary>O processo tem núcleos preferidos definidos? Sem conseguir ler, responde false.</summary>
     public static bool HasPreferredCores(int pid)
@@ -1120,7 +1122,7 @@ public static unsafe class CpuTopology
             // Handle mínimo, fechado em seguida: pode ser o jogo (ver ProcessUtil.WithHandle).
             return Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetLimitedInformation, h =>
             {
-                fixed (uint* a = ids) return SetProcessDefaultCpuSets(h, a, (uint)ids.Length);
+                fixed (uint* a = ids) return (bool)PInvoke.SetProcessDefaultCpuSets(new HANDLE(h), a, (uint)ids.Length);
             });
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -1139,13 +1141,9 @@ public static unsafe class CpuTopology
         return ids.ToArray();
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessDefaultCpuSets(IntPtr process, uint* cpuSetIds, uint count);
+    // Metadado do Windows omite SetLastError = true em GetProcessDefaultCpuSets; fica à mão para ler ERROR_INSUFFICIENT_BUFFER (122).
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessDefaultCpuSets(IntPtr process, uint* cpuSetIds, uint count, out uint required);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetLogicalProcessorInformationEx(int relationship, byte* buffer, ref uint length);
 }
 
 /// <summary>Caches de shaders do DirectX e dos drivers. Depois de atualizar o driver, caches velhos causam engasgos.</summary>
@@ -1611,17 +1609,12 @@ public static class PowerThrottling
     private static bool Set(int pid, uint control, uint state) =>
         Infrastructure.ProcessUtil.WithHandle(pid, Infrastructure.ProcessUtil.SetInformation, h => Apply(h, control, state));
 
-    private static bool Apply(IntPtr handle, uint control, uint state)
+    private static unsafe bool Apply(IntPtr handle, uint control, uint state)
     {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(8)) return false;
         var st = new PROCESS_POWER_THROTTLING_STATE { Version = 1, ControlMask = control, StateMask = state };
-        return SetProcessInformation(handle, 4 /* ProcessPowerThrottling */, ref st, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+        return PInvoke.SetProcessInformation(new HANDLE(handle), PROCESS_INFORMATION_CLASS.ProcessPowerThrottling, &st, (uint)sizeof(PROCESS_POWER_THROTTLING_STATE));
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESS_POWER_THROTTLING_STATE { public uint Version, ControlMask, StateMask; }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessInformation(IntPtr process, int infoClass, ref PROCESS_POWER_THROTTLING_STATE info, uint size);
 }
 
 /// <summary>
@@ -1664,13 +1657,15 @@ public static class Notifications
     }
 
     /// <summary>Avisa o Windows que a configuração mudou (WM_SETTINGCHANGE), sem esperar quem não responde.</summary>
-    private static void Broadcast()
+    private static unsafe void Broadcast()
     {
-        try { SendMessageTimeout((IntPtr)0xFFFF, 0x001A, IntPtr.Zero, "Policy", 0x0002, 1000, out _); } catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
+        try
+        {
+            fixed (char* l = "Policy")
+                PInvoke.SendMessageTimeout(new HWND(new IntPtr(0xFFFF)), 0x001A, default, new LPARAM((nint)l), SEND_MESSAGE_TIMEOUT_FLAGS.SMTO_ABORTIFHUNG, 1000, out _);
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); }
     }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr w, string l, int flags, int timeout, out IntPtr result);
 }
 
 /// <summary>
