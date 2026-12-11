@@ -52,17 +52,23 @@ public partial class PeripheralsPage : UserControl, ILazyPage
         TxtRgbStatus.Text = "Procurando controladores RGB…";
         try
         {
-            var found = await Task.Run(() =>
+            var scan = await Task.Run(() =>
             {
                 var list = new List<LightDevice>();
                 try { var (orgb, _) = new OpenRgbBackend().ConnectAsync("127.0.0.1", 6742).GetAwaiter().GetResult(); list.AddRange(orgb); } catch { }
                 try { var (ll, _) = new LianLiHubBackend().Connect(); list.AddRange(ll); } catch { }
-                return list;
+                // Razer: só com o Synapse aberto (Chroma Connect). Sem ele, a ponte responde em 3 s e não entra nada.
+                string razer;
+                try { var (rz, status) = new RazerChromaBackend().ConnectAsync().GetAwaiter().GetResult(); list.AddRange(rz); razer = status; }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { razer = "falha no Razer Chroma: " + ex.Message; }
+                return (list, razer);
             });
+            var (found, razerStatus) = scan;
+            Infrastructure.AppLog.Info("rgb", "Razer Chroma: " + razerStatus);
             _rgbDevices = found;
             if (found.Count == 0)
             {
-                TxtRgbStatus.Text = "Nenhum controlador ativo encontrado (inicie o OpenRGB SDK ou conecte hub compatível).";
+                TxtRgbStatus.Text = "Nenhum controlador ativo encontrado (inicie o OpenRGB SDK, abra o Razer Synapse com o Chroma ou conecte um hub compatível).";
                 return;
             }
             _ctx.Rgb.Configure(found, _rgbMode, (0, 229, 255), 20, () => _ctx.Monitor.CpuTemperature);

@@ -236,11 +236,11 @@ Feito em 2026-12-10, sem subir a versão. Tela em `Testes › Overclock` (`OcVie
 - [ ] Rodar no PC real: energia/teto numa NVIDIA (aplicar, deixar o "manter?" expirar, reset, perfil ao abrir), verificador até o fim, e o vigia depois de uma queda de verdade.
 
 ### Fase 4: Ajustes e rede (3.5.0)
-- [ ] Ping de servidores e comparador de DNS.
-- [ ] TURBO com monitor/VRR/HDR, guias X3D/BIOS/RAM/HAGS/timer.
-- [ ] Perfis do driver NVIDIA por jogo; Competitivo revisado.
-- [ ] Página GPU-Z com `GpuSpecDb`; Razer Chroma.
-- [ ] Novas: alertas em segundo plano, assistente da primeira abertura, backup das configurações, menu da bandeja completo.
+- [x] Ping de servidores e comparador de DNS.
+- [x] TURBO com monitor/VRR/HDR, guias X3D/BIOS/RAM/HAGS/timer.
+- [x] Perfis do driver NVIDIA por jogo; Competitivo revisado.
+- [x] Página GPU-Z com `GpuSpecDb`; Razer Chroma. Ficha de outra placa na aba Placa de vídeo; Razer entra na busca de RGB (só com o Synapse aberto).
+- [x] Novas: alertas em segundo plano, assistente da primeira abertura, backup das configurações, menu da bandeja completo. Assistente só em instalação nova; o "modo avançado" ficou de fora porque não esconde nada hoje.
 
 ### Fase 5: Modernização (4.0.0, contínua)
 - [ ] Avalonia 12.x e DI 10.x.

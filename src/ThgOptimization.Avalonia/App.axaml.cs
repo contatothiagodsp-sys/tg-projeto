@@ -124,6 +124,21 @@ public partial class App : Application
             menu.Items.Add(purge);
             menu.Items.Add(measure);
             menu.Items.Add(new NativeMenuItemSeparator());
+
+            // Ir direto para uma área, sem abrir a janela e procurar no menu.
+            var go = new NativeMenuItem("Ir para") { Menu = new NativeMenu() };
+            foreach (var (label, area) in TrayMenu.Areas)
+            {
+                var item = new NativeMenuItem(label);
+                item.Click += (_, _) => main.OpenAreaFromTray(area);
+                go.Menu.Items.Add(item);
+            }
+            menu.Items.Add(go);
+
+            var alerts = new NativeMenuItem("Alertas em segundo plano") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = main.AlertsEnabled };
+            alerts.Click += (_, _) => alerts.IsChecked = main.ToggleAlertsFromTray();
+            menu.Items.Add(alerts);
+            menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(update);
             menu.Items.Add(exit);
 

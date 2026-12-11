@@ -133,6 +133,15 @@ public partial class MainWindow : Window
             InstallDeviceChangeHook();
             RegisterAllHotkeys();
             await LoadHardwareAsync();
+            if (FirstRunAssistant.ShouldRun(_settings) && IsVisible)
+            {
+                try
+                {
+                    await new FirstRunAssistant((t, m, yes, no) => DialogWindow.ConfirmAsync(this, t, m, yes, no), NavigateTo, () => _settings.RequestSave()).RunAsync(_settings);
+                    if (PageHost.Content is ILazyPage lp) lp.OnActivated();
+                }
+                catch (Exception ex) { AppLog.Warn("primeira abertura", ex); }
+            }
         };
         Activated += (_, _) => { if (ThemeManager.Mode == ThemeManager.System) ThemeManager.SetMode(ThemeManager.System); };
         Closing += OnWindowClosing;
@@ -576,6 +585,59 @@ public partial class MainWindow : Window
 
     // ---------------- Ciclo 1s / 5s ----------------
 
+    internal bool AlertsEnabled => _settings.AlertsEnabled;
+
+    internal void OpenAreaFromTray(string area)
+    {
+        ShowFromTray();
+        NavigateTo(area);
+    }
+
+    internal bool ToggleAlertsFromTray()
+    {
+        _settings.AlertsEnabled = !_settings.AlertsEnabled;
+        _settings.RequestSave();
+        if (PageHost.Content is SettingsPage sp) sp.OnActivated();
+        return _settings.AlertsEnabled;
+    }
+
+    private readonly BackgroundAlerts _alerts = new();
+    private DateTime _nextHealthCheck = DateTime.Now.AddMinutes(2);
+    private bool _healthRunning;
+
+    /// <summary>Temperatura a cada tique; disco e bateria a cada 6 h, em segundo plano. Desligável em Configurações.</summary>
+    private void CheckAlerts()
+    {
+        if (!_settings.AlertsEnabled) return;
+        if (_alerts.Temperature(_monitor.CpuTemperature, _monitor.GpuTemperature, DateTime.Now) is AppAlert a)
+        {
+            AppLog.Info("alertas", a.Title + ": " + a.Text);
+            ShowToast(a.Title, a.Text);
+        }
+        if (DateTime.Now < _nextHealthCheck || _healthRunning) return;
+        _nextHealthCheck = DateTime.Now.AddHours(6);
+        _healthRunning = true;
+        var rows = _monitor.RowsSnapshot();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var cards = DiskHealth.Read(rows);
+                cards.AddRange(BatteryInfo.Read(rows));
+                var (alerts, known) = BackgroundAlerts.HealthChanges(cards, _settings.CopyList(s => s.AlertHealthStates));
+                _settings.Mutate(() => _settings.AlertHealthStates = known);
+                _settings.RequestSave();
+                foreach (var h in alerts)
+                {
+                    AppLog.Info("alertas", h.Title + ": " + h.Text);
+                    Dispatcher.UIThread.Post(() => ShowToast(h.Title, h.Text));
+                }
+            }
+            catch (Exception ex) { AppLog.Debug("alertas", ex); }
+            finally { _healthRunning = false; }
+        });
+    }
+
     private async Task MainTickAsync()
     {
         bool hidden = !IsVisible || WindowState == WindowState.Minimized;
@@ -595,6 +657,12 @@ public partial class MainWindow : Window
         }
         _ctx.Intelligence?.Observe(_ctx.GameMode, capturing: false);
         _ctx.Fans?.Tick(!hidden && PageHost.Content is HardwarePage { FansVisible: true });
+        CheckAlerts();
+        if (_tray != null)
+        {
+            string tip = TrayMenu.Tooltip(_monitor.CpuTemperature, _monitor.GpuTemperature, _ctx.GameMode?.Active == true);
+            if (_tray.ToolTipText != tip) _tray.ToolTipText = tip;
+        }
 
         if (_ctx.OverlayActive)
         {

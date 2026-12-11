@@ -260,6 +260,8 @@ public sealed class AppSettings
     public bool AdvancedMode { get; set; }
     /// <summary>Assistente de boas-vindas inicial já concluído.</summary>
     public bool AppOnboardingDone { get; set; }
+    /// <summary>Instalação nova: o assistente da primeira abertura ainda não apareceu. Quem atualiza não recebe (fica false).</summary>
+    public bool FirstRunPending { get; set; }
     /// <summary>Perfil escolhido no onboarding: gamer | enthusiast | maker.</summary>
     public string UserProfile { get; set; } = "gamer";
     /// <summary>Último resultado da detecção de hardware (null = ainda não detectado: nada fica escondido).</summary>
@@ -296,6 +298,11 @@ public sealed class AppSettings
     public string? OcRiskHardwareId { get; set; }
     /// <summary>Beta do offset de clock da GPU: libera o OcGate só para NVIDIA e AMD. Ligado pelo usuário, com aviso.</summary>
     public bool OcGpuOffsetBeta { get; set; }
+
+    /// <summary>Alertas com o app na bandeja: temperatura alta, disco e bateria piorando.</summary>
+    public bool AlertsEnabled { get; set; } = true;
+    /// <summary>Último veredito de cada disco e da bateria ("chave=veredito"), para avisar só quando piora.</summary>
+    public List<string> AlertHealthStates { get; set; } = new();
 
     // Fans (curvas da placa-mãe)
     public FanSettings Fans { get; set; } = new();
@@ -533,6 +540,7 @@ public sealed class AppSettings
         c.OpenNavGroups = Copy(OpenNavGroups)!;
         c.PinnedSensors = Copy(PinnedSensors)!;
         c.OcProfiles = Copy(OcProfiles)!;
+        c.AlertHealthStates = Copy(AlertHealthStates)!;
         c.Fans = Fans?.Copy()!;
         c.LcdScreens = LcdScreens?.ToDictionary(kv => kv.Key, kv => kv.Value?.Copy()!)!;
         c.OverlayItems = Copy(OverlayItems);

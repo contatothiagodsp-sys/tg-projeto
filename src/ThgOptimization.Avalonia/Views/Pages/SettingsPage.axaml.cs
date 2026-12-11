@@ -27,6 +27,7 @@ public partial class SettingsPage : UserControl, ILazyPage
         ChkCloseToTray.IsChecked = _ctx.Settings.CloseToTray;
         ChkAutoUpdate.IsChecked = _ctx.Settings.AutoCheckUpdates;
         ChkBetaUpdates.IsChecked = _ctx.Settings.BetaUpdates;
+        ChkAlerts.IsChecked = _ctx.Settings.AlertsEnabled;
         _loading = false;
 
         TxtVersion.Text = $"Versão instalada: {AppUpdater.Current}";
@@ -85,7 +86,68 @@ public partial class SettingsPage : UserControl, ILazyPage
         _ctx.Settings.CloseToTray = ChkCloseToTray.IsChecked == true;
         _ctx.Settings.AutoCheckUpdates = ChkAutoUpdate.IsChecked == true;
         _ctx.Settings.BetaUpdates = ChkBetaUpdates.IsChecked == true;
+        _ctx.Settings.AlertsEnabled = ChkAlerts.IsChecked == true;
         _ctx.Settings.Save();
+    }
+
+    private static readonly Avalonia.Platform.Storage.FilePickerFileType BackupType = new("Backup do tHg") { Patterns = new[] { "*.json" } };
+
+    private async void BtnExportSettings_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_ctx == null || TopLevel.GetTopLevel(this)?.StorageProvider is not { } sp) return;
+        try
+        {
+            var file = await sp.SaveFilePickerAsync(new Avalonia.Platform.Storage.FilePickerSaveOptions
+            {
+                Title = "Exportar configurações do tHg",
+                SuggestedFileName = $"thg-configuracoes-{DateTime.Now:yyyy-MM-dd}.json",
+                DefaultExtension = "json",
+                FileTypeChoices = new[] { BackupType },
+            });
+            if (file == null) return;
+            string json = SettingsBackup.Export(_ctx.Settings);
+            await using (var stream = await file.OpenWriteAsync())
+            await using (var w = new StreamWriter(stream))
+                await w.WriteAsync(json);
+            TxtBackup.Text = $"Exportado: {file.Name}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TxtBackup.Text = "Não deu para gravar o arquivo: " + ex.Message;
+        }
+    }
+
+    private async void BtnImportSettings_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_ctx == null || TopLevel.GetTopLevel(this)?.StorageProvider is not { } sp) return;
+        try
+        {
+            var files = await sp.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "Importar configurações do tHg",
+                AllowMultiple = false,
+                FileTypeFilter = new[] { BackupType },
+            });
+            if (files.Count == 0) return;
+            string json;
+            await using (var stream = await files[0].OpenReadAsync())
+            using (var r = new StreamReader(stream))
+                json = await r.ReadToEndAsync();
+            if (json.Length > 4_000_000) { TxtBackup.Text = "Arquivo grande demais para ser um backup do tHg."; return; }
+            if (!await _ctx.ConfirmAsync("Importar configurações?",
+                    "As preferências atuais (perfis de jogo, GAME BOOST, overlay, atalhos e tema) serão trocadas pelas do arquivo. O sistema não muda agora.",
+                    "Importar", "Cancelar")) return;
+            var (applied, error) = SettingsBackup.Import(_ctx.Settings, json);
+            if (error == null) _ctx.Settings.Save();
+            if (error != null) { TxtBackup.Text = error; return; }
+            ThemeManager.SetMode(_ctx.Settings.ThemeMode);
+            OnActivated();
+            TxtBackup.Text = $"{applied} preferência(s) importada(s). Atalhos novos valem depois de reabrir o app.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TxtBackup.Text = "Não deu para ler o arquivo: " + ex.Message;
+        }
     }
 
     private async void BtnCheckUpdate_Click(object? sender, RoutedEventArgs e)

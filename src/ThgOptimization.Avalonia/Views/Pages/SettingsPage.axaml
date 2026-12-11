@@ -47,10 +47,30 @@
                         </StackPanel>
                         <ToggleSwitch Grid.Column="1" x:Name="ChkBetaUpdates" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
                     </Grid>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                            <TextBlock Text="Alertas em segundo plano" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Avisa quando CPU ou GPU ficam muito quentes por mais de um minuto, e quando a saúde de um disco ou da bateria piora. Funciona com o app na bandeja." Classes="Muted" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkAlerts" Classes="Compact" IsCheckedChanged="Behavior_Changed" />
+                    </Grid>
                     <Grid ColumnDefinitions="Auto,*" Margin="0,4,0,0">
                         <Button Classes="Primary" Content="Procurar atualização agora" Click="BtnCheckUpdate_Click" />
                         <TextBlock Grid.Column="1" x:Name="TxtVersion" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Classes="Muted" TextWrapping="Wrap" />
                     </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="BACKUP DAS CONFIGURAÇÕES" Classes="SectionTitle" />
+                    <TextBlock Classes="Muted" TextWrapping="Wrap"
+                               Text="Salva suas preferências num arquivo para levar a outro PC ou reinstalar: perfis de jogo, GAME BOOST, overlay, atalhos e tema. Não entram curvas de fan, perfis de overclock nem os valores guardados para desfazer ajustes, que são deste PC. Importar não mexe no sistema." />
+                    <WrapPanel>
+                        <Button x:Name="BtnExportSettings" Classes="Primary" Content="Exportar…" Margin="0,0,8,4" Click="BtnExportSettings_Click" />
+                        <Button x:Name="BtnImportSettings" Classes="Subtle" Content="Importar…" Margin="0,0,8,4" Click="BtnImportSettings_Click" />
+                    </WrapPanel>
+                    <TextBlock x:Name="TxtBackup" Classes="Muted" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
 

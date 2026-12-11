@@ -31,6 +31,11 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Placa de vídeo:** linha de resumo (chip, arquitetura, processo, memória, fabricante da placa) e busca da ficha de outra placa pelo nome (shaders, ROPs, TMUs, clocks, TFLOPS, memória, consumo e recursos da arquitetura).
 - **TURBO, além da auditoria:** monitores com a taxa em uso e a máxima, botão para subir à máxima com confirmação (sem resposta, volta), detecção de G-SYNC/FreeSync e liga/desliga do HDR. Guias de X3D, agendamento de GPU (HAGS), RAM dos seus pentes, timer de 0,5 ms por jogo e BIOS.
 - **Jogos › Competitivo:** o que o GAME BOOST faz em CS2, Valorant, LoL e nos outros jogos, com "Preparar agora" e "Desfazer tudo"; perfis do driver NVIDIA para os jogos do catálogo instalados, com o estado de cada um e desfazer.
+- **Razer Chroma:** "Procurar controladores" em Periféricos › RGB também encontra teclado, mouse, headset e afins da Razer, com o Synapse aberto e o Chroma Connect ativo.
+- **Alertas em segundo plano:** com o app na bandeja, aviso quando a CPU passa de 100 °C ou a GPU de 90 °C por mais de um minuto (no máximo um a cada 30 min) e quando a saúde de um disco ou da bateria piora (conferida a cada 6 h). Liga e desliga em Configurações ou no menu da bandeja.
+- **Backup das configurações:** exportar e importar as preferências (perfis de jogo, GAME BOOST, overlay, atalhos, tema) num arquivo JSON. Curvas de fan, perfis de overclock e os valores para desfazer ajustes ficam de fora, porque são deste PC.
+- **Primeira abertura:** numa instalação nova, perguntas curtas sobre alertas e bandeja e o convite para medir antes de mudar. Quem atualiza não vê.
+- **Menu da bandeja:** "Ir para" cada área do app, alertas liga/desliga, e a dica do ícone mostra as temperaturas e se o GAME BOOST está ligado.
 
 ### Overclock com travas (Fase 3)
 Na `main`, sem versão nova. Só o teste de VRAM rodou num PC real (RX 9070 XT, 6,25 GB, 0 erros); nada foi aplicado numa placa NVIDIA.

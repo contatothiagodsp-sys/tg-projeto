@@ -123,6 +123,7 @@ public static class SettingsMigration
         s.GameSessions ??= new();
         s.OpenNavGroups ??= new();
         s.PinnedSensors ??= new();
+        s.AlertHealthStates ??= new();
         s.OcProfiles ??= new() { null, null, null, null, null }; // igual ao padrão: uma vaga por perfil
         s.LcdScreens ??= new();
         s.Fans ??= new();
@@ -160,7 +161,7 @@ public static class SettingsMigration
 
     /// <summary>Instalação nova: nada a migrar e nenhuma novidade para mostrar.</summary>
     public static AppSettings NewInstall(string currentVersion) =>
-        new() { SettingsVersion = Current, LastSeenVersion = WhatsNew.VersionKey(currentVersion) };
+        new() { SettingsVersion = Current, LastSeenVersion = WhatsNew.VersionKey(currentVersion), FirstRunPending = true };
 }
 
 /// <summary>Janela "O que há de novo": aparece uma vez em cada versão que tiver texto aqui. O histórico fica em NOVIDADES.md.</summary>

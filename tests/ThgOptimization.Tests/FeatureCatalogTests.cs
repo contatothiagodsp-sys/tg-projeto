@@ -56,6 +56,7 @@ public class FeatureCatalogTests
         ("Otimizar · TURBO: guia do HAGS", "HagsAdvisor"),
         ("Jogos · Competitivo: perfis do driver NVIDIA", "NvDriverProfiles"),
         ("Jogos · Competitivo: perfis do GAME BOOST", "CompetitiveProfiles"),
+        ("Periféricos · RGB: Razer Chroma pelo Synapse", "RazerChromaBackend"),
         ("Testes · Relatório do sistema", "ReportBuilder"),
         ("Testes · Pacote de diagnóstico", "DiagnosticBundle"),
         ("Otimizar · TURBO", "GamerAudit"),
@@ -89,7 +90,6 @@ public class FeatureCatalogTests
     {
 
 
-        ("Razer Chroma (Fase 4)", "RazerChromaBackend"),
     };
 
     private static readonly Lazy<string> UiSource = new(() =>
@@ -107,7 +107,6 @@ public class FeatureCatalogTests
     private static bool UiUses(string type) => Regex.IsMatch(UiSource.Value, $@"\b{type}\b");
 
     public static IEnumerable<object[]> OnScreenData => OnScreen.Select(f => new object[] { f.Feature, f.CoreType });
-    public static IEnumerable<object[]> PendingData => Pending.Select(f => new object[] { f.Feature, f.CoreType });
 
     [Theory]
     [MemberData(nameof(OnScreenData))]
@@ -116,12 +115,15 @@ public class FeatureCatalogTests
         Assert.True(UiUses(coreType), $"\"{feature}\" saiu da tela: a interface não usa mais {coreType}. Se foi de propósito, tire-a do catálogo e registre no plano.");
     }
 
-    [Theory]
-    [MemberData(nameof(PendingData))]
-    public void Funcao_pendente_ainda_existe_no_core_e_esta_listada_certo(string feature, string coreType)
+    /// <summary>Um Fact que percorre a lista: com a lista vazia (tudo já tem tela), um Theory sem dados falharia.</summary>
+    [Fact]
+    public void Funcoes_pendentes_ainda_existem_no_core_e_estao_listadas_certo()
     {
-        Assert.Matches($@"(class|record|struct)\s+{coreType}\b", CoreSource.Value);
-        Assert.False(UiUses(coreType), $"\"{feature}\" ganhou tela: mova {coreType} de Pending para OnScreen em FeatureCatalogTests.");
+        foreach (var (feature, coreType) in Pending)
+        {
+            Assert.Matches($@"(class|record|struct)\s+{coreType}\b", CoreSource.Value);
+            Assert.False(UiUses(coreType), $"\"{feature}\" ganhou tela: mova {coreType} de Pending para OnScreen em FeatureCatalogTests.");
+        }
     }
 
     [Fact]
