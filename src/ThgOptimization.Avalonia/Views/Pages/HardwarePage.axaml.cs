@@ -22,6 +22,8 @@ public partial class HardwarePage : UserControl, ILazyPage
         _vm = new HardwareViewModel(ctx);
         DataContext = _vm;
         InitializeComponent();
+        _net = new NetViewModel(NetFor(ctx.Settings));
+        PanelNetExtra.DataContext = _net;
         ctx.DevicesChanged += () =>
         {
             if (PanelDisks.IsVisible) BtnRefreshDisks_Click(null, new RoutedEventArgs());
@@ -61,8 +63,23 @@ public partial class HardwarePage : UserControl, ILazyPage
         }
         if (sender == TabDisks && DisksList.Children.Count == 0) BtnRefreshDisks_Click(null, new RoutedEventArgs());
         if (sender == TabFans) ShowFans();
+        if (sender == TabNet && !_netLoaded && _net != null) { _netLoaded = true; _ = _net.LoadAsync(); }
         PageScroll.Offset = Vector.Zero;
     }
+
+    private NetViewModel? _net;
+    private bool _netLoaded;
+    internal NetViewModel? Net => _net;
+
+    internal static NetServices NetFor(AppSettings s) => new(
+        NetExtra.PingServersAsync,
+        NetExtra.BenchmarkDnsAsync,
+        (p, sec) => NetExtra.SetDns(p, sec, s),
+        () => NetExtra.RestoreDns(s),
+        () => s.Read(x => x.TweakBackup.ContainsKey("net.dns")),
+        NetExtra.QosEnabled,
+        on => NetExtra.SetQos(on, s),
+        () => SensorMonitor.IsElevated);
 
     private void SensorCat_Click(object? sender, RoutedEventArgs e)
     {
@@ -181,6 +198,7 @@ public partial class HardwarePage : UserControl, ILazyPage
             header.Children.Add(vendorPill);
             vendorPill[Grid.ColumnProperty] = 1;
             stack.Children.Add(header);
+            if (g.Subtitle.Length > 0) stack.Children.Add(new TextBlock { Text = g.Subtitle, Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap });
             foreach (var sec in g.Sections)
             {
                 stack.Children.Add(new TextBlock { Text = sec.Header, Classes = { "SectionTitle" }, Margin = new Thickness(0, 6, 0, 0) });
@@ -194,6 +212,13 @@ public partial class HardwarePage : UserControl, ILazyPage
                 Child = stack,
             });
         }
+    }
+
+    private void BtnSpecLookup_Click(object? sender, RoutedEventArgs e)
+    {
+        string name = TxtSpecQuery.Text ?? "";
+        TxtSpecResult.Text = name.Trim().Length < 3 ? "Digite o nome da placa, por exemplo RTX 4070 ou RX 7800 XT."
+            : GpuSpecDb.Describe(name) ?? $"Não encontrei \"{name.Trim()}\" no banco de especificações.";
     }
 
     private async void BtnRefreshDisks_Click(object? sender, RoutedEventArgs e)

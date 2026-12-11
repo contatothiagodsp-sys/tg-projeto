@@ -48,6 +48,14 @@ public class FeatureCatalogTests
         ("Testes · Overclock de GPU com volta automática", "GpuOcTransaction"),
         ("Testes · Overclock: o que dá para ajustar neste PC", "OcSetupAdvisor"),
         ("Testes · Guia de overclock na BIOS", "OcBiosGuide"),
+        ("Hardware · Rede: servidores de jogos, DNS e QoS", "NetExtra"),
+        ("Hardware · Placa de vídeo: comparar com outra placa", "GpuSpecDb"),
+        ("Otimizar · TURBO: monitores abaixo da taxa máxima", "DisplayTuner"),
+        ("Otimizar · TURBO: VRR", "VrrDetector"),
+        ("Otimizar · TURBO: guia X3D", "X3dGuardian"),
+        ("Otimizar · TURBO: guia do HAGS", "HagsAdvisor"),
+        ("Jogos · Competitivo: perfis do driver NVIDIA", "NvDriverProfiles"),
+        ("Jogos · Competitivo: perfis do GAME BOOST", "CompetitiveProfiles"),
         ("Testes · Relatório do sistema", "ReportBuilder"),
         ("Testes · Pacote de diagnóstico", "DiagnosticBundle"),
         ("Otimizar · TURBO", "GamerAudit"),
@@ -81,14 +89,6 @@ public class FeatureCatalogTests
     {
 
 
-        ("Ping de servidores e DNS (Fase 4)", "NetExtra"),
-        ("Monitor abaixo da taxa máxima (Fase 4)", "DisplayTuner"),
-        ("VRR (Fase 4)", "VrrDetector"),
-        ("Guia X3D (Fase 4)", "X3dGuardian"),
-        ("HAGS (Fase 4)", "HagsAdvisor"),
-        ("Perfis do driver NVIDIA (Fase 4)", "NvDriverProfiles"),
-        ("Competitivo (Fase 4)", "CompetitiveProfiles"),
-        ("Página GPU-Z (Fase 4)", "GpuSpecDb"),
         ("Razer Chroma (Fase 4)", "RazerChromaBackend"),
     };
 

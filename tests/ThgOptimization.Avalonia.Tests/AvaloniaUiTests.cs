@@ -206,7 +206,7 @@ public sealed class AvaloniaUiTests
         win.Show();
         try
         {
-            foreach (string tab in new[] { "TabLib", "TabIntel", "TabBoost", "TabPresentMon" })
+            foreach (string tab in new[] { "TabLib", "TabIntel", "TabComp", "TabBoost", "TabPresentMon" })
             {
                 page.FindControl<Button>(tab)!.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 win.UpdateLayout();

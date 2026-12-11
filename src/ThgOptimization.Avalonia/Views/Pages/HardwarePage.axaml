@@ -103,6 +103,12 @@
                         <Button Grid.Column="1" Classes="Primary" Content="Limpeza cirúrgica (DDU)" Click="BtnOpenDdu_Click" />
                     </Grid>
                     <StackPanel x:Name="GpuList" Spacing="10" />
+                    <TextBlock Text="COMPARAR COM OUTRA PLACA" Classes="SectionTitle" Margin="0,6,0,0" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBox x:Name="TxtSpecQuery" Watermark="Nome da placa (ex.: RTX 4070 Super, RX 9070 XT)" Margin="0,0,8,0" />
+                        <Button Grid.Column="1" x:Name="BtnSpecLookup" Classes="Subtle" Content="Procurar" Click="BtnSpecLookup_Click" />
+                    </Grid>
+                    <SelectableTextBlock x:Name="TxtSpecResult" TextWrapping="Wrap" FontSize="12.5" />
                 </StackPanel>
             </Border>
 
@@ -123,6 +129,48 @@
                         <Button Grid.Column="1" x:Name="BtnRunNet" Classes="Primary" Content="Testar conexão" Click="BtnRunNet_Click" />
                     </Grid>
                     <StackPanel x:Name="NetList" Spacing="8" />
+
+                    <StackPanel x:Name="PanelNetExtra" Spacing="10" Margin="0,8,0,0" x:DataType="vm:NetViewModel">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="SERVIDORES DE JOGOS E DNS" Classes="SectionTitle" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" x:Name="BtnServers" Classes="Subtle" Content="Medir servidores e DNS" Command="{Binding MeasureCommand}" IsEnabled="{Binding Idle}" />
+                        </Grid>
+                        <TextBlock x:Name="TxtServers" Text="{Binding StatusText}" TextWrapping="Wrap" />
+                        <ItemsControl ItemsSource="{Binding Servers}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="core:ServerPing">
+                                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Note}" Classes="Muted" FontSize="12" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="{Binding Value}" VerticalAlignment="Center" Margin="12,0" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Level}" VerticalAlignment="Center" FontWeight="SemiBold" MinWidth="56" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <ItemsControl ItemsSource="{Binding Dns}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:DnsRow">
+                                    <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Server}" Classes="Muted" FontSize="12" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="{Binding Value}" VerticalAlignment="Center" Margin="12,0" />
+                                        <Button Grid.Column="2" Classes="Subtle" Content="Usar" IsVisible="{Binding CanUse}"
+                                                Command="{Binding $parent[ItemsControl].((vm:NetViewModel)DataContext).UseDnsCommand}" CommandParameter="{Binding}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Classes="Subtle" Content="Voltar ao DNS anterior" Command="{Binding RestoreDnsCommand}" IsVisible="{Binding CanRestoreDns}" HorizontalAlignment="Left" />
+
+                        <TextBlock Text="PRIORIDADE DOS JOGOS NA REDE (QoS)" Classes="SectionTitle" Margin="0,8,0,0" />
+                        <TextBlock x:Name="TxtQos" Text="{Binding QosText}" TextWrapping="Wrap" />
+                        <Button x:Name="BtnQos" Classes="Subtle" Content="Ligar ou desligar" Command="{Binding ToggleQosCommand}" IsEnabled="{Binding Idle}" HorizontalAlignment="Left" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
         </StackPanel>

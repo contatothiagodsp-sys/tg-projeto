@@ -22,6 +22,7 @@
                     <Button x:Name="TabLib" Classes="TabChip" Content="Biblioteca" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabPresentMon" Classes="TabChip" Content="Medir e comparar" Margin="0,0,8,8" Click="Tab_Click" />
                     <Button x:Name="TabIntel" Classes="TabChip" Content="Histórico inteligente" Margin="0,0,8,8" Click="Tab_Click" />
+                    <Button x:Name="TabComp" Classes="TabChip" Content="Competitivo" Margin="0,0,8,8" Click="Tab_Click" />
                 </WrapPanel>
 
             <!-- Aba 1: GAME BOOST & Modo Jogo -->
@@ -262,6 +263,57 @@
                     <StackPanel x:Name="IntelList" Spacing="8" />
                 </StackPanel>
             </Border>
+
+            <!-- Competitivo: perfis do GAME BOOST e do driver NVIDIA -->
+            <StackPanel x:Name="PanelComp" Spacing="16" IsVisible="False" x:DataType="vm:CompetitiveViewModel">
+                <Border Classes="Card">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="PERFIS COMPETITIVOS DO GAME BOOST" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtCompProfiles" Text="{Binding ProfilesText}" TextWrapping="Wrap" />
+                        <ItemsControl ItemsSource="{Binding Profiles}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ProfileRow">
+                                    <StackPanel Margin="0,4" Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                            <TextBlock Grid.Column="1" Text="{Binding State}" Classes="Muted" FontSize="12" />
+                                        </Grid>
+                                        <TextBlock Text="{Binding Description}" Classes="Muted" FontSize="12" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="BtnCompPrepare" Classes="Primary" Content="Preparar agora" Command="{Binding PrepareCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                            <Button Classes="Subtle" Content="Desfazer tudo" Command="{Binding RestoreProfilesCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <Border Classes="Card">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="PERFIS DO DRIVER NVIDIA POR JOGO" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtNvProfiles" Text="{Binding NvText}" TextWrapping="Wrap" />
+                        <ItemsControl ItemsSource="{Binding NvPresets}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:NvPresetRow">
+                                    <StackPanel Margin="0,4" Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                            <TextBlock Grid.Column="1" Text="{Binding State}" Classes="Muted" FontSize="12" />
+                                        </Grid>
+                                        <TextBlock Text="{Binding Kind}" FontSize="11" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Recipe}" Classes="Muted" FontSize="12" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <WrapPanel Orientation="Horizontal" IsVisible="{Binding HasNvidia}">
+                            <Button x:Name="BtnNvApply" Classes="Primary" Content="Aplicar nos jogos encontrados" Command="{Binding ApplyNvCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                            <Button Classes="Subtle" Content="Desfazer" Command="{Binding RestoreNvCommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </StackPanel>
         </Border>
     </ScrollViewer>

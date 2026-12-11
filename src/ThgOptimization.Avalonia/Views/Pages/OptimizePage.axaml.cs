@@ -27,8 +27,33 @@ public partial class OptimizePage : UserControl, ILazyPage
     {
         _ctx = ctx;
         InitializeComponent();
+        _turboExtras = new ViewModels.TurboExtrasViewModel(ctx.Settings, TurboExtrasFor(ctx));
+        PanelTurboExtras.DataContext = _turboExtras;
+        _ = _turboExtras.LoadAsync();
         OnActivated();
     }
+
+    private readonly ViewModels.TurboExtrasViewModel? _turboExtras;
+    internal ViewModels.TurboExtrasViewModel? TurboExtras => _turboExtras;
+
+    internal static ViewModels.TurboExtrasServices TurboExtrasFor(AppSessionContext ctx) => new(
+        DisplayTuner.List,
+        d => VrrDetector.Detect(d),
+        DisplayExtras.HdrDisplays,
+        DisplayExtras.SetHdr,
+        (d, confirm) => DisplayTuner.ApplyWithConfirmAsync(d.Device, d.MaxHz, d.CurrentHz, ctx.Settings, confirm),
+        seconds => ctx.ConfirmAsync("Manter a nova taxa?", $"O monitor está na taxa máxima. A imagem está normal? Sem resposta em {seconds} s, volta à taxa anterior.", "Manter", "Voltar"),
+        () => Core.Performance.X3dGuardian.Check(ctx.CpuName),
+        () => Core.Performance.HagsAdvisor.Evaluate(ctx.Tweaks.FirstOrDefault(t => t.Id == "hags")?.Read() ?? false,
+                                                    ctx.Gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD") ?? ctx.Gpus.FirstOrDefault(), ctx.CpuName),
+        () => ctx.Tweaks.FirstOrDefault(t => t.Id == "hags")?.Read(),
+        () => GamerAudit.RamGuide(ctx.CpuName),
+        () =>
+        {
+            var (maker, model) = OcCheck.Motherboard();
+            return Core.Oc.OcBiosGuide.Text(maker, model, ctx.CpuName);
+        },
+        () => SensorMonitor.IsElevated);
 
     public void OnActivated()
     {

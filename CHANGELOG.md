@@ -24,6 +24,14 @@ Na `main`, sem versão nova e sem teste num PC real.
 - **Histórico inteligente:** tendência do 1% low por jogo (melhorando, piorando ou estável) com gráfico, recomendações de cada sessão e relatório HTML da última sessão analisada.
 - **Iniciar jogo pela biblioteca (`Jogos › Biblioteca › Jogar…`):** perfil por jogo com modo de janela, resolução, taxa, argumentos, placa de vídeo dedicada, sem otimização de tela cheia e plano de desempenho, desfeito ao fechar o jogo. Na Steam, o app mostra a linha para colar nas Opções de inicialização, que só o próprio Steam grava com segurança.
 
+### Ajustes e rede (Fase 4)
+Na `main`, sem versão nova e sem teste num PC real.
+
+- **Rede (`Hardware › Rede & Latência`):** tempo até datacenters onde ficam servidores de jogos, comparação de servidores DNS com troca e volta ao DNS anterior, e prioridade dos jogos na rede (QoS DSCP 46).
+- **Placa de vídeo:** linha de resumo (chip, arquitetura, processo, memória, fabricante da placa) e busca da ficha de outra placa pelo nome (shaders, ROPs, TMUs, clocks, TFLOPS, memória, consumo e recursos da arquitetura).
+- **TURBO, além da auditoria:** monitores com a taxa em uso e a máxima, botão para subir à máxima com confirmação (sem resposta, volta), detecção de G-SYNC/FreeSync e liga/desliga do HDR. Guias de X3D, agendamento de GPU (HAGS), RAM dos seus pentes, timer de 0,5 ms por jogo e BIOS.
+- **Jogos › Competitivo:** o que o GAME BOOST faz em CS2, Valorant, LoL e nos outros jogos, com "Preparar agora" e "Desfazer tudo"; perfis do driver NVIDIA para os jogos do catálogo instalados, com o estado de cada um e desfazer.
+
 ### Overclock com travas (Fase 3)
 Na `main`, sem versão nova. Só o teste de VRAM rodou num PC real (RX 9070 XT, 6,25 GB, 0 erros); nada foi aplicado numa placa NVIDIA.
 

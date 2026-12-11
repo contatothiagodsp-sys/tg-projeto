@@ -28,8 +28,31 @@ public partial class GamesPage : UserControl, ILazyPage
         _launch = new GameLaunchViewModel(ctx.Settings, ctx.Settings.Save);
         PanelPresentMon.DataContext = _lab;
         LaunchCard.DataContext = _launch;
+        _comp = new CompetitiveViewModel(CompetitiveFor(ctx));
+        PanelComp.DataContext = _comp;
         OnActivated();
     }
+
+    private readonly CompetitiveViewModel? _comp;
+    private bool _compLoaded;
+    internal CompetitiveViewModel? Comp => _comp;
+
+    internal static CompetitiveServices CompetitiveFor(AppSessionContext ctx) => new(
+        CompetitiveProfiles.IsPrepared,
+        () => CompetitiveProfiles.Prepare(ctx.Settings),
+        () => CompetitiveProfiles.RestoreAll(ctx.Settings),
+        NvDriverProfiles.Init,
+        () => NvDriverProfiles.DetectInstalled(GameLibrary.ScanCached(ctx.Settings.CopyList(s => s.CustomGames))).ToList(),
+        () =>
+        {
+            var displays = DisplayTuner.List();
+            var main = displays.FirstOrDefault(d => d.Primary) ?? displays.FirstOrDefault();
+            return (VrrDetector.IsVrrSupported(displays), main?.CurrentHz ?? 60);
+        },
+        NvDriverProfiles.AreApplied,
+        (p, vrr, hz) => NvDriverProfiles.Apply(p, vrr, hz, ctx.Settings),
+        () => NvDriverProfiles.RestoreAll(ctx.Settings),
+        () => SensorMonitor.IsElevated);
 
     internal static GameLabServices LabServices(AppSessionContext ctx) => new(
         Game: () => ctx.GameMode is { Active: true, ActiveGamePid: int pid } gm ? new ActiveGame(pid, gm.ActiveGameName ?? "jogo") : null,
@@ -117,8 +140,10 @@ public partial class GamesPage : UserControl, ILazyPage
         PanelLib.IsVisible = sender == TabLib;
         PanelPresentMon.IsVisible = sender == TabPresentMon;
         PanelIntel.IsVisible = sender == TabIntel;
+        PanelComp.IsVisible = sender == TabComp;
+        if (sender == TabComp && !_compLoaded && _comp != null) { _compLoaded = true; _ = _comp.LoadAsync(); }
 
-        foreach (var b in new[] { TabBoost, TabLib, TabPresentMon, TabIntel })
+        foreach (var b in new[] { TabBoost, TabLib, TabPresentMon, TabIntel, TabComp })
         {
             b.Classes.Remove("Active");
             if (b == sender) b.Classes.Add("Active");

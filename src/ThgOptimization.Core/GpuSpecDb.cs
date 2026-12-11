@@ -216,6 +216,40 @@ public static class GpuSpecDb
         ["Xe-HPG"] = "XeSS · Ray Tracing Hardware · XMX · AV1 · Resizable BAR obrigatório",
     };
 
+    /// <summary>Ficha de uma placa pelo nome comercial, para comparar com a sua (como a busca do GPU-Z). Null se o banco não conhece.</summary>
+    public static string? Describe(string name)
+    {
+        string q = string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (q.Length < 3) return null;
+        // O nome mais curto que contém o pedido: "RTX 4070" acha a 4070, não a 4070 SUPER nem a Ti.
+        var hit = PciNames.Where(kv => kv.Value.Display.Contains(q, StringComparison.OrdinalIgnoreCase))
+                          .OrderBy(kv => kv.Value.Display.Length).FirstOrDefault();
+        GpuSpec? spec = null;
+        string title = q;
+        if (hit.Key != null)
+        {
+            var parts = hit.Key.Split(':');
+            title = hit.Value.Display;
+            spec = Db.TryGetValue(hit.Key, out var specs)
+                ? specs.FirstOrDefault(s => s.NameMatch != null && title.Contains(s.NameMatch, StringComparison.OrdinalIgnoreCase)) ?? specs[0]
+                : Find(parts[0], parts[1], hit.Value.Lookup);
+        }
+        spec ??= LookupByName(q);
+        if (spec is not GpuSpec s) return null;
+        double opsPerClock = s.Arch is "RDNA 3" or "RDNA 3.5" ? 4.0 : 2.0;
+        var lines = new List<string>
+        {
+            title,
+            $"{s.Chip} · {s.Arch} · {s.Process}" + (s.DieMm2 > 0 ? $" · {s.DieMm2} mm² · {s.TransistorsBi:0.#} bilhões de transistores" : ""),
+            $"{s.Shaders} shaders · {s.Rops} ROPs · {s.Tmus} TMUs",
+            $"Clock {s.BaseMHz} a {s.BoostMHz} MHz · {s.Shaders * opsPerClock * s.BoostMHz / 1e6:0.0} TFLOPS (FP32)",
+            $"Memória {s.MemType}" + (s.TdpW > 0 ? $" · {s.TdpW} W" : ""),
+            $"Lançamento {s.Release}",
+        };
+        if (ArchFeatures.TryGetValue(s.Arch, out var f)) lines.Add(f);
+        return string.Join("\n", lines);
+    }
+
     public static GpuSpec? Find(string vendorId, string deviceId, string name)
     {
         if (Db.TryGetValue($"{vendorId}:{deviceId}", out var specs))

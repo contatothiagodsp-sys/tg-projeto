@@ -316,6 +316,18 @@ public static class GamerAudit
         return best;
     }
 
+    /// <summary>Guia da RAM para os pentes deste PC (WMI: chame fora da thread da janela). Null sem pentes lidos.</summary>
+    public static string? RamGuide(string cpu)
+    {
+        List<Dimm> ram;
+        try { ram = Memory(); }
+        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { Infrastructure.AppLog.Debug("ram", ex); return null; }
+        if (ram.Count == 0) return null;
+        int configured = ram.Min(d => d.Configured > 0 ? d.Configured : d.Speed);
+        string ddr = DdrName(ram[0].Type);
+        return $"{ram.Count} pente(s) {ddr} a {configured} MT/s\n" + Core.Performance.RamTuningGuide.For(cpu, ddr, configured).Text;
+    }
+
     /// <summary>Só um guia, como informação: o ganho depende da plataforma, e nenhum valor é aplicado pelo tHg.</summary>
     private static GamerCheck? CheckRamTuning(List<Dimm> ram, string cpu)
     {

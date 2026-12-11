@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ThgOptimization.ViewModels"
              x:Class="ThgOptimization.Views.Pages.OptimizePage">
     <ScrollViewer x:Name="PageScroll"
                   HorizontalScrollBarVisibility="Disabled"
@@ -39,6 +40,47 @@
                         <Button x:Name="ChipTurboAll" Classes="FilterChip" Content="Ver tudo" Click="TurboFilter_Click" />
                     </StackPanel>
                     <StackPanel x:Name="TurboList" Spacing="8" />
+
+                    <StackPanel x:Name="PanelTurboExtras" Spacing="10" Margin="0,10,0,0" x:DataType="vm:TurboExtrasViewModel">
+                        <TextBlock Text="MONITORES" Classes="SectionTitle" />
+                        <TextBlock x:Name="TxtDisplays" Text="{Binding DisplayText}" TextWrapping="Wrap" />
+                        <ItemsControl ItemsSource="{Binding Displays}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:DisplayRow">
+                                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Rate}" Classes="Muted" FontSize="12" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Classes="Subtle" Content="{Binding RaiseText}" IsVisible="{Binding CanRaise}" VerticalAlignment="Center"
+                                                Command="{Binding $parent[ItemsControl].((vm:TurboExtrasViewModel)DataContext).RaiseHzCommand}" CommandParameter="{Binding}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="TxtVrr" Text="{Binding VrrText}" TextWrapping="Wrap" FontSize="12.5" />
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock x:Name="TxtHdr" Text="{Binding HdrText}" TextWrapping="Wrap" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,12,0" />
+                            <Button Grid.Column="1" x:Name="BtnHdr" Classes="Subtle" Content="{Binding HdrButtonText}" Command="{Binding ToggleHdrCommand}" IsVisible="{Binding HdrAvailable}" />
+                        </Grid>
+
+                        <TextBlock Text="GUIAS" Classes="SectionTitle" Margin="0,8,0,0" />
+                        <Expander Header="Processador X3D" HorizontalAlignment="Stretch">
+                            <TextBlock x:Name="TxtX3d" Text="{Binding X3dText}" TextWrapping="Wrap" />
+                        </Expander>
+                        <Expander Header="Agendamento de GPU (HAGS)" HorizontalAlignment="Stretch">
+                            <TextBlock x:Name="TxtHags" Text="{Binding HagsText}" TextWrapping="Wrap" />
+                        </Expander>
+                        <Expander Header="Memória RAM" HorizontalAlignment="Stretch">
+                            <SelectableTextBlock x:Name="TxtRamGuide" Text="{Binding RamText}" TextWrapping="Wrap" />
+                        </Expander>
+                        <Expander Header="Timer de 0,5 ms por jogo" HorizontalAlignment="Stretch">
+                            <TextBlock x:Name="TxtTimer" Text="{Binding TimerText}" TextWrapping="Wrap" />
+                        </Expander>
+                        <Expander Header="BIOS (placa-mãe e processador)" HorizontalAlignment="Stretch">
+                            <SelectableTextBlock x:Name="TxtBiosGuide" Text="{Binding BiosText}" TextWrapping="Wrap" />
+                        </Expander>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
