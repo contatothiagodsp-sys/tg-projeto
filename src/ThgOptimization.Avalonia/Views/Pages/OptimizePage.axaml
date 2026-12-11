@@ -356,17 +356,39 @@
             </Border>
 
             <!-- Aba 7: Drivers & Apps -->
-            <Border x:Name="PanelRecovery" Classes="Card" IsVisible="False">
+            <Border x:Name="PanelRecovery" Classes="Card" IsVisible="False" x:DataType="vm:RecoveryViewModel">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
                             <TextBlock Text="CENTRAL DE RESTAURAÇÃO" Classes="SectionTitle" TextWrapping="Wrap" />
                             <TextBlock Text="Tudo o que o tHg mudou e sabe desfazer, num lugar só. Cada grupo volta ao valor guardado antes da primeira mudança; o que não voltar continua guardado para outra tentativa." Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
-                        <Button Grid.Column="1" x:Name="BtnRecoveryAll" Classes="Primary" Content="Desfazer tudo" VerticalAlignment="Top" Click="BtnRecoveryAll_Click" />
+                        <Button Grid.Column="1" x:Name="BtnRecoveryAll" Classes="Primary" Content="Desfazer tudo" VerticalAlignment="Top"
+                                Command="{Binding UndoAllCommand}" IsEnabled="{Binding CanUndoAll}" />
                     </Grid>
-                    <TextBlock x:Name="TxtRecoveryStatus" Classes="Muted" TextWrapping="Wrap" />
-                    <StackPanel x:Name="RecoveryList" Spacing="8" />
+                    <TextBlock x:Name="TxtRecoveryStatus" Text="{Binding Status}" Classes="Muted" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="RecoveryList" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RecoveryRowItem">
+                                <Border Classes="TweakCard" Padding="14,10">
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Detail}" Classes="Muted" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Classes="Pill" Classes.Warn="{Binding Changed}" Classes.Ok="{Binding !Changed}"
+                                                VerticalAlignment="Center" Margin="0,0,10,0">
+                                            <TextBlock Text="{Binding Badge}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText"
+                                                       Classes.Warn="{Binding Changed}" Classes.Ok="{Binding !Changed}" />
+                                        </Border>
+                                        <Button Grid.Column="2" Classes="Subtle" Content="Desfazer" VerticalAlignment="Center"
+                                                IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 

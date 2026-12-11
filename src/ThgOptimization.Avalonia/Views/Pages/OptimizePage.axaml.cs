@@ -27,6 +27,7 @@ public partial class OptimizePage : UserControl, ILazyPage
     internal ViewModels.AuditViewModel? Shield { get; }
     internal ViewModels.MaintenanceViewModel? Maintenance { get; }
     internal ViewModels.DduViewModel? Ddu { get; }
+    internal ViewModels.RecoveryViewModel? Recovery { get; }
 
     internal static ViewModels.DduServices DduFor(AppSessionContext ctx) => new(
         () => ctx.Gpus,
@@ -94,6 +95,8 @@ public partial class OptimizePage : UserControl, ILazyPage
         PanelClean.DataContext = PanelStartup.DataContext = PanelApps.DataContext = Maintenance;
         Ddu = new ViewModels.DduViewModel(DduFor(ctx));
         PanelDdu.DataContext = Ddu;
+        Recovery = new ViewModels.RecoveryViewModel(RecoveryFor(ctx, () => _ = _tweaks?.RefreshAsync()));
+        PanelRecovery.DataContext = Recovery;
         _turboExtras = new ViewModels.TurboExtrasViewModel(ctx.Settings, TurboExtrasFor(ctx));
         PanelTurboExtras.DataContext = _turboExtras;
         _ = _turboExtras.LoadAsync();
@@ -170,7 +173,7 @@ public partial class OptimizePage : UserControl, ILazyPage
             Ddu?.DetectVendor();
             Ddu?.RefreshBanner();
         }
-        if (sender == TabRecovery) RenderRecovery();
+        if (sender == TabRecovery) Recovery?.Refresh();
         PageScroll.Offset = Vector.Zero;
     }
 
