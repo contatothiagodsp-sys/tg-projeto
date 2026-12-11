@@ -135,7 +135,7 @@ public partial class App : Application
             }
             menu.Items.Add(go);
 
-            var alerts = new NativeMenuItem("Alertas em segundo plano") { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = main.AlertsEnabled };
+            var alerts = new NativeMenuItem("Alertas em segundo plano") { ToggleType = MenuItemToggleType.CheckBox, IsChecked = main.AlertsEnabled };
             alerts.Click += (_, _) => alerts.IsChecked = main.ToggleAlertsFromTray();
             menu.Items.Add(alerts);
             menu.Items.Add(new NativeMenuItemSeparator());

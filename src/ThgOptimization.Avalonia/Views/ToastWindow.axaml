@@ -4,7 +4,7 @@
         Title="tHg Aviso"
         Width="360"
         SizeToContent="Height"
-        SystemDecorations="None"
+        WindowDecorations="None"
         CanResize="False"
         Topmost="True"
         ShowInTaskbar="False"

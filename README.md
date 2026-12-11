@@ -3,7 +3,7 @@
 # tHg Optimization
 
 **Desempenho mensurável, segurança amigável e diagnóstico de hardware em tempo real para PC Gamer.**
-Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 11 + Skia MVVM** (`asInvoker`, sem elevação desnecessária) e daemon residente + overlay Direct2D/DirectComposition nativo em **Rust** (`ThgAgent.exe`).
+Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 12 + Skia MVVM** (`asInvoker`, sem elevação desnecessária) e daemon residente + overlay Direct2D/DirectComposition nativo em **Rust** (`ThgAgent.exe`).
 
 ## ⬇️ Baixar
 **[tHgOptimization-Setup.exe](https://github.com/contatothiagodsp-sys/tg-projeto/releases/latest/download/tHgOptimization-Setup.exe)** · sempre a versão mais recente (portátil e instalador com atualização automática em `Configurações`).
@@ -22,8 +22,8 @@ Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 11 + Skia 
 
 Esta lista traz só o que a interface oferece hoje. O que já tem código no núcleo mas ainda não está ligado a um botão fica em **Em desenvolvimento**, mais abaixo.
 
-### 1. Dois processos: interface Avalonia 11 + agente Rust (`ThgAgent.exe`)
-- **Interface (`src/ThgOptimization.Avalonia/`):** Avalonia 11, 7 áreas (`Início`, `Jogos`, `Otimizar`, `Meu PC`, `Testes`, `Periféricos`, `Configurações`) carregadas sob demanda e temas `Escuro`, `Obsidian OLED`, `Claro` e `Igual ao Windows`.
+### 1. Dois processos: interface Avalonia 12 + agente Rust (`ThgAgent.exe`)
+- **Interface (`src/ThgOptimization.Avalonia/`):** Avalonia 12, 7 áreas (`Início`, `Jogos`, `Otimizar`, `Meu PC`, `Testes`, `Periféricos`, `Configurações`) carregadas sob demanda e temas `Escuro`, `Obsidian OLED`, `Claro` e `Igual ao Windows`.
 - **Agente residente (`agent-rs/`):** `ThgAgent.exe` elevado pela tarefa agendada do instalador. Desenha o overlay click-through em Direct2D/DirectComposition, limpa a memória em espera e lê a saúde dos NVMe quando a interface roda sem administrador. Conversa só com o `tHgOptimization.exe` da mesma pasta, pelo pipe `\\.\pipe\tHgOptimization.Agent.v2` (somente leitura e escrita para o seu usuário, sem clientes remotos, identidade conferida nos dois lados).
 
 ### 2. Ajustes permanentes × sessão GAME BOOST

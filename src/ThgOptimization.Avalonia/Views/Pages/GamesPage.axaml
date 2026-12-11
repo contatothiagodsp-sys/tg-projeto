@@ -161,7 +161,7 @@
                             <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.ResolutionLabels}" SelectedIndex="{Binding ResolutionIndex}" MinWidth="140" Margin="0,0,8,8" />
                             <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.RefreshLabels}" SelectedIndex="{Binding RefreshIndex}" MinWidth="110" Margin="0,0,8,8" />
                             <ComboBox ItemsSource="{x:Static vm:GameLaunchViewModel.StyleLabels}" SelectedIndex="{Binding StyleIndex}" MinWidth="130" Margin="0,0,8,8" ToolTip.Tip="Formato dos argumentos de cada engine" />
-                            <TextBox Text="{Binding Extra}" Watermark="Argumentos extras (ex.: -novid)" MinWidth="220" Margin="0,0,8,8" />
+                            <TextBox Text="{Binding Extra}" PlaceholderText="Argumentos extras (ex.: -novid)" MinWidth="220" Margin="0,0,8,8" />
                         </WrapPanel>
                         <WrapPanel Orientation="Horizontal" IsEnabled="{Binding HasGame}">
                             <CheckBox Content="Placa de vídeo dedicada" IsChecked="{Binding GpuHigh}" Margin="0,0,18,8" />
@@ -227,8 +227,8 @@
                         <TextBlock Text="PERFORMANCE LAB A/B" Classes="SectionTitle" />
                         <TextBlock Text="Prova se uma mudança ajudou: capture 30 s sem ela (A), aplique, capture com ela (B) e repita alternando, sempre no mesmo trecho do jogo. O app testa se a diferença é real ou ruído." Classes="Muted" TextWrapping="Wrap" />
                         <Grid ColumnDefinitions="*,*">
-                            <TextBox Text="{Binding LabelA}" Watermark="Nome do A" Margin="0,0,7,0" />
-                            <TextBox Grid.Column="1" Text="{Binding LabelB}" Watermark="Nome do B" Margin="7,0,0,0" />
+                            <TextBox Text="{Binding LabelA}" PlaceholderText="Nome do A" Margin="0,0,7,0" />
+                            <TextBox Grid.Column="1" Text="{Binding LabelB}" PlaceholderText="Nome do B" Margin="7,0,0,0" />
                         </Grid>
                         <WrapPanel Orientation="Horizontal">
                             <Button x:Name="BtnLabA" Classes="Primary" Content="Capturar A" Command="{Binding CaptureACommand}" IsEnabled="{Binding Idle}" Margin="0,0,8,8" />

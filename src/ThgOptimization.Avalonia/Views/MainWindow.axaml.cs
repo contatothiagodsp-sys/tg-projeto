@@ -154,9 +154,9 @@ public partial class MainWindow : Window
         if (change.Property == WindowStateProperty || change.Property == OffScreenMarginProperty)
         {
             bool max = WindowState == WindowState.Maximized;
-            RootFrame.Padding = max
-                ? (OffScreenMargin != default ? OffScreenMargin : new Thickness(7))
-                : new Thickness(0);
+            // Avalonia 12 corrigiu a janela estendida maximizada no Windows: só compensa o que ela mesma informar
+            // como fora da tela (o 7 px fixo do Avalonia 11 deixaria uma faixa vazia).
+            RootFrame.Padding = max ? OffScreenMargin : new Thickness(0);
             if (change.Property == WindowStateProperty)
             {
                 IconWinMax.Data = max ? RestoreIconGeometry : MaxIconGeometry;

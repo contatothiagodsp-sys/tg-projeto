@@ -243,7 +243,7 @@ Feito em 2026-12-10, sem subir a versão. Tela em `Testes › Overclock` (`OcVie
 - [x] Novas: alertas em segundo plano, assistente da primeira abertura, backup das configurações, menu da bandeja completo. Assistente só em instalação nova; o "modo avançado" ficou de fora porque não esconde nada hoje.
 
 ### Fase 5: Modernização (4.0.0, contínua)
-- [ ] Avalonia 12.x e DI 10.x.
+- [x] Avalonia 12.x e DI 10.x. Avalonia 12.2.1, SkiaSharp 3.119, HarfBuzz, DI 10.0.16; testes de tela em xUnit 3. Janela maximizada sem conferência visual.
 - [ ] ViewModel em todas as páginas; code-behind só para o que é visual.
 - [ ] CsWin32 no lugar dos `DllImport` manuais; WMI por chamadas nativas.
 - [ ] Token por sessão no agente; crate `windows` atualizada.

@@ -6,7 +6,7 @@
         MaxHeight="580"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
-        SystemDecorations="None"
+        WindowDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"
         Background="Transparent"

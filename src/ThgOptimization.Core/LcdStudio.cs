@@ -60,7 +60,7 @@ public sealed class LcdStudio : IDisposable
             var res = codec.GetPixels(decodeInfo, raw.GetPixels());
             if (res != SKCodecResult.Success && res != SKCodecResult.IncompleteInput)
                 throw new InvalidDataException("Falha ao decodificar imagem.");
-            var stored = scale < 1.0 ? raw.Resize(scaledInfo, SKFilterQuality.Medium) ?? raw.Copy() : raw.Copy();
+            var stored = scale < 1.0 ? raw.Resize(scaledInfo, Sampling) ?? raw.Copy() : raw.Copy();
             _frames.Add((stored, TimeSpan.Zero));
         }
         else
@@ -83,7 +83,7 @@ public sealed class LcdStudio : IDisposable
 
                 canvas.DrawBitmap(frameBmp, 0, 0);
                 var snapshot = scale < 1.0
-                    ? canvasBmp.Resize(scaledInfo, SKFilterQuality.Medium) ?? canvasBmp.Copy()
+                    ? canvasBmp.Resize(scaledInfo, Sampling) ?? canvasBmp.Copy()
                     : canvasBmp.Copy();
                 int delay = Math.Max(20, fInfo.Duration);
                 _frames.Add((snapshot, TimeSpan.FromMilliseconds(delay)));
@@ -168,6 +168,9 @@ public sealed class LcdStudio : IDisposable
         DrawSensors(canvas, t, o, s);
     }
 
+    /// <summary>Equivale ao antigo SKFilterQuality.Medium (bilinear com mipmaps) da SkiaSharp 2.</summary>
+    private static readonly SKSamplingOptions Sampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
+
     private static readonly SKTypeface BoldFace = SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.Bold);
     private static readonly SKTypeface SemiFace = SKTypeface.FromFamilyName("Segoe UI",
         new SKFontStyle(SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright));
@@ -187,13 +190,14 @@ public sealed class LcdStudio : IDisposable
         float y = (t.Height - total) / 2f;
 
         using var bgPaint = new SKPaint { Color = new SKColor(0, 0, 0, 170), IsAntialias = true };
-        using var valPaint = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = BoldFace, TextSize = size, TextAlign = SKTextAlign.Left };
-        using var lblPaint = new SKPaint { Color = SKColors.White, IsAntialias = true, Typeface = SemiFace, TextSize = size * 0.42f, TextAlign = SKTextAlign.Left };
+        using var textPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
+        using var valFont = new SKFont(BoldFace, size) { Edging = SKFontEdging.Antialias };
+        using var lblFont = new SKFont(SemiFace, size * 0.42f) { Edging = SKFontEdging.Antialias };
 
         foreach (var (label, value) in lines)
         {
-            float vW = valPaint.MeasureText(value);
-            float lW = label.Length > 0 ? lblPaint.MeasureText(label) : 0f;
+            float vW = valFont.MeasureText(value);
+            float lW = label.Length > 0 ? lblFont.MeasureText(label) : 0f;
             float totalW = vW + (label.Length > 0 ? lW + size * 0.2f : 0f);
             float x = (t.Width - totalW) / 2f;
             canvas.DrawRoundRect(new SKRect(x - size * 0.25f, y, x + totalW + size * 0.25f, y + lineH * 0.95f), size * 0.2f, size * 0.2f, bgPaint);
@@ -201,10 +205,10 @@ public sealed class LcdStudio : IDisposable
             float baseline = y + size * 0.88f;
             if (label.Length > 0)
             {
-                canvas.DrawText(label, x, baseline, lblPaint);
+                canvas.DrawText(label, x, baseline, SKTextAlign.Left, lblFont, textPaint);
                 x += lW + size * 0.2f;
             }
-            canvas.DrawText(value, x, baseline, valPaint);
+            canvas.DrawText(value, x, baseline, SKTextAlign.Left, valFont, textPaint);
             y += lineH;
         }
     }

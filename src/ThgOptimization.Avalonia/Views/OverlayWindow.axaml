@@ -3,7 +3,7 @@
         xmlns:ctrl="clr-namespace:ThgOptimization.Views.Controls"
         x:Class="ThgOptimization.Views.OverlayWindow"
         Title="tHg Optimization overlay"
-        SystemDecorations="None"
+        WindowDecorations="None"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
         Topmost="True"

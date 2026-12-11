@@ -228,7 +228,7 @@
                         <Border Grid.Column="1" Classes="Card" Margin="7,0,0,0">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="PACOTE PARA O SUPORTE" Classes="SectionTitle" TextWrapping="Wrap" />
-                                <TextBox x:Name="TxtBundleDesc" Text="{Binding BundleDescription}" Watermark="Conte o que aconteceu (opcional)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="60" />
+                                <TextBox x:Name="TxtBundleDesc" Text="{Binding BundleDescription}" PlaceholderText="Conte o que aconteceu (opcional)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="60" />
                                 <Button x:Name="BtnBundle" Classes="Subtle" Content="Montar pacote (ZIP)" Command="{Binding BuildBundleCommand}" IsEnabled="{Binding Idle}" HorizontalAlignment="Left" />
                                 <TextBlock x:Name="TxtBundle" Text="{Binding BundleText}" Classes="Muted" TextWrapping="Wrap" />
                             </StackPanel>
@@ -296,7 +296,7 @@
                             <WrapPanel Orientation="Horizontal" IsEnabled="{Binding !VerifyRunning}">
                                 <ComboBox ItemsSource="{x:Static vm:OcViewModel.TargetLabels}" SelectedIndex="{Binding TargetIndex}" MinWidth="170" Margin="0,0,8,8" />
                                 <ComboBox ItemsSource="{x:Static vm:OcViewModel.DurationLabels}" SelectedIndex="{Binding DurationIndex}" MinWidth="100" Margin="0,0,8,8" />
-                                <TextBox Text="{Binding Label}" Watermark="Descrição (ex.: CO -20, 330 W)" MinWidth="220" Margin="0,0,8,8" />
+                                <TextBox Text="{Binding Label}" PlaceholderText="Descrição (ex.: CO -20, 330 W)" MinWidth="220" Margin="0,0,8,8" />
                             </WrapPanel>
                             <Button x:Name="BtnOcVerify" Classes="Primary" Content="{Binding VerifyButtonText}" Command="{Binding VerifyCommand}" HorizontalAlignment="Left" />
                             <TextBlock x:Name="TxtOcVerify" Text="{Binding VerifyStatus}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" />

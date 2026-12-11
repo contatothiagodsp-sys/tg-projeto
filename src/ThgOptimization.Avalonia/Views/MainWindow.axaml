@@ -9,7 +9,7 @@
         MinHeight="640"
         WindowStartupLocation="CenterScreen"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaChromeHints="NoChrome"
+        WindowDecorations="BorderOnly"
         ExtendClientAreaTitleBarHeightHint="42"
         KeyDown="MainWindow_KeyDown">
     <Border x:Name="RootFrame" Background="{DynamicResource Bg}">
@@ -167,7 +167,7 @@
                         Padding="16"
                         PointerPressed="SearchCard_PointerPressed">
                     <StackPanel Spacing="10">
-                        <TextBox x:Name="TxtGlobalSearch" Watermark="Ir para função, DDU, GAME BOOST, TURBO, SHIELD, PresentMon, RGB… (Esc fecha)" TextChanged="TxtGlobalSearch_TextChanged" />
+                        <TextBox x:Name="TxtGlobalSearch" PlaceholderText="Ir para função, DDU, GAME BOOST, TURBO, SHIELD, PresentMon, RGB… (Esc fecha)" TextChanged="TxtGlobalSearch_TextChanged" />
                         <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                             <StackPanel x:Name="SearchResults" Spacing="4" />
                         </ScrollViewer>

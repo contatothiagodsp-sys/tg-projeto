@@ -4,6 +4,11 @@ Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
 ## [Não publicado]
 
+### Modernização (Fase 5)
+Na `main`, sem versão nova e sem teste num PC real.
+
+- **Avalonia 12.2.1** (era 11.2.5), com SkiaSharp 3 e o novo motor de texto HarfBuzz; injeção de dependência 10.0. A janela principal usa a nova decoração só com borda, e a janela maximizada deixa de ganhar 7 px fixos de margem (o Avalonia 12 corrigiu a borda). Telas LCD desenham o texto pela API nova do SkiaSharp. Testes de tela passaram para o xUnit 3.
+
 ### Testes completos de volta: stress de GPU, benchmarks e teste por núcleo
 Na `main`, sem versão nova e sem teste num PC real.
 

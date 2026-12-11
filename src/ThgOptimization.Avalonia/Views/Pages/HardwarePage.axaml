@@ -37,7 +37,7 @@
                             <Button x:Name="ChipSenFan" Classes="FilterChip" Content="Ventoinha" Margin="0,0,6,6" Click="SensorCat_Click" />
                         </WrapPanel>
                         <Grid ColumnDefinitions="*,Auto">
-                            <TextBox x:Name="TxtSensorSearch" Text="{CompiledBinding SearchText, Mode=TwoWay}" Margin="0,0,12,0" Watermark="Filtrar sensor ou componente…" />
+                            <TextBox x:Name="TxtSensorSearch" Text="{CompiledBinding SearchText, Mode=TwoWay}" Margin="0,0,12,0" PlaceholderText="Filtrar sensor ou componente…" />
                             <TextBlock Grid.Column="1" Text="{CompiledBinding SensorCountText}" Classes="Muted" VerticalAlignment="Center" />
                         </Grid>
                     </StackPanel>
@@ -105,7 +105,7 @@
                     <StackPanel x:Name="GpuList" Spacing="10" />
                     <TextBlock Text="COMPARAR COM OUTRA PLACA" Classes="SectionTitle" Margin="0,6,0,0" />
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBox x:Name="TxtSpecQuery" Watermark="Nome da placa (ex.: RTX 4070 Super, RX 9070 XT)" Margin="0,0,8,0" />
+                        <TextBox x:Name="TxtSpecQuery" PlaceholderText="Nome da placa (ex.: RTX 4070 Super, RX 9070 XT)" Margin="0,0,8,0" />
                         <Button Grid.Column="1" x:Name="BtnSpecLookup" Classes="Subtle" Content="Procurar" Click="BtnSpecLookup_Click" />
                     </Grid>
                     <SelectableTextBlock x:Name="TxtSpecResult" TextWrapping="Wrap" FontSize="12.5" />

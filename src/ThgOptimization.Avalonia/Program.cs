@@ -144,6 +144,7 @@ internal static class Program
                     : new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Wgl, Win32RenderingMode.Software }
             })
             .UseSkia()
+            .UseHarfBuzz()
             .WithInterFont()
             .LogToTrace();
 }
