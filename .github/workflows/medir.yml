@@ -1,7 +1,10 @@
 name: Medir consumo
 
 # Abre o tHg de verdade numa máquina limpa do GitHub (sem placa de vídeo nem sensores) e mede abertura, memória, CPU,
-# handles e threads, na versão deste branch e na última release publicada, alternando as duas nas mesmas condições.
+# handles e threads, na versão deste branch, na última release publicada e numa versão fixa (2.4.0, compilada do git,
+# para a régua não andar junto com a latest), alternando as três nas mesmas condições. Mede também o ThgAgent.exe que o
+# app abre, e compara o total com as metas de docs/auditoria-consumo.md (80 MB parado, primeira pintura abaixo de 1,5 s).
+# As metas só aparecem no relatório (linhas META): ainda não são cumpridas, então não derrubam o job.
 # Serve para comparar versões e para saber se o app abre; não substitui a medição no PC real (docs/auditoria-consumo.md).
 # Não roda na main nem em todo push: só à mão, ou quando este arquivo muda.
 on:
@@ -19,6 +22,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0   # a versão fixa é compilada de um commit antigo
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -35,6 +40,15 @@ jobs:
           cargo build --release --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o novo -nologo
+
+      # 2.4.0 (924264c): última versão antes da troca de interface e do agente. Se um dia não compilar mais, a medição segue sem ela.
+      - name: Compilar a versão fixa (2.4.0)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          git worktree add fixa-src 924264c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish fixa-src/tHgOptimization.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o fixa -nologo
 
       - name: Baixar a última release
         shell: pwsh
@@ -62,8 +76,9 @@ jobs:
               $bmp.Save((Join-Path fotos "$nome.png")); $g.Dispose(); $bmp.Dispose()
             } catch { Write-Host "foto falhou: $_" }
           }
+          $metas = @{}
           function Medir($rotulo, $exe, $rodada, $assentar = 60, $janelaCpu = 30) {
-            Get-Process tHgOptimization -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Process tHgOptimization, ThgAgent -ErrorAction SilentlyContinue | Stop-Process -Force
             Start-Sleep 2
             Remove-Item $dados -Recurse -Force -ErrorAction SilentlyContinue   # instalação nova em toda rodada: mesmas condições
             $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -81,15 +96,40 @@ jobs:
             Write-Host ("MEDIDA $rotulo rodada=$rodada janela=${janela}ms ws={0}MB privada={1}MB handles={2} threads={3} cpu={4}% (media de ${janelaCpu}s, {5} nucleos) responde={6}" -f `
               [math]::Round($p.WorkingSet64/1MB), [math]::Round($p.PrivateMemorySize64/1MB), $p.HandleCount, $p.Threads.Count, $cpu, $nucleos, $p.Responding)
             if ($pintura) { Write-Host "PINTURA $rotulo rodada=$rodada $($pintura.Line.Trim())" }
+            # Agentes (ThgAgent.exe) que o app abriu: entram no total, que é o que a meta de 80 MB mede.
+            $agentes = @(Get-Process ThgAgent -ErrorAction SilentlyContinue)
+            $agenteMb = [math]::Round((($agentes | Measure-Object PrivateMemorySize64 -Sum).Sum) / 1MB)
+            $agenteWs = [math]::Round((($agentes | Measure-Object WorkingSet64 -Sum).Sum) / 1MB)
+            Write-Host "AGENTE $rotulo rodada=$rodada processos=$($agentes.Count) ws=${agenteWs}MB privada=${agenteMb}MB"
+            if ($rodada -ge 1) {
+              $pinturaMs = $null
+              if ($pintura -and $pintura.Line -match 'Primeira pintura: (\d+) ms') { $pinturaMs = [int]$Matches[1] }
+              if (-not $metas.ContainsKey($rotulo)) { $metas[$rotulo] = @() }
+              $metas[$rotulo] += [pscustomobject]@{ Total = [math]::Round($p.PrivateMemorySize64/1MB) + $agenteMb; Pintura = $pinturaMs; Janela = $janela }
+            }
             if ($rodada -eq 1) { Foto "$rotulo" }
             Stop-Process -Id $p.Id -Force; $p.WaitForExit(15000) | Out-Null
+            Get-Process ThgAgent -ErrorAction SilentlyContinue | Stop-Process -Force
           }
           $novo = (Resolve-Path novo\tHgOptimization.exe).Path; $base = (Resolve-Path base\tHgOptimization.exe).Path
-          Write-Host "VERSOES novo=$((Get-Item $novo).VersionInfo.ProductVersion) ($((Get-Item $novo).Length) bytes) base=$((Get-Item $base).VersionInfo.ProductVersion) ($((Get-Item $base).Length) bytes)"
+          $fixa = if (Test-Path fixa\tHgOptimization.exe) { (Resolve-Path fixa\tHgOptimization.exe).Path } else { $null }
+          Write-Host "VERSOES novo=$((Get-Item $novo).VersionInfo.ProductVersion) ($((Get-Item $novo).Length) bytes) base=$((Get-Item $base).VersionInfo.ProductVersion) ($((Get-Item $base).Length) bytes) fixa=$(if ($fixa) { (Get-Item $fixa).VersionInfo.ProductVersion } else { 'não compilou' })"
           # Aquecimento: a primeira abertura de cada .exe extrai as bibliotecas nativas e não entra na conta.
           Medir 'aquecimento-base' $base 0 15 5
           Medir 'aquecimento-novo' $novo 0 15 5
-          foreach ($r in 1..3) { Medir 'base' $base $r; Medir 'novo' $novo $r }
+          if ($fixa) { Medir 'aquecimento-fixa' $fixa 0 15 5 }
+          foreach ($r in 1..3) { Medir 'base' $base $r; Medir 'novo' $novo $r; if ($fixa) { Medir 'fixa' $fixa $r } }
+          # Média das 3 rodadas contra as metas. App + agentes, memória privada.
+          foreach ($k in $metas.Keys) {
+            $m = $metas[$k]
+            $total = [math]::Round(($m | Measure-Object Total -Average).Average)
+            $comPintura = @($m | Where-Object { $_.Pintura -ne $null })
+            $pint = if ($comPintura.Count) { [math]::Round(($comPintura | Measure-Object Pintura -Average).Average) } else { $null }
+            $jan = [math]::Round(($m | Measure-Object Janela -Average).Average)
+            $okMem = if ($total -le 80) { 'cumpre' } else { 'acima' }
+            $okPint = if ($pint -eq $null) { 'sem registro' } elseif ($pint -lt 1500) { 'cumpre' } else { 'acima' }
+            Write-Host "META $k memoria_total=${total}MB (meta 80 MB: $okMem) primeira_pintura=$(if ($pint -ne $null) { "${pint}ms" } else { '?' }) (meta 1500 ms: $okPint) janela=${jan}ms"
+          }
           # O que o app registrou na última rodada (versão nova): erros e falhas aparecem aqui.
           Get-ChildItem $dados -Recurse -File -Include *.log, falhas.txt -ErrorAction SilentlyContinue | ForEach-Object {
             Write-Host "---- $($_.Name) ($($_.Length) bytes)"; Get-Content $_.FullName -Tail 60 | ForEach-Object { Write-Host $_ }

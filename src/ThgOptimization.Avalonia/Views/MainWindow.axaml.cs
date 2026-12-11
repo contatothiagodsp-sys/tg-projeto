@@ -129,6 +129,9 @@ public partial class MainWindow : Window
         {
             StartupLog.Mark("MainWindow.Opened");
             StartupLog.Flush();
+            // O segundo quadro só é pedido depois que o primeiro foi desenhado: a marca fica logo após a primeira pintura.
+            // O medir.yml lê esta linha e compara com a meta de 1,5 s.
+            RequestAnimationFrame(_ => RequestAnimationFrame(_ => StartupLog.Mark("Primeira pintura")));
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
             RegisterAllHotkeys();
