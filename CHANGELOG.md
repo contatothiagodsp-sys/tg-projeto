@@ -2,6 +2,13 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.2.1] - 2026-12-11
+
+### Correções
+
+- **Versão do driver de vídeo:** a detecção agora lê apenas adaptadores conectados (ignorando placas removidas que ficaram no Registro) e não deixa a integrada Intel Arc substituir uma placa dedicada NVIDIA ou Radeon RX.
+- **Leitura de memória (interno):** `NativeSystemInfo` e `MemoryDiagnostics` passaram a usar `GlobalMemoryStatusEx` gerada pelo CsWin32 (metadados oficiais do Windows), removendo as declarações escritas à mão.
+
 ## [3.2.0] - 2026-12-11
 Publicada direto na versão estável; validação em uso real pelo docs/roteiro-validacao-3.2.0.md.
 

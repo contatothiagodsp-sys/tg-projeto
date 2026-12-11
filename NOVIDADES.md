@@ -1,3 +1,8 @@
+## tHg Optimization 3.2.1
+
+**Correção na detecção da versão do driver de vídeo após trocar de placa ou atualizar (3.2.1)**
+- **Verificação após atualizar o driver compara a placa certa:** o tHg agora ignora registros antigos de placas de vídeo que já foram removidas do PC e mantém a placa dedicada (NVIDIA ou Radeon RX) como referência mesmo quando há vídeo integrado Intel Arc.
+
 ## tHg Optimization 3.2.0
 
 **Testes completos de GPU e CPU, diagnóstico de travamentos, overclock com travas, rede e modernização completa (3.2.0)**
