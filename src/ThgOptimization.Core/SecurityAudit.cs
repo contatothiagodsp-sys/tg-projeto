@@ -1010,11 +1010,96 @@ public static class SecurityAudit
     // ================================================================== desfazer
 
     /// <summary>Volta tudo que o SHIELD mudou (as cópias "sec." em TweakBackup).</summary>
-    public static IReadOnlyList<string> RestoreAll(AppSettings s)
+    public static IReadOnlyList<string> RestoreAll(AppSettings s) =>
+        RestoreAll(s, RealShieldRestoreOps.Instance);
+
+    internal static IReadOnlyList<string> RestoreAll(AppSettings s, IShieldRestoreOps ops)
     {
-        var failed = RestoreAllCore(s, (key, prev) => RestoreOne(key, prev, s));
+        var failed = RestoreAllCore(s, (key, prev) => RestoreOne(key, prev, s, ops));
         s.Save();
         return failed;
+    }
+
+    internal interface IShieldRestoreOps
+    {
+        string? SetFirewallOff(string netshProfile);
+        bool IsFirewallOff(string netshProfile);
+        string? SetPua(int pua);
+        int ReadPua();
+        string? EnableSmb1();
+        bool IsSmb1EnabledOrPending();
+        string? DisableSystemRestore(string sysDrive);
+        bool IsSystemRestoreDisabled();
+        string? EnableGuest(string accountName);
+        bool IsGuestActive(string accountName);
+        string? DeleteFirewallRule(string ruleName);
+        bool FirewallRuleExists(string ruleName);
+    }
+
+    private sealed class RealShieldRestoreOps : IShieldRestoreOps
+    {
+        public static readonly RealShieldRestoreOps Instance = new();
+
+        public string? SetFirewallOff(string netshProfile) =>
+            ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall set {netshProfile} state off", 30_000));
+
+        public bool IsFirewallOff(string netshProfile)
+        {
+            string? regKey = FirewallProfiles.FirstOrDefault(p => p.Netsh == netshProfile).Key;
+            if (string.IsNullOrEmpty(regKey)) return false;
+            const string root = @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\";
+            const string policyRoot = @"SOFTWARE\Policies\Microsoft\WindowsFirewall\";
+            return ReadLmValue(root + regKey, "EnableFirewall") is 0
+                || ReadLmValue(policyRoot + regKey, "EnableFirewall") is 0;
+        }
+
+        public string? SetPua(int pua) => NullIfEmpty(Ps($"Set-MpPreference -PUAProtection {pua}"));
+        public int ReadPua() => MpPreference("PUAProtection");
+
+        public string? EnableSmb1() =>
+            NullIfEmpty(Ps("Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -All | Out-Null", 300_000));
+
+        public bool IsSmb1EnabledOrPending()
+        {
+            int? start = ReadLmValue(@"SYSTEM\CurrentControlSet\Services\mrxsmb10", "Start") as int?;
+            int? server = ReadLmValue(@"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters", "SMB1") as int?;
+            if ((start is int st && st != 4) || server == 1) return true;
+            string state = Ps("(Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -ErrorAction SilentlyContinue).State", 20_000, returnOutput: true).Trim();
+            return state.Equals("Enabled", StringComparison.OrdinalIgnoreCase)
+                || state.Equals("EnablePending", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public string? DisableSystemRestore(string sysDrive) =>
+            NullIfEmpty(Ps($"Disable-ComputerRestore -Drive '{sysDrive}\\' -ErrorAction SilentlyContinue"));
+
+        public bool IsSystemRestoreDisabled()
+        {
+            const string path = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
+            const string pol = @"SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore";
+            return ReadLmValue(@"SYSTEM\CurrentControlSet\Services\srservice", "Start") is 4
+                || ReadLmValue(pol, "DisableSR") is 1
+                || ReadLmValue(pol, "DisableConfig") is 1
+                || ReadLmValue(path, "RPSessionInterval") is 0
+                || Wmi.Count("securityaudit", "SELECT Volume FROM Win32_ShadowStorage", out var err) == 0 && err == null;
+        }
+
+        public string? EnableGuest(string accountName) =>
+            ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("net.exe"), $"user \"{accountName}\" /active:yes", 15_000));
+
+        public bool IsGuestActive(string accountName)
+        {
+            var probe = ReadGuestAccount();
+            return probe.Error == null && !probe.Disabled && string.Equals(probe.Name, accountName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public string? DeleteFirewallRule(string ruleName) =>
+            ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall firewall delete rule name=\"{ruleName}\"", 15_000));
+
+        public bool FirewallRuleExists(string ruleName)
+        {
+            var (code, _) = Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall firewall show rule name=\"{ruleName}\"", 15_000);
+            return code == 0;
+        }
     }
 
     /// <summary>O laço da restauração, sem gravar o settings.json e com a ação por item à parte (os testes não mexem no Windows).</summary>
@@ -1025,7 +1110,7 @@ public static class SecurityAudit
             .Where(kv => Core.Performance.RecoveryCenter.GroupOf(kv.Key) == Core.Performance.RecoveryCenter.Shield)
             .ToList())
         {
-            // A cópia do valor original só sai quando o Windows aceitou a volta: se falhar, fica para outra tentativa.
+            // A cópia do valor original só sai quando o Windows aceitou e a releitura confirmou: se falhar, fica para outra tentativa.
             string? problem;
             try { problem = restoreOne(key, prev); }
             catch (Exception ex) { problem = $"{ex.GetType().Name}: {ex.Message}"; }
@@ -1036,30 +1121,54 @@ public static class SecurityAudit
         return failed;
     }
 
-    /// <summary>null = restaurado (ou nada a fazer com esse valor); texto = o motivo da falha.</summary>
-    private static string? RestoreOne(string key, string? prev, AppSettings s)
+    /// <summary>null = restaurado e confirmado por releitura; texto = o motivo da falha.</summary>
+    internal static string? RestoreOne(string key, string? prev, AppSettings s) =>
+        RestoreOne(key, prev, s, RealShieldRestoreOps.Instance);
+
+    internal static string? RestoreOne(string key, string? prev, AppSettings s, IShieldRestoreOps ops)
     {
         // Os valores vêm do settings.json: só aceita o formato esperado, nunca texto livre num comando.
-        string profile = key.StartsWith("sec.firewall.") ? key["sec.firewall.".Length..] : "";
-        if (profile.Length > 0)
-            return profile is "domainprofile" or "privateprofile" or "publicprofile"
-                ? ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall set {profile} state off", 30_000)) : null;
+        if (key.StartsWith("sec.firewall.", StringComparison.Ordinal))
+        {
+            string profile = key["sec.firewall.".Length..];
+            if (profile is not ("domainprofile" or "privateprofile" or "publicprofile"))
+                return $"Perfil de firewall inválido na cópia: {profile}";
+            if (ops.SetFirewallOff(profile) is string err) return err;
+            return ops.IsFirewallOff(profile) ? null : $"Releitura não confirmou firewall desligado em {profile}.";
+        }
         if (key == "sec.pua")
-            return int.TryParse(prev, out int pua) && pua is >= 0 and <= 2 ? NullIfEmpty(Ps($"Set-MpPreference -PUAProtection {pua}")) : null;
+        {
+            if (!int.TryParse(prev, out int pua) || pua is < 0 or > 2)
+                return $"Valor PUA inválido na cópia: {prev}";
+            if (ops.SetPua(pua) is string err) return err;
+            return ops.ReadPua() == pua ? null : $"Releitura de PUAProtection não confirmou valor {pua}.";
+        }
         if (key == "sec.smb1")
-            return NullIfEmpty(Ps("Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -All | Out-Null", 300_000));
+        {
+            if (ops.EnableSmb1() is string err) return err;
+            return ops.IsSmb1EnabledOrPending() ? null : "Releitura não confirmou reativação do SMBv1.";
+        }
         if (key == "sec.restore")
         {
             string sysDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\') ?? "C:";
             if (!Regex.IsMatch(sysDrive, @"^[A-Za-z]:$")) sysDrive = "C:";
-            return NullIfEmpty(Ps($"Disable-ComputerRestore -Drive '{sysDrive}\\' -ErrorAction SilentlyContinue"));
+            if (ops.DisableSystemRestore(sysDrive) is string err) return err;
+            return ops.IsSystemRestoreDisabled() ? null : "Releitura não confirmou desativação da Restauração do Sistema.";
         }
         if (key == "sec.guest")
-            return prev != null && Regex.IsMatch(prev, @"^[\p{L}\p{N} ._-]{1,20}$") ? ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("net.exe"), $"user \"{prev}\" /active:yes", 15_000)) : null;
-        if (key.StartsWith("guardian.fw."))
-            return prev != null && Regex.IsMatch(prev, @"^[A-Za-z0-9._-]{4,80}\z")
-                ? ExitProblem(Run(Infrastructure.ProcessRunner.SystemTool("netsh.exe"), $"advfirewall firewall delete rule name=\"{prev}\"", 15_000))
-                : null;
+        {
+            if (prev == null || !Regex.IsMatch(prev, @"^[\p{L}\p{N} ._-]{1,20}\z"))
+                return "Nome de conta Convidado inválido na cópia.";
+            if (ops.EnableGuest(prev) is string err) return err;
+            return ops.IsGuestActive(prev) ? null : $"Releitura não confirmou conta '{prev}' ativa.";
+        }
+        if (key.StartsWith("guardian.fw.", StringComparison.Ordinal))
+        {
+            if (prev == null || !Regex.IsMatch(prev, @"^[A-Za-z0-9._-]{4,80}\z"))
+                return "Nome de regra de firewall inválido na cópia.";
+            if (ops.DeleteFirewallRule(prev) is string err) return err;
+            return !ops.FirewallRuleExists(prev) ? null : $"Releitura confirmou que a regra '{prev}' ainda existe.";
+        }
         if (key == "guardian.proxy")
         {
             RestoreReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "ProxyEnable", prev);

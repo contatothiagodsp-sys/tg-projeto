@@ -441,4 +441,57 @@ public class RecoveryCenterTests
         Assert.Equal("x", s.TweakBackup["net.qos.desconhecido"]);
         Assert.Equal("Ethernet|1.1.1.1", s.TweakBackup["net.dns"]);
     }
+
+    [Fact]
+    public void Shield_invalid_format_and_unconfirmed_reread_conserve_keys()
+    {
+        // Formato inválido nunca pode retornar null nem apagar a chave.
+        var bad = new AppSettings();
+        bad.TweakBackup["sec.firewall.invalido"] = "off";
+        bad.TweakBackup["sec.pua"] = "nao-numero";
+        bad.TweakBackup["sec.guest"] = "bad;name";
+        bad.TweakBackup["guardian.fw.r1"] = "regra invalida!";
+
+        var badRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Shield, bad);
+        Assert.False(badRes.AllRestored);
+        Assert.Equal(4, badRes.PendingCount);
+        Assert.Equal(4, bad.TweakBackup.Count);
+
+        // Quando a escrita retorna sucesso (null), mas a releitura diverge, todas as chaves ficam preservadas.
+        var ops = new FakeShieldOps();
+        var s = new AppSettings();
+        s.TweakBackup["sec.firewall.publicprofile"] = "off";
+        s.TweakBackup["sec.pua"] = "0";
+        s.TweakBackup["sec.smb1"] = "on";
+        s.TweakBackup["sec.restore"] = "off";
+        s.TweakBackup["sec.guest"] = "Guest";
+        s.TweakBackup["guardian.fw.r1"] = "tHg_Block_App";
+
+        var failedUnconfirmed = SecurityAudit.RestoreAll(s, ops);
+        Assert.Equal(6, failedUnconfirmed.Count);
+        Assert.Equal(6, s.TweakBackup.Count);
+
+        // Quando a releitura passa a confirmar, todas as chaves saem.
+        ops.ConfirmReread = true;
+        var failedConfirmed = SecurityAudit.RestoreAll(s, ops);
+        Assert.Empty(failedConfirmed);
+        Assert.Empty(s.TweakBackup);
+    }
+
+    private sealed class FakeShieldOps : SecurityAudit.IShieldRestoreOps
+    {
+        public bool ConfirmReread;
+        public string? SetFirewallOff(string netshProfile) => null;
+        public bool IsFirewallOff(string netshProfile) => ConfirmReread;
+        public string? SetPua(int pua) => null;
+        public int ReadPua() => ConfirmReread ? 0 : 1;
+        public string? EnableSmb1() => null;
+        public bool IsSmb1EnabledOrPending() => ConfirmReread;
+        public string? DisableSystemRestore(string sysDrive) => null;
+        public bool IsSystemRestoreDisabled() => ConfirmReread;
+        public string? EnableGuest(string accountName) => null;
+        public bool IsGuestActive(string accountName) => ConfirmReread;
+        public string? DeleteFirewallRule(string ruleName) => null;
+        public bool FirewallRuleExists(string ruleName) => !ConfirmReread;
+    }
 }
