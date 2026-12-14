@@ -32,8 +32,18 @@ public sealed class GameModeEngine : IDisposable
 
     private readonly AppSettings _s;
     private readonly DisplayTuner.IDisplayBackend _displayBackend;
+    private readonly ForegroundProbe _probe;
+    private readonly TimeProvider _time;
     private List<LibGame> _library = new();
     private HashSet<string> _libraryExes = new(StringComparer.OrdinalIgnoreCase);
+
+    internal sealed class ForegroundProbe
+    {
+        public Func<int?> GetForegroundPid { get; init; } = DefaultForegroundPid;
+        public Func<int, string?> GetProcessName { get; init; } = Infrastructure.ProcessUtil.NameOf;
+        public Func<int, string?> GetImagePath { get; init; } = Infrastructure.ProcessUtil.ImagePath;
+        public Action<int, string, string>? OnGameDetected { get; init; }
+    }
 
     // volatile: TickCore escreve na tarefa de fundo e a janela lê sem trava (Active, ActiveProfile, ActiveGamePid).
     private volatile Process? _game;
@@ -42,6 +52,8 @@ public sealed class GameModeEngine : IDisposable
     private DateTime _start;
     private long _sessionStartTicks;
     private int _lastNonGamePid;
+    private long _lastNonGameAt;
+    private static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromSeconds(15);
     private readonly Infrastructure.WlanBoost _wlan = new();
     private string? _prevEppScheme;
     private uint? _prevEppAc;
@@ -131,12 +143,17 @@ public sealed class GameModeEngine : IDisposable
         }
     }
 
-    public GameModeEngine(AppSettings s) : this(s, null) { }
+    public GameModeEngine(AppSettings s) : this(s, null, null, null) { }
 
     internal GameModeEngine(AppSettings s, DisplayTuner.IDisplayBackend? displayBackend)
+        : this(s, displayBackend, null, null) { }
+
+    internal GameModeEngine(AppSettings s, DisplayTuner.IDisplayBackend? displayBackend, ForegroundProbe? probe, TimeProvider? timeProvider)
     {
         _s = s;
         _displayBackend = displayBackend ?? DisplayTuner.Win32DisplayBackendInstance;
+        _probe = probe ?? new ForegroundProbe();
+        _time = timeProvider ?? TimeProvider.System;
         _cores = new BackgroundCores(s);
         _clients = new ClientDemoter(s);
         // Sobrou de uma sessão interrompida (crash, PC desligado no meio do jogo): devolve o plano de antes, fora da janela.
@@ -153,6 +170,7 @@ public sealed class GameModeEngine : IDisposable
         {
             _library = library;
             _libraryExes = exes;
+            InvalidateNegativeCache();
         }
     }
 
@@ -206,10 +224,12 @@ public sealed class GameModeEngine : IDisposable
         Status = "Aguardando um jogo abrir…";
 
         if (ForegroundPid() is not int pid) return;
-        if (pid == _lastNonGamePid) return;
+        if (IsNegativeCached(pid)) return;
         string? process = ForegroundName(pid);
-        if (process == null || !IsGame(pid, process, out string name)) { _lastNonGamePid = pid; return; }
-        _lastNonGamePid = 0;
+        if (process == null) return; // falha transitória ao ler o nome não entra no cache negativo
+        if (!IsGame(pid, process, out string name)) { CacheNegative(pid); return; }
+        InvalidateNegativeCache();
+        if (_probe.OnGameDetected != null) { _probe.OnGameDetected(pid, process, name); return; }
         // Só agora existe um objeto Process: trocar de janela entre programas comuns não aloca nem abre nada.
         if (OpenGame(pid, process) is Process game) Begin(game, name);
     }
@@ -312,7 +332,7 @@ public sealed class GameModeEngine : IDisposable
             return true;
         }
         string? path;
-        path = Infrastructure.ProcessUtil.ImagePath(pid); // sem ler a memória do jogo (anti-cheats registram quem abre o processo com VM_READ)
+        path = _probe.GetImagePath(pid); // sem ler a memória do jogo (anti-cheats registram quem abre o processo com VM_READ)
         string exe = path != null ? Path.GetFileName(path) : process + ".exe";
         if (NvDriverProfiles.ByExe(exe) is { } preset) { name = preset.Name; return true; }
         if (path == null) return false;
@@ -642,7 +662,7 @@ public sealed class GameModeEngine : IDisposable
             _activePid = 0;
             _game = null;
             finished?.Dispose();
-            _fgPid = 0; _fgName = null; _lastNonGamePid = 0;
+            _fgPid = 0; _fgName = null; InvalidateNegativeCache();
             _gameProtected = false;
             _snapshotCache = null;
             _plan = null;
@@ -850,7 +870,9 @@ public sealed class GameModeEngine : IDisposable
         finished?.Dispose();
     }
 
-    private int? ForegroundPid()
+    private int? ForegroundPid() => _probe.GetForegroundPid();
+
+    private static int? DefaultForegroundPid()
     {
         HWND h = PInvoke.GetForegroundWindow();
         if (h.IsNull) return null;
@@ -858,11 +880,41 @@ public sealed class GameModeEngine : IDisposable
         return pid == 0 || pid == Environment.ProcessId ? null : (int)pid;
     }
 
+    private bool IsNegativeCached(int pid)
+    {
+        if (_lastNonGamePid != pid) return false;
+        if (_time.GetElapsedTime(_lastNonGameAt) >= NegativeCacheTtl)
+        {
+            InvalidateNegativeCache();
+            return false;
+        }
+        return true;
+    }
+
+    private void CacheNegative(int pid)
+    {
+        _lastNonGamePid = pid;
+        _lastNonGameAt = _time.GetTimestamp();
+    }
+
+    private void InvalidateNegativeCache()
+    {
+        _lastNonGamePid = 0;
+        _lastNonGameAt = 0;
+    }
+
     /// <summary>Nome do processo da frente, sem abrir o processo. Só consulta o kernel quando a janela da frente muda de processo.</summary>
     private string? ForegroundName(int pid)
     {
-        if (pid == _fgPid) return _fgName;
-        _fgName = Infrastructure.ProcessUtil.NameOf(pid);
+        if (pid == _fgPid && _fgName != null) return _fgName;
+        string? name = _probe.GetProcessName(pid);
+        if (name == null)
+        {
+            _fgPid = 0;
+            _fgName = null;
+            return null;
+        }
+        _fgName = name;
         _fgPid = pid;
         return _fgName;
     }
