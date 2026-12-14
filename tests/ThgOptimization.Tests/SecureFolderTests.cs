@@ -53,28 +53,163 @@ public class SecureFolderTests : IDisposable
     }
 
     [Theory]
-    [InlineData("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)")]
+    [InlineData("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)")]
     [InlineData("O:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)")]
-    public void Regras_de_filho_corretas_passam(string sddl) =>
+    public void Regras_de_filho_corretas_passam(string sddl)
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        Assert.Equal(SecureFolder.ChildAclAction.Ok, SecureFolder.InspectChildAcl(FileSddl(sddl), currentUser).Action);
         Assert.Null(SecureFolder.FindChildAclProblem(FileSddl(sddl)));
+    }
 
     [Fact]
     public void Filho_reparse_point_e_recusado()
     {
-        string? problem = SecureFolder.FindChildAclProblem(FileSddl("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)"), isReparsePoint: true);
-        Assert.NotNull(problem);
-        Assert.Contains("atalho", problem);
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var check = SecureFolder.InspectChildAcl(FileSddl("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)"), currentUser, isReparsePoint: true);
+        Assert.Equal(SecureFolder.ChildAclAction.Quarantine, check.Action);
+        Assert.Contains("atalho", check.Detail);
     }
 
-    [Theory]
-    [InlineData("O:BAD:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)", "pode alterar")] // regra protegida dando FullControl ao usuário
-    [InlineData("O:S-1-5-21-1-2-3-1001D:PAI(A;;FA;;;SY)(A;;FA;;;BA)", "dona")]                   // arquivo com dona = usuário
-    [InlineData("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FW;;;BU)", "pode alterar")]            // regra herdada dando escrita a usuários
-    public void Regras_de_filho_que_nao_protegem_sao_recusadas(string sddl, string motivo)
+    // Caso 1: dona = usuário atual, só regras herdadas -> corrigir dona (não quarentena)
+    [Fact]
+    public void Filho_dona_usuario_atual_com_regras_herdadas_corrige_dona_e_mantem_pasta()
     {
-        string? problem = SecureFolder.FindChildAclProblem(FileSddl(sddl));
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var sec = FileSddl("O:S-1-5-21-1-2-3-1001D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)");
+
+        var check = SecureFolder.InspectChildAcl(sec, currentUser);
+        Assert.Equal(SecureFolder.ChildAclAction.FixOwner, check.Action);
+
+        // Fluxo em pasta temporária: 1ª abertura corrige dona para Administradores, relê e registra no AppLog; pasta é mantida.
+        string dir = Path.Combine(_root, "pasta");
+        Directory.CreateDirectory(dir);
+        string file = Path.Combine(dir, "settings.json");
+        File.WriteAllText(file, "{}");
+
+        var simulated = FileSddl("O:S-1-5-21-1-2-3-1001D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+        int setCalls = 0;
+        string? problem = SecureFolder.EnsureChildrenOrFindProblem(
+            new DirectoryInfo(dir),
+            currentUser,
+            (_, newOwner) => { setCalls++; simulated.SetOwner(newOwner); },
+            _ => simulated);
+
+        Assert.Null(problem);
+        Assert.Equal(1, setCalls);
+        Assert.True(Directory.Exists(dir));
+        Assert.Empty(Directory.GetDirectories(_root, "*.nao-confiavel-*"));
+        string log = File.ReadAllText(_log);
+        Assert.Contains("[secure-folder]", log);
+        Assert.Contains("settings.json", log);
+        Assert.Contains(currentUser.Value, log);
+    }
+
+    // Caso 2: dona = usuário, regras protegidas dando FullControl ao usuário -> quarentena
+    [Fact]
+    public void Filho_dona_usuario_com_regras_protegidas_fullcontrol_vai_para_quarentena()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var sec = FileSddl("O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)");
+
+        var check = SecureFolder.InspectChildAcl(sec, currentUser);
+        Assert.Equal(SecureFolder.ChildAclAction.Quarantine, check.Action);
+        Assert.Contains("protegidas", check.Detail);
+    }
+
+    // Caso 3: dona = Administradores, regra explícita dando escrita a Users -> quarentena
+    [Fact]
+    public void Filho_dona_administradores_com_regra_explicita_de_escrita_para_users_vai_para_quarentena()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var sec = FileSddl("O:BAD:AI(A;;FW;;;BU)(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+
+        var check = SecureFolder.InspectChildAcl(sec, currentUser);
+        Assert.Equal(SecureFolder.ChildAclAction.Quarantine, check.Action);
+        Assert.Contains("regra explícita", check.Detail);
+    }
+
+    // Regra f: dona = usuário atual, regra herdada dando escrita a não privilegiado -> quarentena (nunca aceita em d)
+    [Fact]
+    public void Filho_dona_usuario_atual_com_regra_herdada_de_escrita_vai_para_quarentena()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var sec = FileSddl("O:S-1-5-21-1-2-3-1001D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FW;;;BU)");
+
+        var check = SecureFolder.InspectChildAcl(sec, currentUser);
+        Assert.Equal(SecureFolder.ChildAclAction.Quarantine, check.Action);
+        Assert.Contains("regra herdada", check.Detail);
+    }
+
+    // Caso 4: dona = outro usuário -> quarentena
+    [Fact]
+    public void Filho_dona_outro_usuario_vai_para_quarentena()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var sec = FileSddl("O:S-1-5-21-9-9-9-1002D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+
+        var check = SecureFolder.InspectChildAcl(sec, currentUser);
+        Assert.Equal(SecureFolder.ChildAclAction.Quarantine, check.Action);
+        Assert.Contains("dona", check.Detail);
+    }
+
+    // Caso 5: tudo certo (dona Administradores, só herdadas) -> nada muda
+    [Fact]
+    public void Filho_dona_administradores_so_herdadas_nada_muda()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var sec = FileSddl("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+
+        var check = SecureFolder.InspectChildAcl(sec, currentUser);
+        Assert.Equal(SecureFolder.ChildAclAction.Ok, check.Action);
+    }
+
+    // Caso 6: segunda abertura depois do caso 1 (após troca de dona para Administradores) -> nada muda
+    [Fact]
+    public void Segunda_abertura_apos_troca_de_dona_nao_altera_nada()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        string dir = Path.Combine(_root, "pasta2");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "settings.json"), "{}");
+
+        var simulated = FileSddl("O:S-1-5-21-1-2-3-1001D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+        int setCalls = 0;
+
+        // 1ª abertura: troca dona para BA
+        Assert.Null(SecureFolder.EnsureChildrenOrFindProblem(
+            new DirectoryInfo(dir), currentUser,
+            (_, newOwner) => { setCalls++; simulated.SetOwner(newOwner); },
+            _ => simulated));
+        Assert.Equal(1, setCalls);
+
+        // 2ª abertura: já é BA, nada muda e nenhum aviso extra é gravado
+        long logLenAfterFirst = new FileInfo(_log).Length;
+        Assert.Null(SecureFolder.EnsureChildrenOrFindProblem(
+            new DirectoryInfo(dir), currentUser,
+            (_, newOwner) => { setCalls++; simulated.SetOwner(newOwner); },
+            _ => simulated));
+        Assert.Equal(1, setCalls);
+        Assert.Equal(logLenAfterFirst, new FileInfo(_log).Length);
+        Assert.Equal(SecureFolder.ChildAclAction.Ok, SecureFolder.InspectChildAcl(simulated, currentUser).Action);
+    }
+
+    [Fact]
+    public void Filho_quando_troca_ou_releitura_falha_reprova_a_pasta()
+    {
+        var currentUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        string dir = Path.Combine(_root, "pasta-falha");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "settings.json"), "{}");
+
+        var simulated = FileSddl("O:S-1-5-21-1-2-3-1001D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)");
+        // Simula troca que não persistiu na releitura (dona continua sendo o usuário): deve reprovar para ir à quarentena.
+        string? problem = SecureFolder.EnsureChildrenOrFindProblem(
+            new DirectoryInfo(dir), currentUser,
+            (_, _) => { },
+            _ => simulated);
         Assert.NotNull(problem);
-        Assert.Contains(motivo, problem);
+        Assert.Contains("não confirmada", problem);
     }
 
     [Theory]

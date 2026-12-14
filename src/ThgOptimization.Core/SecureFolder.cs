@@ -20,6 +20,7 @@ public static class SecureFolder
 
     internal static readonly object Gate = new();
     private static readonly HashSet<string> Done = new(StringComparer.OrdinalIgnoreCase);
+    [ThreadStatic] private static List<string>? _pendingWarnings;
 
     private const int GenericAll = 0x10000000, GenericWrite = 0x40000000;
     // Quem não é SYSTEM nem administrador não pode ter nenhum destes direitos: cada um permite trocar o conteúdo ou as próprias regras.
@@ -92,10 +93,13 @@ public static class SecureFolder
     internal static string Secure(string root, string sub, Action<string> ensure, Action<string> verify)
     {
         string dir = Path.Combine(root, sub);
-        Exception failure;
+        var warnings = new List<string>();
+        Exception? failure = null;
         lock (Gate)
         {
             if (Done.Contains(dir) && Directory.Exists(dir)) return dir;
+            var prevWarnings = _pendingWarnings;
+            _pendingWarnings = warnings;
             try
             {
                 string level = root;
@@ -108,11 +112,14 @@ public static class SecureFolder
                     verify(level);
                 }
                 Done.Add(dir);
-                return dir;
             }
             catch (Exception ex) { failure = ex; }
+            finally { _pendingWarnings = prevWarnings; }
         }
         // Fora da trava: o registro fica nesta mesma pasta, então AppLog segura a trava dele e pede esta. Registrar aqui dentro seria um deadlock.
+        foreach (string w in warnings)
+            AppLog.Warn("secure-folder", w);
+        if (failure == null) return dir;
         AppLog.Error("secure-folder", $"{dir}: {failure.GetType().Name}: {failure.Message}");
         throw new UnauthorizedAccessException($"Não foi possível garantir a proteção da pasta {dir}: {failure.Message}", failure);
     }
@@ -124,7 +131,9 @@ public static class SecureFolder
     private static void EnsureTrustedCore(string dir, bool allowUsersRead)
     {
         var info = new DirectoryInfo(dir);
-        if (info.Exists && (!IsTrustedOwner(info) || info.Attributes.HasFlag(FileAttributes.ReparsePoint) || FindFirstChildProblem(info) != null))
+        SecurityIdentifier? currentUser = CurrentUserSid();
+        if (info.Exists && (!IsTrustedOwner(info) || info.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                            || EnsureChildrenOrFindProblem(info, currentUser) != null))
         {
             // Criada por outro usuário, contém item não confiável ou é um atalho de pasta: tira do caminho e cria uma nova, nossa.
             string quarantine = UniqueQuarantinePath(dir);
@@ -185,10 +194,28 @@ public static class SecureFolder
             throw new UnauthorizedAccessException($"{dir}: {childProblem}");
     }
 
-    internal static string? FindFirstChildProblem(DirectoryInfo dir)
+    internal enum ChildAclAction
+    {
+        Ok,
+        FixOwner,
+        Quarantine,
+    }
+
+    internal readonly record struct ChildAclCheck(ChildAclAction Action, string? Detail = null);
+
+    internal static string? FindFirstChildProblem(DirectoryInfo dir) =>
+        EnsureChildrenOrFindProblem(dir, currentUserSid: null);
+
+    internal static string? EnsureChildrenOrFindProblem(
+        DirectoryInfo dir,
+        SecurityIdentifier? currentUserSid,
+        Action<FileSystemInfo, SecurityIdentifier>? setOwner = null,
+        Func<FileSystemInfo, FileSystemSecurity>? readSecurity = null)
     {
         try
         {
+            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var reader = readSecurity ?? ReadEntrySecurity;
             foreach (var entry in dir.EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0, RecurseSubdirectories = false }))
             {
                 if (entry is DirectoryInfo && IsQuarantineDirectoryName(entry.Name))
@@ -196,14 +223,24 @@ public static class SecureFolder
                 if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     return $"{entry.Name}: é um atalho/reparse point";
 
-                FileSystemSecurity sec = entry switch
+                FileSystemSecurity sec = reader(entry);
+                var check = InspectChildAcl(sec, currentUserSid, isReparsePoint: false);
+                switch (check.Action)
                 {
-                    DirectoryInfo subDir => subDir.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
-                    FileInfo file => file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
-                    _ => throw new UnauthorizedAccessException($"{entry.Name}: item inesperado."),
-                };
-                if (FindChildAclProblem(sec, isReparsePoint: false) is string problem)
-                    return $"{entry.Name}: {problem}";
+                    case ChildAclAction.Ok:
+                        continue;
+                    case ChildAclAction.Quarantine:
+                        return $"{entry.Name}: {check.Detail}";
+                    case ChildAclAction.FixOwner:
+                        string oldOwner = (sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier)?.Value ?? "desconhecida";
+                        (setOwner ?? SetEntryOwner)(entry, adminsSid);
+                        FileSystemSecurity reread = reader(entry);
+                        var verified = InspectChildAcl(reread, currentUserSid: null, isReparsePoint: false);
+                        if (verified.Action != ChildAclAction.Ok)
+                            return $"{entry.Name}: troca de dona não confirmada ({verified.Detail})";
+                        EmitWarn($"{entry.Name}: dona corrigida de {oldOwner} para Administradores.");
+                        continue;
+                }
             }
             return null;
         }
@@ -213,22 +250,93 @@ public static class SecureFolder
         }
     }
 
-    /// <summary>O que impede um arquivo ou subpasta imediato de ser confiável; null se está certo.</summary>
-    internal static string? FindChildAclProblem(FileSystemSecurity sec, bool isReparsePoint = false)
+    private static FileSystemSecurity ReadEntrySecurity(FileSystemInfo entry) => entry switch
     {
-        if (isReparsePoint) return "é um atalho/reparse point";
-        var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-        if (owner == null || !IsPrivileged(owner))
-            return $"a dona não é confiável ({owner?.Value ?? "desconhecida"})";
+        DirectoryInfo subDir => subDir.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
+        FileInfo file => file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
+        _ => throw new UnauthorizedAccessException($"{entry.Name}: item inesperado."),
+    };
+
+    private static void SetEntryOwner(FileSystemInfo entry, SecurityIdentifier newOwner)
+    {
+        switch (entry)
+        {
+            case DirectoryInfo subDir:
+            {
+                var sec = new DirectorySecurity();
+                sec.SetOwner(newOwner);
+                subDir.SetAccessControl(sec);
+                break;
+            }
+            case FileInfo file:
+            {
+                var sec = new FileSecurity();
+                sec.SetOwner(newOwner);
+                file.SetAccessControl(sec);
+                break;
+            }
+            default:
+                throw new UnauthorizedAccessException($"{entry.Name}: item inesperado.");
+        }
+    }
+
+    private static void EmitWarn(string message)
+    {
+        if (_pendingWarnings != null) _pendingWarnings.Add(message);
+        else if (!Monitor.IsEntered(Gate)) AppLog.Warn("secure-folder", message);
+    }
+
+    private static SecurityIdentifier? CurrentUserSid()
+    {
+        try { return WindowsIdentity.GetCurrent().User; }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Classifica um arquivo ou subpasta imediato em Ok, FixOwner (dona = usuário atual só com regras herdadas) ou Quarantine.
+    /// Ordem: (a) reparse point, (b) regras protegidas, (c) escrita explícita para não privilegiado,
+    /// (f) escrita herdada para não privilegiado, (d) dona = usuário atual, (e) outra dona.
+    /// </summary>
+    internal static ChildAclCheck InspectChildAcl(FileSystemSecurity sec, SecurityIdentifier? currentUserSid, bool isReparsePoint = false)
+    {
+        if (isReparsePoint)
+            return new(ChildAclAction.Quarantine, "é um atalho/reparse point");
+
+        if (sec.AreAccessRulesProtected)
+        {
+            // Subpastas próprias do SecureFolder já protegidas com FindAclProblem == null continuam válidas.
+            if (sec is DirectorySecurity dirSec && FindAclProblem(dirSec) == null)
+                return new(ChildAclAction.Ok);
+            return new(ChildAclAction.Quarantine, "tem regras protegidas");
+        }
 
         foreach (FileSystemAccessRule rule in sec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType != AccessControlType.Allow) continue;
             var sid = (SecurityIdentifier)rule.IdentityReference;
             if (!IsPrivileged(sid) && ((int)rule.FileSystemRights & WriteLikeRights) != 0)
-                return $"{sid.Value} pode alterar o item";
+            {
+                string kind = rule.IsInherited ? "regra herdada" : "regra explícita";
+                return new(ChildAclAction.Quarantine, $"{sid.Value} pode alterar o item ({kind})");
+            }
         }
-        return null;
+
+        var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner == null)
+            return new(ChildAclAction.Quarantine, "a dona não é confiável (desconhecida)");
+        if (IsPrivileged(owner))
+            return new(ChildAclAction.Ok);
+        if (currentUserSid != null && owner == currentUserSid)
+            return new(ChildAclAction.FixOwner, $"dona anterior {owner.Value}");
+
+        return new(ChildAclAction.Quarantine, $"a dona não é confiável ({owner.Value})");
+    }
+
+    /// <summary>O que impede um arquivo ou subpasta imediato de ser confiável; null se está certo.</summary>
+    internal static string? FindChildAclProblem(FileSystemSecurity sec, bool isReparsePoint = false)
+    {
+        var check = InspectChildAcl(sec, currentUserSid: null, isReparsePoint);
+        return check.Action == ChildAclAction.Ok ? null : check.Detail;
     }
 
     /// <summary>O que impede estas regras de proteger a pasta; null se estão certas.</summary>
