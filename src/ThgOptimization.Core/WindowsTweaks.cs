@@ -532,6 +532,15 @@ public static partial class WindowsTweaks
         $"Não foi possível restaurar: {string.Join("; ", failed.Take(4))}{(failed.Count > 4 ? $" e mais {failed.Count - 4}" : "")}. " +
         "Os valores originais continuam guardados: tente desfazer de novo (como administrador).";
 
+    internal static bool BackupMatchesTweak(string backupKey, string tweakId) =>
+        backupKey == tweakId
+        || backupKey.StartsWith(tweakId + ".", StringComparison.Ordinal)
+        || backupKey.StartsWith(tweakId + "@", StringComparison.Ordinal);
+
+    private static string DescribeUnmatchedKeys(IReadOnlyList<string> unmatched) =>
+        $"Sem restaurador disponível para: {string.Join(", ", unmatched.Take(4))}" +
+        (unmatched.Count > 4 ? $" e mais {unmatched.Count - 4}" : "");
+
     /// <summary>Volta tudo que a página Limpeza do Windows alterou. Devolve o que não voltou (vazio = tudo restaurado).</summary>
     public static IReadOnlyList<string> RestoreCleanup(IEnumerable<Tweak> tweaks, AppSettings s)
     {
@@ -543,9 +552,18 @@ public static partial class WindowsTweaks
     /// <summary>A restauração sem gravar o settings.json (os testes não tocam nas configurações reais).</summary>
     internal static IReadOnlyList<string> RestoreCleanupCore(IEnumerable<Tweak> tweaks, AppSettings s)
     {
-        var failed = RestoreEach(tweaks.Reverse(), s);
+        var list = tweaks.ToList();
+        var failed = RestoreEach(Enumerable.Reverse(list), s);
+        var unmatched = s.TweakBackup.Keys
+            .Where(k => k.StartsWith("clean.", StringComparison.Ordinal) && !list.Any(t => BackupMatchesTweak(k, t.Id)))
+            .ToList();
+        if (unmatched.Count > 0)
+            failed.Add(DescribeUnmatchedKeys(unmatched));
         if (failed.Count == 0)
-            foreach (var k in s.TweakBackup.Keys.Where(k => k.StartsWith("clean.")).ToList()) s.TweakBackup.Remove(k);
+            foreach (var k in s.TweakBackup.Keys
+                .Where(k => k.StartsWith("clean.", StringComparison.Ordinal) && list.Any(t => BackupMatchesTweak(k, t.Id)))
+                .ToList())
+                s.TweakBackup.Remove(k);
         return failed;
     }
 
@@ -562,15 +580,24 @@ public static partial class WindowsTweaks
 
     internal static IReadOnlyList<string> RestoreAllCore(IEnumerable<Tweak> tweaks, AppSettings s, Action<AppSettings> restoreDisplays)
     {
+        var list = tweaks.ToList();
         // Ordem inversa: as opções do plano de energia voltam antes de o plano original ser reativado.
-        var failed = RestoreEach(tweaks.Reverse(), s);
+        var failed = RestoreEach(Enumerable.Reverse(list), s);
+        var unmatched = s.TweakBackup.Keys
+            .Where(k => !IsOtherPageKey(k) && !k.StartsWith("display.", StringComparison.Ordinal) && !list.Any(t => BackupMatchesTweak(k, t.Id)))
+            .ToList();
+        if (unmatched.Count > 0)
+            failed.Add(DescribeUnmatchedKeys(unmatched));
         bool tweaksOk = failed.Count == 0;
         // As taxas dos monitores têm as próprias cópias ("display."): DisplayTuner tira cada uma só quando o monitor aceitou.
         bool displayOk = TryRestoreStep("display", () => restoreDisplays(s));
         if (!displayOk || s.TweakBackup.Keys.Any(k => k.StartsWith("display."))) failed.Add("Taxa de atualização dos monitores");
         // Cópias de outras páginas ficam: SHIELD ("sec."), perfis do driver ("nv.") e DDU ("ddu.") têm o próprio desfazer.
         if (tweaksOk)
-            foreach (var key in s.TweakBackup.Keys.Where(k => !IsOtherPageKey(k) && !k.StartsWith("display.")).ToList()) s.TweakBackup.Remove(key);
+            foreach (var key in s.TweakBackup.Keys
+                .Where(k => !IsOtherPageKey(k) && !k.StartsWith("display.", StringComparison.Ordinal) && list.Any(t => BackupMatchesTweak(k, t.Id)))
+                .ToList())
+                s.TweakBackup.Remove(key);
         return failed;
     }
 

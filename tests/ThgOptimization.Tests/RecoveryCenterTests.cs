@@ -41,4 +41,37 @@ public class RecoveryCenterTests
         var failed = RecoveryCenter.Restore("nada", new AppSettings(), Array.Empty<Tweak>());
         Assert.Single(failed);
     }
+
+    [Fact]
+    public void L005a_empty_restorer_list_conserves_backups_and_reports_failure_across_retries()
+    {
+        var s = new AppSettings();
+        s.TweakBackup["clean.diagtrack"] = "2";
+        s.TweakBackup["comp.timer"] = "True|True";
+        s.TweakBackup["power"] = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        s.TweakBackup["chave.desconhecida"] = "v1";
+
+        // Simula o que a tela fazia antes: ctx.Tweaks = WindowsTweaks.All() (sem clean.* nem comp.*),
+        // e lista vazia para Windows.
+        var emptyTweaks = Array.Empty<Tweak>();
+
+        var cleanFailed1 = RecoveryCenter.Restore(RecoveryCenter.Cleanup, s, emptyTweaks);
+        var cleanFailed2 = RecoveryCenter.Restore(RecoveryCenter.Cleanup, s, emptyTweaks);
+        Assert.NotEmpty(cleanFailed1);
+        Assert.NotEmpty(cleanFailed2);
+        Assert.Equal("2", s.TweakBackup["clean.diagtrack"]);
+
+        var compFailed1 = RecoveryCenter.Restore(RecoveryCenter.Competitive, s, emptyTweaks);
+        var compFailed2 = RecoveryCenter.Restore(RecoveryCenter.Competitive, s, emptyTweaks);
+        Assert.NotEmpty(compFailed1);
+        Assert.NotEmpty(compFailed2);
+        Assert.Equal("True|True", s.TweakBackup["comp.timer"]);
+
+        var winFailed1 = RecoveryCenter.Restore(RecoveryCenter.Windows, s, emptyTweaks);
+        var winFailed2 = RecoveryCenter.Restore(RecoveryCenter.Windows, s, emptyTweaks);
+        Assert.NotEmpty(winFailed1);
+        Assert.NotEmpty(winFailed2);
+        Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", s.TweakBackup["power"]);
+        Assert.Equal("v1", s.TweakBackup["chave.desconhecida"]);
+    }
 }

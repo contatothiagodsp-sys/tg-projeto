@@ -68,32 +68,48 @@ public static class RecoveryCenter
     {
         try
         {
+            IReadOnlyList<string> failed;
             switch (id)
             {
                 case Windows:
-                    return WindowsTweaks.RestoreAll(tweaks.Where(t => !t.Id.StartsWith("comp.") && !t.Id.StartsWith("clean.")), s);
+                    failed = WindowsTweaks.RestoreAll(tweaks.Where(t => !t.Id.StartsWith("comp.") && !t.Id.StartsWith("clean.")), s);
+                    break;
                 case Competitive:
-                    return WindowsTweaks.RestoreCompetitive(tweaks.Where(t => t.Id.StartsWith("comp.")), s);
+                    failed = WindowsTweaks.RestoreCompetitive(tweaks.Where(t => t.Id.StartsWith("comp.")), s);
+                    break;
                 case Cleanup:
-                    return WindowsTweaks.RestoreCleanup(tweaks.Where(t => t.Id.StartsWith("clean.")), s);
+                    failed = WindowsTweaks.RestoreCleanup(tweaks.Where(t => t.Id.StartsWith("clean.")), s);
+                    break;
                 case Displays:
                     DisplayTuner.RestoreAll(s);
-                    return s.Read(x => x.TweakBackup.Keys.Any(k => k.StartsWith("display."))) ? new[] { "Um monitor recusou a taxa anterior (desligado?)" } : Array.Empty<string>();
+                    failed = s.Read(x => x.TweakBackup.Keys.Any(k => k.StartsWith("display."))) ? new[] { "Um monitor recusou a taxa anterior (desligado?)" } : Array.Empty<string>();
+                    break;
                 case Shield:
-                    return SecurityAudit.RestoreAll(s);
+                    failed = SecurityAudit.RestoreAll(s);
+                    break;
                 case Nvidia:
-                    return NvDriverProfiles.RestoreAll(s) is { Length: > 0 } nvErr ? new[] { nvErr } : Array.Empty<string>();
+                    failed = NvDriverProfiles.RestoreAll(s) is { Length: > 0 } nvErr ? new[] { nvErr } : Array.Empty<string>();
+                    break;
                 case Dns:
                 {
                     string r = NetExtra.RestoreDns(s);
-                    return r.Length > 0 && !r.StartsWith("O DNS não foi alterado") ? new[] { r } : Array.Empty<string>();
+                    failed = r.Length > 0 && !r.StartsWith("O DNS não foi alterado") ? new[] { r } : Array.Empty<string>();
+                    break;
                 }
                 case Oled:
                     DisplayExtras.RestoreOled(s);
-                    return Array.Empty<string>();
+                    failed = Array.Empty<string>();
+                    break;
                 default:
                     return new[] { $"Grupo desconhecido: {id}" };
             }
+            if (failed.Count == 0)
+            {
+                var remaining = s.Read(x => x.TweakBackup.Keys.Where(k => GroupOf(k) == id).ToList());
+                if (remaining.Count > 0)
+                    return new[] { $"Pendência(s) restante(s) sem confirmação: {string.Join(", ", remaining.Take(4))}" };
+            }
+            return failed;
         }
         catch (Exception ex)
         {

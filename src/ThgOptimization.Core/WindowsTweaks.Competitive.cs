@@ -56,18 +56,36 @@ public static partial class WindowsTweaks
     /// </summary>
     public static IReadOnlyList<string> RestoreCompetitive(IEnumerable<Tweak> tweaks, AppSettings s)
     {
+        var failed = RestoreCompetitiveCore(tweaks, s);
+        s.Save();
+        return failed;
+    }
+
+    internal static IReadOnlyList<string> RestoreCompetitiveCore(IEnumerable<Tweak> tweaks, AppSettings s)
+    {
         var list = tweaks.ToList();
         var failed = RestoreEach(Enumerable.Reverse(list), s);
         if (!TryRestoreStep("comp.irq", () => IrqRestoreAll(s))) failed.Add("Afinidade de interrupções");
         // Depois dos ajustes: só volta o que ainda é do perfil.
         if (!TryRestoreStep("comp.prof", () => CompetitiveProfiles.RestoreAll(s))) failed.Add("Perfis competitivos");
+        var unmatched = s.TweakBackup.Keys
+            .Where(k => k.StartsWith("comp.", StringComparison.Ordinal)
+                        && !k.StartsWith("comp.irq@", StringComparison.Ordinal)
+                        && !k.StartsWith("comp.prof.", StringComparison.Ordinal)
+                        && !list.Any(t => BackupMatchesTweak(k, t.Id)))
+            .ToList();
+        if (unmatched.Count > 0)
+            failed.Add(DescribeUnmatchedKeys(unmatched));
         if (failed.Count == 0)
         {
-            var ids = list.Select(t => t.Id).ToList();
-            foreach (var k in s.TweakBackup.Keys.Where(k => k.StartsWith("comp.") || ids.Any(id => k == id || k.StartsWith(id + "."))).ToList())
+            foreach (var k in s.TweakBackup.Keys
+                .Where(k => (k.StartsWith("comp.irq@", StringComparison.Ordinal)
+                             || k.StartsWith("comp.prof.", StringComparison.Ordinal)
+                             || list.Any(t => BackupMatchesTweak(k, t.Id)))
+                            && (k.StartsWith("comp.", StringComparison.Ordinal) || list.Any(t => BackupMatchesTweak(k, t.Id))))
+                .ToList())
                 s.TweakBackup.Remove(k);
         }
-        s.Save();
         return failed;
     }
 
