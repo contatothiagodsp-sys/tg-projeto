@@ -33,9 +33,14 @@ public sealed class GameModeEngine : IDisposable
     private readonly AppSettings _s;
     private readonly DisplayTuner.IDisplayBackend _displayBackend;
     private readonly ForegroundProbe _probe;
+    private readonly ShutdownHooks? _shutdownHooks;
     private readonly TimeProvider _time;
+    private bool _disposed;
+    private bool _sessionActive;
     private List<LibGame> _library = new();
     private HashSet<string> _libraryExes = new(StringComparer.OrdinalIgnoreCase);
+
+    internal enum SessionShutdownReason { GameExited, EngineDisposed, StartupRecovery }
 
     internal sealed class ForegroundProbe
     {
@@ -43,6 +48,29 @@ public sealed class GameModeEngine : IDisposable
         public Func<int, string?> GetProcessName { get; init; } = Infrastructure.ProcessUtil.NameOf;
         public Func<int, string?> GetImagePath { get; init; } = Infrastructure.ProcessUtil.ImagePath;
         public Action<int, string, string>? OnGameDetected { get; init; }
+    }
+
+    internal sealed class ShutdownHooks
+    {
+        public Action? ReleaseTimer { get; init; }
+        public Action? StopWhea { get; init; }
+        public Action? RestoreWlan { get; init; }
+        public Action? RestoreEpp { get; init; }
+        public Func<List<(string Name, int Strikes)>>? ReadBalancerOffenders { get; init; }
+        public Action? DisposeNet { get; init; }
+        public Action? DisposeIoProbe { get; init; }
+        public Action? RestoreClients { get; init; }
+        public Func<int>? RestoreBalancer { get; init; }
+        public Action? RestoreEco { get; init; }
+        public Action? RestoreCores { get; init; }
+        public Action? ResetSelfProcess { get; init; }
+        public Action? RestoreGame { get; init; }
+        public Action? RestoreNotifications { get; init; }
+        public Action? ResumePausedProcesses { get; init; }
+        public Action? RestartStoppedServices { get; init; }
+        public Func<IReadOnlyList<string>>? RestoreDisplayRefresh { get; init; }
+        public Action<string>? ActivatePowerScheme { get; init; }
+        public Action<string>? SetPowerOverlay { get; init; }
     }
 
     // volatile: TickCore escreve na tarefa de fundo e a janela lê sem trava (Active, ActiveProfile, ActiveGamePid).
@@ -143,24 +171,35 @@ public sealed class GameModeEngine : IDisposable
         }
     }
 
-    public GameModeEngine(AppSettings s) : this(s, null, null, null) { }
+    public GameModeEngine(AppSettings s) : this(s, null, null, null, null) { }
 
     internal GameModeEngine(AppSettings s, DisplayTuner.IDisplayBackend? displayBackend)
-        : this(s, displayBackend, null, null) { }
+        : this(s, displayBackend, null, null, null) { }
 
     internal GameModeEngine(AppSettings s, DisplayTuner.IDisplayBackend? displayBackend, ForegroundProbe? probe, TimeProvider? timeProvider)
+        : this(s, displayBackend, probe, timeProvider, null) { }
+
+    internal GameModeEngine(AppSettings s, DisplayTuner.IDisplayBackend? displayBackend, ForegroundProbe? probe, TimeProvider? timeProvider, ShutdownHooks? shutdownHooks)
     {
         _s = s;
         _displayBackend = displayBackend ?? DisplayTuner.Win32DisplayBackendInstance;
         _probe = probe ?? new ForegroundProbe();
         _time = timeProvider ?? TimeProvider.System;
+        _shutdownHooks = shutdownHooks;
         _cores = new BackgroundCores(s);
         _clients = new ClientDemoter(s);
         // Sobrou de uma sessão interrompida (crash, PC desligado no meio do jogo): devolve o plano de antes, fora da janela.
-        if (s.GameModePrevScheme != null || s.GameModePrevOverlay != null
-            || s.Read(x => x.BgCorePids.Count > 0 || x.ClientDemotedPids.Count > 0 || x.GameModePrevRefresh.Count > 0))
-            Task.Run(() => { lock (_sync) if (_game == null) DisposeCore(); });
+        if (HasPendingStartupRecovery(s))
+            Task.Run(() => { lock (_sync) if (!_disposed && _game == null) ShutdownSessionCore(SessionShutdownReason.StartupRecovery); });
     }
+
+    private static bool HasPendingStartupRecovery(AppSettings s) =>
+        s.GameModePrevScheme != null || s.GameModePrevOverlay != null
+        || s.Read(x => x.BgCorePids.Count > 0 || x.ClientDemotedPids.Count > 0 || x.GameModePrevRefresh.Count > 0);
+
+    private static bool HasAnyPendingRecovery(AppSettings s) =>
+        HasPendingStartupRecovery(s)
+        || s.Read(x => x.TweakBackup.ContainsKey("session.epp") || x.QuietRestore != null || x.SuspendedPids.Count > 0 || x.StoppedServices.Count > 0);
 
     public void SetLibrary(List<LibGame> library)
     {
@@ -182,6 +221,7 @@ public sealed class GameModeEngine : IDisposable
     {
         lock (_sync)
         {
+            if (_disposed) return;
             try { TickCore(frames); }
             finally
             {
@@ -407,6 +447,7 @@ public sealed class GameModeEngine : IDisposable
         _fpsSum = _lowSum = 0; _samples = 0; _memorySamples.Clear();
         _game = p;
         _activePid = p.Id;
+        _sessionActive = true;
         Restore(() =>
         {
             lock (_sessionGate)
@@ -653,110 +694,175 @@ public sealed class GameModeEngine : IDisposable
         catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); }
     }
 
-    private void End()
+    private void End() => ShutdownSessionCore(SessionShutdownReason.GameExited);
+
+    private void RestoreEppStep()
     {
-        try { EndCore(); }
+        if (_prevEppScheme is string sch && _prevEppAc is uint val)
+        {
+            Infrastructure.PowerApi.WriteAc(sch, SubProcessor, PerfEpp, val);
+            _prevEppScheme = null;
+            _prevEppAc = null;
+        }
+        else if (_s.TweakBackup.GetValueOrDefault("session.epp")?.Split('|') is [var bkSch, var bkVal] && uint.TryParse(bkVal, out uint prevEpp))
+        {
+            Infrastructure.PowerApi.WriteAc(bkSch, SubProcessor, PerfEpp, prevEpp);
+        }
+        if (_s.TweakBackup.Remove("session.epp")) _s.Save();
+    }
+
+    private void ShutdownSessionCore(SessionShutdownReason reason)
+    {
+        bool recordHistory = reason == SessionShutdownReason.GameExited;
+        int restrained = 0;
+        var offenders = new List<(string Name, int Strikes)>();
+        string? netTarget = null;
+        long dropped = 0;
+        var times = new List<double>();
+        var displayRestoreErrors = new List<string>();
+        double minutes = 0;
+
+        try
+        {
+            Restore(() => (_shutdownHooks?.ReleaseTimer ?? _timer.Release)());
+            Restore(() => (_shutdownHooks?.StopWhea ?? StopWheaWatcher)());
+            Restore(() => (_shutdownHooks?.RestoreWlan ?? (() => _wlan.RestoreBackgroundScan()))());
+            Restore(() => (_shutdownHooks?.RestoreEpp ?? RestoreEppStep)());
+            Restore(() => (_shutdownHooks?.RestoreClients ?? (() => _clients.RestoreAll()))()); // primeiro: a tela pós-partida do LoL volta a ter a CPU toda na hora
+
+            if (recordHistory)
+            {
+                Restore(() => offenders = (_shutdownHooks?.ReadBalancerOffenders ?? _balancer.Offenders)());
+                netTarget = _net?.Target;
+            }
+
+            Restore(() =>
+            {
+                if (_shutdownHooks?.DisposeNet is { } hook) hook();
+                else { _net?.Dispose(); _net = null; _lastNetLatencyMs = null; }
+            });
+            Restore(() =>
+            {
+                if (_shutdownHooks?.DisposeIoProbe is { } hook) hook();
+                else { _ioProbe?.Dispose(); _ioProbe = null; }
+            });
+            Restore(() => restrained = (_shutdownHooks?.RestoreBalancer ?? _balancer.RestoreAll)());
+            Restore(() => (_shutdownHooks?.RestoreEco ?? (() => _eco.RestoreAll()))());
+            Restore(() => (_shutdownHooks?.RestoreCores ?? (() => _cores.RestoreAll()))());
+            Restore(() => (_shutdownHooks?.ResetSelfProcess ?? ResetSelf)());
+            Restore(() => (_shutdownHooks?.RestoreGame ?? RestoreGameProcess)());
+            Restore(() => (_shutdownHooks?.RestoreNotifications ?? (() => Notifications.Restore(_s)))());
+            Restore(() => (_shutdownHooks?.ResumePausedProcesses ?? (() => ProcessPause.ResumeAll(_s)))());
+            Restore(() => (_shutdownHooks?.RestartStoppedServices ?? (() => GameServices.Restart(_s)))());
+
+            if (recordHistory)
+            {
+                Restore(() =>
+                {
+                    if (_captureId != 0 && _fm != null)
+                        times = _fm.StopCapture(_captureId, out dropped);
+                    _captureId = 0;
+                });
+                minutes = (DateTime.Now - _start).TotalMinutes;
+            }
+            else
+            {
+                Restore(() =>
+                {
+                    if (_captureId != 0 && _fm != null)
+                        _fm.StopCapture(_captureId, out _);
+                    _captureId = 0;
+                });
+                lock (_sessionGate)
+                {
+                    _session?.Dispose(); // o app fechando com o jogo aberto: sem arquivo pela metade
+                    _session = null;
+                }
+            }
+
+            Restore(() => displayRestoreErrors.AddRange((_shutdownHooks?.RestoreDisplayRefresh ?? (() => DisplayTuner.RestoreSessionRefresh(_s, _displayBackend)))()));
+
+            if (_prevScheme != null)
+            {
+                string scheme = _prevScheme;
+                _prevScheme = null;
+                Restore(() => (_shutdownHooks?.ActivatePowerScheme ?? (s => PowerPlan.Activate(s)))(scheme));
+            }
+            if (_prevOverlay != null)
+            {
+                string overlay = _prevOverlay;
+                _prevOverlay = null;
+                Restore(() => (_shutdownHooks?.SetPowerOverlay ?? (s => PowerPlan.SetOverlay(s)))(overlay));
+            }
+
+            if (recordHistory)
+            {
+                string text = $"{minutes:0} min de jogo";
+                if (_samples >= 10 && minutes >= 1)
+                {
+                    // Com a gravação completa: médias exatas (todos os frames), 0,1% low e engasgos. Sem ela, a média das amostras.
+                    var a = times.Count > 600 ? FrameAnalysis.Analyze(_gameName, _start, times, dropped, MemorySamplesFor(times)) : null;
+                    // Driver de vídeo e build do Windows: alimentam o aviso de piora depois de uma atualização.
+                    (string? Driver, string Os) env = (null, "");
+                    try { env = Core.Intelligence.UpdateRegression.Fingerprint(); } catch (Exception ex) { Infrastructure.AppLog.Debug("regressão", ex); }
+                    var rec = new GameSessionRecord(_start, _gameName, Math.Round(minutes, 1),
+                                                    Math.Round(a?.AvgFps ?? _fpsSum / _samples, 1), Math.Round(a?.Low1Fps ?? _lowSum / _samples, 1),
+                                                    _s.TurboAppliedAt is DateTime t && _start >= t,
+                                                    Math.Round(a?.Low01Fps ?? 0, 1), a?.Stutters ?? 0,
+                                                    env.Driver, env.Os.Length > 0 ? env.Os : null);
+                    _s.Mutate(() =>
+                    {
+                        _s.GameSessions.Insert(0, rec);
+                        if (_s.GameSessions.Count > 300) _s.GameSessions.RemoveRange(300, _s.GameSessions.Count - 300);
+                    });
+                    AfterSessionForTimer(rec);
+                    CheckUpdateRegression(rec);
+                    _s.Save();
+                    text += $" · {rec.AvgFps:0} FPS médio · 1% low {rec.Low1Fps:0}" + (rec.Low01Fps > 0 ? $" · 0,1% {rec.Low01Fps:0} · {rec.Stutters} engasgo(s)" : "");
+                    if (a?.Diagnosis is { Verdict: not StutterVerdict.None } diagnosis) text += " · " + diagnosis.Summary;
+                }
+                // Fora do caminho do resto: sem disco, a sessão só deixa de aparecer no Histórico.
+                Core.Benchmark.SessionRecorder? finished;
+                lock (_sessionGate) { finished = _session; _session = null; }
+                var saved = _s.Read(x => x.GameSessions.FirstOrDefault());
+                Restore(() =>
+                {
+                    bool mine = saved != null && saved.Start == _start;
+                    var timeline = finished?.End(times, mine ? saved!.AvgFps : 0, mine ? saved!.Low1Fps : 0, mine ? saved!.Stutters : 0);
+                    finished?.Dispose();
+                    _lastEnded = new EndedSession(_gameName, ProfileKey(_gameName), _start, timeline, offenders, _gameDir, netTarget);
+                });
+                if (_purges > 0) text += $" · memória em espera esvaziada {_purges}x";
+                if (restrained > 0) text += $" · {restrained} programa(s) de fundo seguraram a CPU e foram rebaixados";
+                if (displayRestoreErrors.Count > 0)
+                {
+                    foreach (var err in displayRestoreErrors) Infrastructure.AppLog.Warn("modo jogo", err);
+                    text += " · " + string.Join(" ", displayRestoreErrors);
+                }
+                _purges = 0;
+                string suffix = displayRestoreErrors.Count > 0 ? "" : " · Windows voltou ao normal";
+                Notify?.Invoke($"Modo Jogo encerrado · {_gameName}", text + suffix);
+            }
+            else
+            {
+                foreach (var err in displayRestoreErrors) Infrastructure.AppLog.Warn("modo jogo", err);
+            }
+        }
         finally
         {
             var finished = _game;
             _activePid = 0;
             _game = null;
             finished?.Dispose();
-            _fgPid = 0; _fgName = null; InvalidateNegativeCache();
+            _fgPid = 0;
+            _fgName = null;
+            InvalidateNegativeCache();
             _gameProtected = false;
             _snapshotCache = null;
             _plan = null;
-            Status = _s.AutoGameMode ? "Aguardando um jogo abrir…" : "Desligado";
+            _sessionActive = false;
+            Status = _s.AutoGameMode && !_disposed ? "Aguardando um jogo abrir…" : "Desligado";
         }
-    }
-
-    private void EndCore()
-    {
-        _timer.Release();
-        StopWheaWatcher();
-        Restore(() => _wlan.RestoreBackgroundScan());
-        Restore(() =>
-        {
-            if (_prevEppScheme is string sch && _prevEppAc is uint val)
-            {
-                Infrastructure.PowerApi.WriteAc(sch, SubProcessor, PerfEpp, val);
-                _prevEppScheme = null;
-                _prevEppAc = null;
-            }
-            else if (_s.TweakBackup.GetValueOrDefault("session.epp")?.Split('|') is [var bkSch, var bkVal] && uint.TryParse(bkVal, out uint prevEpp))
-            {
-                Infrastructure.PowerApi.WriteAc(bkSch, SubProcessor, PerfEpp, prevEpp);
-            }
-            if (_s.TweakBackup.Remove("session.epp")) _s.Save();
-        });
-        Restore(() => _clients.RestoreAll()); // primeiro: a tela pós-partida do LoL volta a ter a CPU toda na hora
-        int restrained = 0;
-        var offenders = new List<(string Name, int Strikes)>();
-        Restore(() => offenders = _balancer.Offenders());
-        string? netTarget = _net?.Target;
-        Restore(() => { _net?.Dispose(); _net = null; _lastNetLatencyMs = null; });
-        Restore(() => { _ioProbe?.Dispose(); _ioProbe = null; });
-        Restore(() => restrained = _balancer.RestoreAll());
-        Restore(() => _eco.RestoreAll());
-        Restore(() => _cores.RestoreAll());
-        ResetSelf();
-        Restore(RestoreGameProcess);
-        Restore(() => Notifications.Restore(_s));
-        Restore(() => ProcessPause.ResumeAll(_s));
-        Restore(() => GameServices.Restart(_s));
-        long dropped = 0;
-        var times = _captureId != 0 && _fm != null ? _fm.StopCapture(_captureId, out dropped) : new List<double>();
-        _captureId = 0;
-        double minutes = (DateTime.Now - _start).TotalMinutes;
-        var displayRestoreErrors = new List<string>();
-        Restore(() => displayRestoreErrors.AddRange(DisplayTuner.RestoreSessionRefresh(_s, _displayBackend)));
-        if (_prevScheme != null) { try { PowerPlan.Activate(_prevScheme); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevScheme = null; }
-        if (_prevOverlay != null) { try { PowerPlan.SetOverlay(_prevOverlay); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevOverlay = null; }
-        string text = $"{minutes:0} min de jogo";
-        if (_samples >= 10 && minutes >= 1)
-        {
-            // Com a gravação completa: médias exatas (todos os frames), 0,1% low e engasgos. Sem ela, a média das amostras.
-            var a = times.Count > 600 ? FrameAnalysis.Analyze(_gameName, _start, times, dropped, MemorySamplesFor(times)) : null;
-            // Driver de vídeo e build do Windows: alimentam o aviso de piora depois de uma atualização.
-            (string? Driver, string Os) env = (null, "");
-            try { env = Core.Intelligence.UpdateRegression.Fingerprint(); } catch (Exception ex) { Infrastructure.AppLog.Debug("regressão", ex); }
-            var rec = new GameSessionRecord(_start, _gameName, Math.Round(minutes, 1),
-                                            Math.Round(a?.AvgFps ?? _fpsSum / _samples, 1), Math.Round(a?.Low1Fps ?? _lowSum / _samples, 1),
-                                            _s.TurboAppliedAt is DateTime t && _start >= t,
-                                            Math.Round(a?.Low01Fps ?? 0, 1), a?.Stutters ?? 0,
-                                            env.Driver, env.Os.Length > 0 ? env.Os : null);
-            _s.Mutate(() =>
-            {
-                _s.GameSessions.Insert(0, rec);
-                if (_s.GameSessions.Count > 300) _s.GameSessions.RemoveRange(300, _s.GameSessions.Count - 300);
-            });
-            AfterSessionForTimer(rec);
-            CheckUpdateRegression(rec);
-            _s.Save();
-            text += $" · {rec.AvgFps:0} FPS médio · 1% low {rec.Low1Fps:0}" + (rec.Low01Fps > 0 ? $" · 0,1% {rec.Low01Fps:0} · {rec.Stutters} engasgo(s)" : "");
-            if (a?.Diagnosis is { Verdict: not StutterVerdict.None } diagnosis) text += " · " + diagnosis.Summary;
-        }
-        // Fora do caminho do resto: sem disco, a sessão só deixa de aparecer no Histórico.
-        Core.Benchmark.SessionRecorder? finished;
-        lock (_sessionGate) { finished = _session; _session = null; }
-        var saved = _s.Read(x => x.GameSessions.FirstOrDefault());
-        Restore(() =>
-        {
-            bool mine = saved != null && saved.Start == _start;
-            var timeline = finished?.End(times, mine ? saved!.AvgFps : 0, mine ? saved!.Low1Fps : 0, mine ? saved!.Stutters : 0);
-            finished?.Dispose();
-            _lastEnded = new EndedSession(_gameName, ProfileKey(_gameName), _start, timeline, offenders, _gameDir, netTarget);
-        });
-        if (_purges > 0) text += $" · memória em espera esvaziada {_purges}x";
-        if (restrained > 0) text += $" · {restrained} programa(s) de fundo seguraram a CPU e foram rebaixados";
-        if (displayRestoreErrors.Count > 0)
-        {
-            foreach (var err in displayRestoreErrors) Infrastructure.AppLog.Warn("modo jogo", err);
-            text += " · " + string.Join(" ", displayRestoreErrors);
-        }
-        _purges = 0;
-        string suffix = displayRestoreErrors.Count > 0 ? "" : " · Windows voltou ao normal";
-        Notify?.Invoke($"Modo Jogo encerrado · {_gameName}", text + suffix);
     }
 
     /// <summary>A sessão que acabou era a da medição do timer: conclui. Senão, se já há sessões para comparar, oferece medir.</summary>
@@ -806,9 +912,14 @@ public sealed class GameModeEngine : IDisposable
         lock (_sync) ApplySessionDisplay(done);
     }
 
+    internal void MarkSessionOpenForTest()
+    {
+        lock (_sync) _sessionActive = true;
+    }
+
     internal void EndForTest()
     {
-        lock (_sync) EndCore();
+        lock (_sync) ShutdownSessionCore(SessionShutdownReason.GameExited);
     }
 
     private static void ResetSelf()
@@ -818,56 +929,16 @@ public sealed class GameModeEngine : IDisposable
 
     public void Dispose()
     {
-        lock (_sync) DisposeCore();
-    }
-
-    private void DisposeCore()
-    {
-        _timer.Release(); // primeiro e sem depender do resto: nada abaixo pode segurar o pedido
-        StopWheaWatcher();
-        Restore(() => _wlan.RestoreBackgroundScan());
-        Restore(() =>
+        lock (_sync)
         {
-            if (_prevEppScheme is string sch && _prevEppAc is uint val)
-            {
-                Infrastructure.PowerApi.WriteAc(sch, SubProcessor, PerfEpp, val);
-                _prevEppScheme = null;
-                _prevEppAc = null;
-            }
-            else if (_s.TweakBackup.GetValueOrDefault("session.epp")?.Split('|') is [var bkSch, var bkVal] && uint.TryParse(bkVal, out uint prevEpp))
-            {
-                Infrastructure.PowerApi.WriteAc(bkSch, SubProcessor, PerfEpp, prevEpp);
-            }
-            if (_s.TweakBackup.Remove("session.epp")) _s.Save();
-        });
-        if (_captureId != 0 && _fm != null) { try { _fm.StopCapture(_captureId, out _); } catch (Exception ex) { Infrastructure.AppLog.Debug("modo jogo", ex); } _captureId = 0; }
-        lock (_sessionGate)
-        {
-            _session?.Dispose(); // o app fechando com o jogo aberto: sem arquivo pela metade
-            _session = null;
+            if (_disposed) return;
+            _disposed = true;
+            if (_sessionActive || _game != null || HasAnyPendingRecovery(_s))
+                ShutdownSessionCore(SessionShutdownReason.EngineDisposed);
+            else
+                Restore(() => _timer.Release());
+            Status = "Desligado";
         }
-        Restore(() => { _net?.Dispose(); _net = null; _lastNetLatencyMs = null; });
-        Restore(() => { _ioProbe?.Dispose(); _ioProbe = null; });
-        Restore(RestoreGameProcess); // fechar o tHg com o jogo aberto não pode deixar o disco em prioridade alta
-        Restore(() => _clients.RestoreAll());
-        Restore(() => _balancer.RestoreAll());
-        Restore(() => _eco.RestoreAll());
-        Restore(() => _cores.RestoreAll());
-        ResetSelf();
-        Restore(() => Notifications.Restore(_s));
-        Restore(() => ProcessPause.ResumeAll(_s));
-        Restore(() => GameServices.Restart(_s));
-        Restore(() =>
-        {
-            foreach (var err in DisplayTuner.RestoreSessionRefresh(_s, _displayBackend))
-                Infrastructure.AppLog.Warn("modo jogo", err);
-        });
-        if (_prevScheme != null) { try { PowerPlan.Activate(_prevScheme); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevScheme = null; }
-        if (_prevOverlay != null) { try { PowerPlan.SetOverlay(_prevOverlay); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevOverlay = null; }
-        var finished = _game;
-        _activePid = 0;
-        _game = null;
-        finished?.Dispose();
     }
 
     private int? ForegroundPid() => _probe.GetForegroundPid();
