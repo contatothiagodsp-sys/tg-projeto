@@ -45,6 +45,7 @@ public partial class MainWindow : Window
     private readonly FrameMonitor _frames;
     private readonly AppSessionContext _ctx;
     private readonly MainViewModel _vm;
+    private readonly BoostTransitionCoordinator _boost;
     private readonly Dictionary<string, Control> _pageCache = new();
     private readonly DispatcherTimer _tickTimer;
     private readonly TickGuard _tickGuard = new("janela");
@@ -107,6 +108,7 @@ public partial class MainWindow : Window
         };
         _ctx.Fans = new FanService(settings, monitor, (t, m) => ShowToast(t, m));
         _ctx.Lcd = new LcdService(settings, monitor, () => _ctx.GameMode?.Active == true, () => IsActive);
+        _boost = new BoostTransitionCoordinator(() => _settings.AutoGameMode, ApplyBoostAsync, RevertBoostAsync);
         _vm = new MainViewModel(_ctx);
         DataContext = _vm;
 
@@ -469,30 +471,33 @@ public partial class MainWindow : Window
         catch (Exception ex) { AppLog.Warn("modo jogo", ex); }
     }
 
+    private async Task ApplyBoostAsync()
+    {
+        bool laptop = GamerAudit.Power().HasBattery;
+        bool hasNv = _ctx.Gpus.Any(g => g.Vendor == "NVIDIA");
+        var report = await Task.Run(() => GamerBoostOrchestrator.Execute(
+            _settings, _ctx.Tweaks, _ctx.CpuName, laptop, hasNv, SensorMonitor.IsElevated));
+        _settings.Save();
+        await StartGameModeEngineAsync();
+        ShowToast("GAME BOOST ligado", report.Summary);
+    }
+
+    private async Task RevertBoostAsync()
+    {
+        var res = await Task.Run(() => GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks));
+        _ctx.LastBoostRevert = res;
+        _settings.AutoGameMode = false;
+        _settings.Save();
+        _ctx.GameMode?.Dispose();
+        _ctx.GameMode = null;
+        ShowToast(
+            res.PendingCount == 0 && res.Notes.Count == 0 ? "GAME BOOST desligado" : "GAME BOOST desligado (com pendências)",
+            GameBoostSession.FormatRevertSummary(res));
+    }
+
     public async Task ToggleBoostAsync()
     {
-        if (_settings.AutoGameMode)
-        {
-            var res = await Task.Run(() => GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks));
-            _ctx.LastBoostRevert = res;
-            _settings.AutoGameMode = false;
-            _settings.Save();
-            _ctx.GameMode?.Dispose();
-            _ctx.GameMode = null;
-            ShowToast(
-                res.PendingCount == 0 && res.Notes.Count == 0 ? "GAME BOOST desligado" : "GAME BOOST desligado (com pendências)",
-                GameBoostSession.FormatRevertSummary(res));
-        }
-        else
-        {
-            bool laptop = GamerAudit.Power().HasBattery;
-            bool hasNv = _ctx.Gpus.Any(g => g.Vendor == "NVIDIA");
-            var report = await Task.Run(() => GamerBoostOrchestrator.Execute(
-                _settings, _ctx.Tweaks, _ctx.CpuName, laptop, hasNv, SensorMonitor.IsElevated));
-            _settings.Save();
-            await StartGameModeEngineAsync();
-            ShowToast("GAME BOOST ligado", report.Summary);
-        }
+        await _boost.ToggleAsync();
         if (AgentClient.IsPipePresent())
             _ = Task.Run(() => AgentClient.SetGameBoostAsync(_settings.AutoGameMode));
         _ctx.RefreshDashboard();
