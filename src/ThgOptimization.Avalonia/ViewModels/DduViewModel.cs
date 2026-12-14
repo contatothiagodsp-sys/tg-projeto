@@ -16,7 +16,8 @@ public sealed record DduServices(
     Func<bool> WindowsUpdateBlocked,
     Action UnblockWindowsUpdate,
     Func<string, string, string, string, Task<bool>> Confirm,
-    Action<string, string> Toast);
+    Action<string, string> Toast,
+    Func<string, bool>? ResumeBitLocker = null);
 
 /// <summary>
 /// Remoção limpa de driver (`Otimizar › DDU`): alvo, opções, lista de pacotes, limpeza no Modo de Segurança (com
@@ -130,17 +131,15 @@ public sealed partial class DduViewModel : ObservableObject
     {
         var v = Vendor;
         var ready = await Task.Run(_svc.Readiness);
-        if (ready.BitLockerActive && !string.IsNullOrEmpty(ready.BitLockerDrive))
+        bool needsBitLockerSuspend = ready.BitLockerActive && !string.IsNullOrEmpty(ready.BitLockerDrive);
+
+        // Recolhe todas as decisões do usuário ANTES de qualquer alteração no sistema.
+        if (needsBitLockerSuspend)
         {
             if (!await _svc.Confirm("BitLocker detectado",
                     $"O drive {ready.BitLockerDrive} está protegido por BitLocker.\nSuspender a proteção apenas para o ciclo de ida e volta ao Modo de Segurança?",
                     "Suspender e continuar", "Cancelar"))
                 return;
-            if (!await Task.Run(() => _svc.SuspendBitLocker(ready.BitLockerDrive)))
-            {
-                _svc.Toast("DDU", "Não foi possível suspender o BitLocker automaticamente.");
-                return;
-            }
         }
         else if (!string.IsNullOrEmpty(ready.WarningMessage))
         {
@@ -153,9 +152,56 @@ public sealed partial class DduViewModel : ObservableObject
                 "Reiniciar e limpar", "Cancelar"))
             return;
 
+        // Preparo + agendamento como transação com compensação em caso de falha.
+        bool bitLockerSuspended = false;
+        if (needsBitLockerSuspend)
+        {
+            bitLockerSuspended = await Task.Run(() => _svc.SuspendBitLocker(ready.BitLockerDrive!));
+            if (!bitLockerSuspended)
+            {
+                Status = "Não foi possível suspender o BitLocker automaticamente.";
+                _svc.Toast("DDU", Status);
+                return;
+            }
+        }
+
         var options = Options(DduFinish.Restart);
-        string err = await Task.Run(() => _svc.ScheduleSafeMode(v, options));
-        if (!string.IsNullOrEmpty(err)) _svc.Toast("DDU", err);
+        string err;
+        try
+        {
+            err = await Task.Run(() => _svc.ScheduleSafeMode(v, options));
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Error("ddu", ex);
+            err = Infrastructure.FriendlyError.Of(ex);
+        }
+
+        if (!string.IsNullOrEmpty(err))
+        {
+            if (bitLockerSuspended)
+            {
+                bool resumed = false;
+                if (_svc.ResumeBitLocker != null)
+                {
+                    try { resumed = await Task.Run(() => _svc.ResumeBitLocker(ready.BitLockerDrive!)); }
+                    catch (Exception ex) { Infrastructure.AppLog.Warn("ddu", ex); }
+                }
+                string comp = resumed
+                    ? "A proteção do BitLocker foi reativada."
+                    : $"Atenção: o BitLocker de {ready.BitLockerDrive} ficou suspenso e precisa ser reativado.";
+                Status = $"{err} {comp}";
+                _svc.Toast("DDU", Status);
+            }
+            else
+            {
+                Status = err;
+                _svc.Toast("DDU", err);
+            }
+            return;
+        }
+
+        Status = $"Limpeza de {DduCleaner.What(v)} agendada para o Modo de Segurança. O Windows reiniciará em instantes.";
     }
 
     [RelayCommand]

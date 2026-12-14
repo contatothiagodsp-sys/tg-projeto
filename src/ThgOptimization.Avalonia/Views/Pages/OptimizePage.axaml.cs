@@ -45,7 +45,8 @@ public partial class OptimizePage : UserControl, ILazyPage
         () => DduCleaner.WindowsUpdateBlocked(ctx.Settings),
         () => DduCleaner.UnblockWindowsUpdate(ctx.Settings),
         ctx.ConfirmAsync,
-        ctx.Toast);
+        ctx.Toast,
+        DduCleaner.ResumeBitLocker);
 
     internal static ViewModels.MaintenanceServices MaintenanceFor(AppSessionContext ctx) => new(
         WindowsCleanup.Targets,

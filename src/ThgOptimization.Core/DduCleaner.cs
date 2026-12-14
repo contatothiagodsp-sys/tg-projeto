@@ -833,6 +833,13 @@ public static class DduCleaner
         return code == 0;
     }
 
+    public static bool ResumeBitLocker(string drive)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(drive, @"^[A-Za-z]:$")) return false;
+        var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("manage-bde.exe"), $"-protectors -enable {drive}", 15_000);
+        return code == 0;
+    }
+
     private const string RunOnce = @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
 
     /// <summary>
