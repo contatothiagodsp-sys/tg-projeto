@@ -501,6 +501,22 @@ public partial class OcViewModel : ObservableObject, IDisposable
         try { return f(); } catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
+    internal static (string Verdict, bool Stable, string Why) EvaluateVerifyOutcome(StressSnapshot snap, bool stoppedByUser)
+    {
+        if (snap.Verdict == StressVerdict.Failed)
+            return ("INSTÁVEL", false, "Volte um passo no ajuste e teste de novo.");
+        if (stoppedByUser || snap.Verdict == StressVerdict.Cancelled)
+            return ("CANCELADO", false, snap.StopReason ?? "Parado antes do fim.");
+        if (snap.Verdict == StressVerdict.Passed)
+            return ("ESTÁVEL", true, $"Nenhum erro em {snap.Elapsed.TotalMinutes:0} min. Para Curve Optimizer, use o PC normalmente por um dia e confira os erros recentes.");
+        string why = !snap.ThermalProtection
+            ? "Sem sensor de temperatura: resultado inconclusivo por telemetria insuficiente."
+            : !snap.WheaAvailable
+                ? "Erros de hardware (WHEA) indisponíveis ou não vigiados: resultado inconclusivo por telemetria insuficiente."
+                : snap.StopReason ?? "Teste encerrado antes de cumprir toda a duração pedida.";
+        return ("INCONCLUSIVO", false, why);
+    }
+
     private void FinishVerify()
     {
         if (!_verifying || _stress == null) return;
@@ -508,12 +524,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _wheaHandle?.Dispose();
         _wheaHandle = null;
         var snap = _stress.Snapshot();
-        bool completed = snap.StopReason?.StartsWith("Concluído", StringComparison.Ordinal) == true;
-        bool stable = !snap.Failed && completed;
-        string verdict = stable ? "ESTÁVEL" : snap.Failed ? "INSTÁVEL" : _verifyStoppedByUser ? "CANCELADO" : "INCONCLUSIVO";
-        string why = stable
-            ? $"Nenhum erro em {snap.Elapsed.TotalMinutes:0} min. Para Curve Optimizer, use o PC normalmente por um dia e confira os erros recentes."
-            : snap.Failed ? "Volte um passo no ajuste e teste de novo." : snap.StopReason ?? "Parado antes do fim.";
+        var (verdict, stable, why) = EvaluateVerifyOutcome(snap, _verifyStoppedByUser);
         // Falhou com a GPU ajustada pelo tHg: volta ao padrão na hora, sem esperar o usuário.
         if (!stable && !_verifyStoppedByUser && _gpu != null && (_currentCap != null || _gpu.PowerLimitMw() != _gpu.PowerDefaultMw()))
         {

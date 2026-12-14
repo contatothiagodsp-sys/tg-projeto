@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ThgOptimization.ViewModels;
 
 namespace ThgOptimization.Tests;
 
@@ -222,6 +223,100 @@ public class StressTesterTests
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.True(WaitUntil(() => !s.Running));
         Assert.Contains("temperatura da CPU sumiu", s.AutoStoppedReason);
+    }
+
+    [Fact]
+    public void L004_solicitacao_acima_do_teto_sem_sensor_nao_termina_aprovado()
+    {
+        var time = new TestTimeProvider();
+        using var s = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(15), cpuTemp: () => null, hardwareErrors: () => 0);
+        Assert.False(s.ThermalProtection);
+        Assert.Equal(StressTester.NoSensorMaxDuration, s.MaxDuration);
+
+        time.Advance(StressTester.NoSensorMaxDuration + TimeSpan.FromSeconds(1));
+        Assert.True(WaitUntil(() => !s.Running));
+
+        var snap = s.Snapshot();
+        Assert.False(snap.Failed);
+        Assert.Equal(StressTermination.Limited, snap.Termination);
+        Assert.Equal(StressVerdict.Inconclusive, snap.Verdict);
+        Assert.Equal(TimeSpan.FromMinutes(15), snap.EffectiveRequestedDuration);
+        Assert.DoesNotContain("APROVADO", snap.Summary());
+        Assert.StartsWith("INCONCLUSIVO", snap.Summary());
+
+        var oc = OcViewModel.EvaluateVerifyOutcome(snap, stoppedByUser: false);
+        Assert.False(oc.Stable);
+        Assert.Equal("INCONCLUSIVO", oc.Verdict);
+    }
+
+    [Fact]
+    public void L004_tempo_reduzido_sem_sensor_ou_whea_indisponivel_termina_inconclusivo_nunca_estavel()
+    {
+        var time = new TestTimeProvider();
+        // Caso 1: tempo curto (2 min) sem sensor, mesmo sem erro -> INCONCLUSIVO.
+        using (var s = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time })
+        {
+            s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(2), cpuTemp: () => null, hardwareErrors: () => 0);
+            time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+            Assert.True(WaitUntil(() => !s.Running));
+            var snap = s.Snapshot();
+            Assert.Equal(StressTermination.Limited, snap.Termination);
+            Assert.Equal(StressVerdict.Inconclusive, snap.Verdict);
+            Assert.Equal("INCONCLUSIVO", OcViewModel.EvaluateVerifyOutcome(snap, stoppedByUser: false).Verdict);
+        }
+
+        // Caso 2: WHEA não vigiado (null) com sensor ok -> INCONCLUSIVO.
+        using (var s = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time })
+        {
+            s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(5), cpuTemp: () => 60, hardwareErrors: null);
+            time.Advance(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(1));
+            Assert.True(WaitUntil(() => !s.Running));
+            var snap = s.Snapshot();
+            Assert.False(snap.WheaAvailable);
+            Assert.Equal(StressVerdict.Inconclusive, snap.Verdict);
+            Assert.Equal("INCONCLUSIVO", OcViewModel.EvaluateVerifyOutcome(snap, stoppedByUser: false).Verdict);
+        }
+
+        // Caso 3: WHEA falha durante a execução (int.MaxValue) -> INCONCLUSIVO.
+        using (var s = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time })
+        {
+            int hw = 0;
+            s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(5), cpuTemp: () => 60, hardwareErrors: () => hw);
+            hw = int.MaxValue;
+            time.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(WaitUntil(() => !s.Running));
+            var snap = s.Snapshot();
+            Assert.False(snap.WheaAvailable);
+            Assert.Equal(StressTermination.Limited, snap.Termination);
+            Assert.Equal(StressVerdict.Inconclusive, snap.Verdict);
+        }
+    }
+
+    [Fact]
+    public void L004_decisao_nao_depende_da_frase_traduzida_e_so_sessao_plena_e_estavel()
+    {
+        // Frase traduzida em inglês, mas enum Completed + telemetria completa -> ESTÁVEL.
+        var fullTranslated = new StressSnapshot(
+            false, TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(15), true,
+            100, 0, 10, 0, 0, 0, true, 68, "Completed: max duration reached.",
+            Termination: StressTermination.Completed, RequestedDuration: TimeSpan.FromMinutes(15));
+        Assert.Equal(StressVerdict.Passed, fullTranslated.Verdict);
+        Assert.StartsWith("APROVADO", fullTranslated.Summary());
+        Assert.Equal("ESTÁVEL", OcViewModel.EvaluateVerifyOutcome(fullTranslated, false).Verdict);
+
+        // Frase começando com "Concluído", mas Termination Limited -> INCONCLUSIVO.
+        var spoofedText = new StressSnapshot(
+            false, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5), false,
+            100, 0, 10, 0, 0, 0, true, null, "Concluído: frase antiga.",
+            Termination: StressTermination.Limited, RequestedDuration: TimeSpan.FromMinutes(15));
+        Assert.Equal(StressVerdict.Inconclusive, spoofedText.Verdict);
+        Assert.Equal("INCONCLUSIVO", OcViewModel.EvaluateVerifyOutcome(spoofedText, false).Verdict);
+
+        // Interrupção pelo usuário -> CANCELADO.
+        var cancelled = fullTranslated with { Elapsed = TimeSpan.FromMinutes(1), Termination = StressTermination.Cancelled, StopReason = null };
+        Assert.Equal(StressVerdict.Cancelled, cancelled.Verdict);
+        Assert.Equal("CANCELADO", OcViewModel.EvaluateVerifyOutcome(cancelled, true).Verdict);
     }
 
     private static char Sep => System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];

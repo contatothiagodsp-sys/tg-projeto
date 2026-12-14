@@ -244,12 +244,18 @@ public partial class StressViewModel : ObservableObject, IDisposable
         else if (stoppedByUser) Log("Parado pelo usuário.");
         string summary = snap.Summary();
         if (_ramValidation)
-            summary += "\n\nEXPO/XMP: " + RamTuningGuide.ValidationMessage(snap.MemoryErrors, snap.MemoryPasses, snap.Elapsed, stoppedByUser || snap.StopReason == null);
+            summary += "\n\nEXPO/XMP: " + RamTuningGuide.ValidationMessage(snap.MemoryErrors, snap.MemoryPasses, snap.Elapsed, stoppedByUser || snap.Termination != StressTermination.Completed);
         SummaryText = summary;
         StressSample[] samples;
         lock (_samples) samples = _samples.ToArray();
         ThrottleText = Cpu || Ram ? ThrottleAnalyzer.Analyze(samples).Text : "";
-        StatusText = snap.Failed ? "REPROVADO" : snap.StopReason?.StartsWith("Concluído", StringComparison.Ordinal) == true ? "APROVADO" : "Parado";
+        StatusText = snap.Verdict switch
+        {
+            StressVerdict.Failed => "REPROVADO",
+            StressVerdict.Passed => "APROVADO",
+            StressVerdict.Cancelled => "Parado",
+            _ => "INCONCLUSIVO",
+        };
         Log($"Fim · {StatusText} · {snap.TotalErrors} erro(s)");
         Running = false;
         SetReportedActive(false);
