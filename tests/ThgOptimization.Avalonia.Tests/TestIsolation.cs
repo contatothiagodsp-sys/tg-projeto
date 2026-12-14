@@ -11,10 +11,35 @@ namespace ThgOptimization.Avalonia.Tests;
 internal static class TestIsolation
 {
     internal static readonly string Folder = Path.Combine(Path.GetTempPath(), $"thg-ui-testes-{Environment.ProcessId}");
+    internal static string RealSettingsFolder { get; private set; } = "";
+    internal static bool RealFolderExistedAtStart { get; private set; }
+    internal static DateTime RealFolderLastWriteAtStart { get; private set; }
+    internal static Dictionary<string, (long Length, DateTime LastWriteUtc)> RealEntriesAtStart { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static Dictionary<string, (long Length, DateTime LastWriteUtc)> SnapshotEntries(string folder, out bool exists, out DateTime dirWrite)
+    {
+        var map = new Dictionary<string, (long Length, DateTime LastWriteUtc)>(StringComparer.OrdinalIgnoreCase);
+        exists = Directory.Exists(folder);
+        dirWrite = exists ? Directory.GetLastWriteTimeUtc(folder) : default;
+        if (!exists) return map;
+        foreach (string path in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(folder, path);
+            map[Directory.Exists(path) ? rel + Path.DirectorySeparatorChar : rel] = Directory.Exists(path)
+                ? (0, Directory.GetLastWriteTimeUtc(path))
+                : (new FileInfo(path).Length, File.GetLastWriteTimeUtc(path));
+        }
+        return map;
+    }
 
     [ModuleInitializer]
     internal static void Isolate()
     {
+        RealSettingsFolder = SecureFolder.UserPathOnly();
+        RealEntriesAtStart = SnapshotEntries(RealSettingsFolder, out bool existed, out DateTime dirWrite);
+        RealFolderExistedAtStart = existed;
+        RealFolderLastWriteAtStart = dirWrite;
+
         Directory.CreateDirectory(Folder);
         AppLog.RedirectAll(Path.Combine(Folder, "thg.log"));
         AppSettings.UseFolderForTests(Folder);

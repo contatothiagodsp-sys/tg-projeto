@@ -38,9 +38,6 @@ internal sealed record RealFolderSnapshot(bool Exists, DateTime CreationUtc, Dat
         if (!before.Exists && !after.Exists)
             return null;
 
-        if (before.LastWriteUtc != after.LastWriteUtc)
-            return $"A pasta real de configurações ({folder}) teve modificação: {before.LastWriteUtc:O} -> {after.LastWriteUtc:O}";
-
         foreach (var (rel, prev) in before.Entries)
         {
             if (!after.Entries.TryGetValue(rel, out var cur))
@@ -53,6 +50,8 @@ internal sealed record RealFolderSnapshot(bool Exists, DateTime CreationUtc, Dat
             if (!before.Entries.ContainsKey(rel))
                 return $"Entrada criada na pasta real ({folder}): {rel}";
         }
+        if (before.LastWriteUtc != after.LastWriteUtc)
+            return $"A pasta real de configurações ({folder}) teve modificação: {before.LastWriteUtc:O} -> {after.LastWriteUtc:O}";
         return null;
     }
 }
