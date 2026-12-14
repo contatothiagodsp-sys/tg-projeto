@@ -36,6 +36,7 @@ public sealed partial class TweakRow : ObservableObject
     public bool NeedsRestart => Tweak.NeedsRestart;
     public bool Advanced => Tweak.Safety == TweakSafety.Advanced;
     internal bool Recommended => TweakEligibility.IsRecommendedForDisplay(Tweak, _owner.EligibilityContext);
+    public bool HasPendingBackup => _owner.HasPendingBackup(Tweak.Id);
 
     /// <summary>Estado lido do Windows: null = ainda não lido ou não deu para ler.</summary>
     [ObservableProperty] private bool? _state;
@@ -61,6 +62,7 @@ public sealed partial class TweakRow : ObservableObject
             IsOn = state == true;
         }
         finally { _syncing = false; }
+        OnPropertyChanged(nameof(HasPendingBackup));
     }
 }
 
@@ -76,6 +78,11 @@ public sealed partial class TweaksViewModel : ObservableObject
     private bool _statesKnown, _readRunning, _rereadPending;
 
     internal TweakEligibilityContext EligibilityContext => _context;
+    internal RecoveryResult? LastRestoreResult { get; private set; }
+
+    internal bool HasPendingBackup(string tweakId) =>
+        _svc.Settings.Read(s => s.TweakBackup.Keys.Any(k =>
+            RecoveryCenter.GroupOf(k) == RecoveryCenter.Windows && WindowsTweaks.BackupMatchesTweak(k, tweakId)));
 
     public TweaksViewModel(TweaksServices services)
     {
@@ -136,9 +143,11 @@ public sealed partial class TweaksViewModel : ObservableObject
     private void Render()
     {
         int applied = _all.Count(r => r.State == true);
+        int partial = _all.Count(r => r.State != true && r.HasPendingBackup);
         int recPending = _all.Count(r => r.State != true && r.Recommended);
+        string partialNote = partial > 0 ? $" · {partial} parcial(is) com backup" : "";
         Summary = _statesKnown
-            ? $"{applied} ativo(s) de {_all.Count} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
+            ? $"{applied} ativo(s) de {_all.Count}{partialNote} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
             : $"Lendo o estado dos {_all.Count} ajustes…";
 
         string q = Search ?? "";
@@ -153,7 +162,7 @@ public sealed partial class TweaksViewModel : ObservableObject
             return Filter switch
             {
                 "rec" => r.Recommended,
-                "on" => r.State == true,
+                "on" => r.State == true || r.HasPendingBackup,
                 "adv" => !r.Recommended,
                 _ => true,
             };
@@ -253,18 +262,34 @@ public sealed partial class TweaksViewModel : ObservableObject
         try
         {
             var all = _all.Select(r => r.Tweak).ToList();
-            var failed = await Task.Run(() =>
+            var (result, extraFailed) = await Task.Run(() =>
             {
+                var beforeBackupKeys = _svc.Settings.Read(s => s.TweakBackup.Keys.ToHashSet(StringComparer.Ordinal));
+                var r = RecoveryCenter.RestoreGroup(RecoveryCenter.Windows, _svc.Settings, all);
                 var errors = new List<string>();
-                foreach (var tw in all)
-                    try { if (tw.Read() == true) tw.Restore(_svc.Settings); }
+                foreach (var tw in Enumerable.Reverse(all))
+                {
+                    if (tw.VerifyRestoredKeys != null) continue;
+                    if (beforeBackupKeys.Any(k => WindowsTweaks.BackupMatchesTweak(k, tw.Id))) continue;
+                    try
+                    {
+                        if (ReadState(tw) == true)
+                        {
+                            tw.Restore(_svc.Settings);
+                            if (ReadState(tw) == true) errors.Add(tw.Title);
+                        }
+                    }
                     catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", ex); errors.Add(tw.Title); }
+                }
                 _svc.Save();
-                return errors;
+                return (r, errors);
             });
-            _svc.Toast("Ajustes restaurados", failed.Count == 0
+            LastRestoreResult = result;
+            var allFailed = result.Failures.Concat(extraFailed).ToList();
+            _svc.Toast("Ajustes restaurados", result.AllRestored && allFailed.Count == 0
                 ? "Os ajustes revertíveis voltaram ao padrão."
-                : $"Restaurado em parte. Não foi possível desfazer: {string.Join(", ", failed)}.");
+                : WindowsTweaks.DescribeRestoreFailure(allFailed)
+                  + (result.PendingCount > 0 ? $" ({result.PendingCount} pendência(s) restante(s).)" : ""));
             await RefreshAsync();
         }
         finally { Working = false; }

@@ -656,4 +656,105 @@ public class RecoveryCenterTests
             try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public async Task L043_ajustes_and_central_share_pending_criterion_order_and_partial_restore()
+    {
+        static List<Tweak> MakeTweaks(Dictionary<string, int> reg, Dictionary<string, string> scheme, List<string> order, Func<bool> failPowerVerify) =>
+            new()
+            {
+                new Tweak
+                {
+                    Id = "power",
+                    Title = "Plano de energia",
+                    Read = () => scheme["active"] == "gaming",
+                    Restore = _ => { order.Add("power"); if (!failPowerVerify()) scheme["active"] = "balanced"; },
+                    VerifyRestoredKeys = s => scheme["active"] == s.TweakBackup.GetValueOrDefault("power")
+                        ? new[] { "power" } : Array.Empty<string>(),
+                },
+                new Tweak
+                {
+                    Id = "gamedvr",
+                    Title = "Game DVR",
+                    // Parcial: só um dos dois campos alterado -> Read() é false!
+                    Read = () => reg["gamedvr.a"] == 0 && reg["gamedvr.b"] == 0,
+                    Restore = s =>
+                    {
+                        order.Add("gamedvr");
+                        if (s.TweakBackup.ContainsKey("gamedvr.a")) reg["gamedvr.a"] = 1;
+                        if (s.TweakBackup.ContainsKey("gamedvr.b")) reg["gamedvr.b"] = 1;
+                    },
+                    VerifyRestoredKeys = s =>
+                    {
+                        var ok = new List<string>();
+                        if (s.TweakBackup.ContainsKey("gamedvr.a") && reg["gamedvr.a"] == 1) ok.Add("gamedvr.a");
+                        if (s.TweakBackup.ContainsKey("gamedvr.b") && reg["gamedvr.b"] == 1) ok.Add("gamedvr.b");
+                        return ok;
+                    },
+                },
+            };
+
+        static AppSettings SeedSettings()
+        {
+            var s = new AppSettings();
+            s.TweakBackup["power"] = "balanced";
+            s.TweakBackup["gamedvr.a"] = "1";
+            return s;
+        }
+
+        // Caso 1: gamedvr parcial + plano trocado externamente ("other"), ambos voltam na mesma ordem inversa.
+        var orderCentral = new List<string>();
+        var regCentral = new Dictionary<string, int> { ["gamedvr.a"] = 0, ["gamedvr.b"] = 1 };
+        var schemeCentral = new Dictionary<string, string> { ["active"] = "other" };
+        var sCentral = SeedSettings();
+        var resCentral = RecoveryCenter.RestoreGroup(RecoveryCenter.Windows, sCentral, MakeTweaks(regCentral, schemeCentral, orderCentral, () => false));
+
+        var orderAjustes = new List<string>();
+        var regAjustes = new Dictionary<string, int> { ["gamedvr.a"] = 0, ["gamedvr.b"] = 1 };
+        var schemeAjustes = new Dictionary<string, string> { ["active"] = "other" };
+        var sAjustes = SeedSettings();
+        var toastsAjustes = new List<string>();
+        var vm = new ThgOptimization.ViewModels.TweaksViewModel(new ThgOptimization.ViewModels.TweaksServices(
+            () => MakeTweaks(regAjustes, schemeAjustes, orderAjustes, () => false),
+            sAjustes,
+            () => { },
+            (_, _, _, _) => Task.FromResult(true),
+            (t, m) => toastsAjustes.Add(t + ": " + m),
+            () => TweakEligibilityContext.Create("AMD Ryzen 5 5600", isLaptop: false, isHybridCpu: false, isDualCcdX3d: false)));
+
+        await vm.RefreshAsync();
+        vm.Filter = "on";
+        Assert.Equal(new[] { "power", "gamedvr" }, vm.Visible.Select(r => r.Tweak.Id));
+
+        await vm.RestoreAllCommand.ExecuteAsync(null);
+
+        Assert.Equal(new[] { "gamedvr", "power" }, orderCentral);
+        Assert.Equal(orderCentral, orderAjustes);
+        Assert.True(resCentral.AllRestored);
+        Assert.Equal(1, regAjustes["gamedvr.a"]);
+        Assert.Equal("balanced", schemeAjustes["active"]);
+        Assert.Empty(sAjustes.TweakBackup);
+
+        // Caso 2: plano falha na releitura -> Central e Ajustes mantêm exatamente a mesma pendência e não afirmam sucesso.
+        var sCentralFail = SeedSettings();
+        var resCentralFail = RecoveryCenter.RestoreGroup(
+            RecoveryCenter.Windows,
+            sCentralFail,
+            MakeTweaks(new() { ["gamedvr.a"] = 0, ["gamedvr.b"] = 1 }, new() { ["active"] = "other" }, new(), () => true));
+
+        var sAjustesFail = SeedSettings();
+        var toastsFail = new List<string>();
+        var vmFail = new ThgOptimization.ViewModels.TweaksViewModel(new ThgOptimization.ViewModels.TweaksServices(
+            () => MakeTweaks(new() { ["gamedvr.a"] = 0, ["gamedvr.b"] = 1 }, new() { ["active"] = "other" }, new(), () => true),
+            sAjustesFail,
+            () => { },
+            (_, _, _, _) => Task.FromResult(true),
+            (t, m) => toastsFail.Add(t + ": " + m),
+            () => TweakEligibilityContext.Create("AMD Ryzen 5 5600", isLaptop: false, isHybridCpu: false, isDualCcdX3d: false)));
+        await vmFail.RestoreAllCommand.ExecuteAsync(null);
+
+        Assert.Equal(resCentralFail.PendingKeys, sAjustesFail.TweakBackup.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList());
+        Assert.Single(sAjustesFail.TweakBackup, kv => kv.Key == "power");
+        Assert.DoesNotContain(toastsFail, t => t.Contains("voltaram ao padrão"));
+    }
 }
