@@ -32,7 +32,8 @@ public class RecoveryCenterTests
         Assert.Equal(1, items.Single(i => i.Id == RecoveryCenter.Shield).Count);
         Assert.Equal(1, items.Single(i => i.Id == RecoveryCenter.Dns).Count);
         Assert.Equal(0, items.Single(i => i.Id == RecoveryCenter.Nvidia).Count);
-        Assert.Equal(8, items.Count);
+        Assert.Equal(0, items.Single(i => i.Id == RecoveryCenter.Qos).Count);
+        Assert.Equal(9, items.Count);
     }
 
     [Fact]
@@ -348,5 +349,96 @@ public class RecoveryCenterTests
         Assert.Empty(sA.TweakBackup);
         Assert.Empty(sB.TweakBackup);
         Assert.Equal(stateA.OrderBy(kv => kv.Key), stateB.OrderBy(kv => kv.Key));
+    }
+
+    [Fact]
+    public void L008_qos_has_own_group_saves_policy_origin_requires_reread_and_does_not_touch_dns()
+    {
+        // Grupo próprio na Central (fora do grupo Windows)
+        Assert.Equal(RecoveryCenter.Qos, RecoveryCenter.GroupOf("net.qos.nla"));
+        Assert.Equal(RecoveryCenter.Qos, RecoveryCenter.GroupOf("net.qos.pol.tHg DSCP46 cs2.exe"));
+        Assert.True(WindowsTweaks.IsOtherPageKey("net.qos.nla"));
+
+        var items = RecoveryCenter.Items(new[] { "net.dns", "net.qos.nla", "net.qos.pol.tHg DSCP46 cs2.exe" });
+        Assert.Equal(2, items.Single(i => i.Id == RecoveryCenter.Qos).Count);
+        Assert.Equal(1, items.Single(i => i.Id == RecoveryCenter.Dns).Count);
+        Assert.Equal(0, items.Single(i => i.Id == RecoveryCenter.Windows).Count);
+    }
+
+    private sealed class FakeQosStore : NetExtra.IQosStore
+    {
+        public string? Nla;
+        public readonly Dictionary<string, Dictionary<string, string>> Policies = new(StringComparer.Ordinal);
+        public string? FailDeleteOn;
+        public bool FailNlaWrite;
+        public int GpUpdateCalls;
+
+        public string? ReadNla() => Nla;
+        public void WriteNla(string? value)
+        {
+            if (FailNlaWrite) throw new UnauthorizedAccessException("negado");
+            Nla = value;
+        }
+        public IReadOnlyList<string> ListPolicyNames() => Policies.Keys.ToList();
+        public Dictionary<string, string>? ReadPolicy(string policyName) =>
+            Policies.TryGetValue(policyName, out var d) ? new Dictionary<string, string>(d, StringComparer.Ordinal) : null;
+        public void WritePolicy(string policyName, IReadOnlyDictionary<string, string> values) =>
+            Policies[policyName] = new Dictionary<string, string>(values, StringComparer.Ordinal);
+        public void DeletePolicy(string policyName)
+        {
+            if (policyName == FailDeleteOn) return; // simula remoção não confirmada na releitura
+            Policies.Remove(policyName);
+        }
+        public void RefreshGroupPolicy() => GpUpdateCalls++;
+    }
+
+    [Fact]
+    public void L008_qos_roundtrip_preserves_preexisting_policies_keeps_pending_on_failure_and_never_touches_dns()
+    {
+        var store = new FakeQosStore { Nla = null };
+        store.Policies["OutraPolitica"] = new() { ["Application Name"] = "discord.exe", ["DSCP Value"] = "18" };
+        store.Policies["tHg DSCP46 cs2.exe"] = new() { ["Application Name"] = "cs2.exe", ["DSCP Value"] = "32" };
+
+        var s = new AppSettings();
+        s.TweakBackup["net.dns"] = "Ethernet|1.1.1.1";
+
+        Assert.Equal("", NetExtra.SetQosCore(true, s, store));
+        Assert.Equal("1", store.Nla);
+        Assert.Equal("46", store.Policies["tHg DSCP46 cs2.exe"]["DSCP Value"]);
+        Assert.StartsWith("pre:", s.TweakBackup["net.qos.pol.tHg DSCP46 cs2.exe"]);
+        Assert.Equal("<ausente>", s.TweakBackup["net.qos.pol.tHg DSCP46 cod.exe"]);
+        Assert.Equal("<ausente>", s.TweakBackup["net.qos.nla"]);
+
+        // Simula falha parcial na remoção de cod.exe e na escrita de NLA.
+        store.FailDeleteOn = "tHg DSCP46 cod.exe";
+        store.FailNlaWrite = true;
+        var failed1 = NetExtra.RestoreQosCore(s, store);
+        Assert.NotEmpty(failed1);
+        Assert.True(s.TweakBackup.ContainsKey("net.qos.pol.tHg DSCP46 cod.exe"));
+        Assert.True(s.TweakBackup.ContainsKey("net.qos.nla"));
+        Assert.False(s.TweakBackup.ContainsKey("net.qos.pol.tHg DSCP46 cs2.exe")); // cs2 voltou para DSCP 32 e foi confirmado!
+        Assert.Equal("32", store.Policies["tHg DSCP46 cs2.exe"]["DSCP Value"]);
+        Assert.Equal("18", store.Policies["OutraPolitica"]["DSCP Value"]);
+        Assert.Equal("Ethernet|1.1.1.1", s.TweakBackup["net.dns"]); // DNS intacto!
+
+        // Segunda tentativa sem falha conclui as pendências e continua sem mexer no DNS.
+        store.FailDeleteOn = null;
+        store.FailNlaWrite = false;
+        var failed2 = NetExtra.RestoreQosCore(s, store);
+        Assert.Empty(failed2);
+        Assert.DoesNotContain(s.TweakBackup.Keys, k => k.StartsWith("net.qos.", StringComparison.Ordinal));
+        Assert.Null(store.Nla);
+        Assert.False(store.Policies.ContainsKey("tHg DSCP46 cod.exe"));
+        Assert.Equal("32", store.Policies["tHg DSCP46 cs2.exe"]["DSCP Value"]);
+        Assert.Equal("18", store.Policies["OutraPolitica"]["DSCP Value"]);
+        Assert.Equal("Ethernet|1.1.1.1", s.TweakBackup["net.dns"]);
+
+        // Chave QoS desconhecida na Central: mantém pendência e não mexe no DNS.
+        s.TweakBackup["net.qos.desconhecido"] = "x";
+        var qRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Qos, s);
+        Assert.False(qRes.AllRestored);
+        Assert.Equal(1, qRes.PendingCount);
+        Assert.Equal("x", s.TweakBackup["net.qos.desconhecido"]);
+        Assert.Equal("Ethernet|1.1.1.1", s.TweakBackup["net.dns"]);
     }
 }

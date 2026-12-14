@@ -25,7 +25,7 @@ public sealed record RecoveryResult(
 public static class RecoveryCenter
 {
     public const string Windows = "windows", Displays = "display", Shield = "shield", Nvidia = "nvidia", Dns = "dns",
-                        Competitive = "competitive", Cleanup = "cleanup", Oled = "oled";
+                        Qos = "qos", Competitive = "competitive", Cleanup = "cleanup", Oled = "oled";
 
     /// <summary>Grupo de uma chave de TweakBackup, ou null para as que não se desfazem por aqui.</summary>
     public static string? GroupOf(string key)
@@ -36,6 +36,7 @@ public static class RecoveryCenter
         if (key.StartsWith("sec.") || key.StartsWith("guardian.")) return Shield;
         if (key.StartsWith("nv.")) return Nvidia;
         if (key == "net.dns") return Dns;
+        if (key.StartsWith("net.qos.", StringComparison.Ordinal)) return Qos;
         if (key.StartsWith("comp.")) return Competitive;
         if (key.StartsWith("clean.")) return Cleanup;
         if (key.StartsWith("oled.")) return Oled;
@@ -50,6 +51,7 @@ public static class RecoveryCenter
         (Shield, "SHIELD (segurança)", "Proteções do Windows que o SHIELD ligou ou ajustou."),
         (Nvidia, "Perfis do driver NVIDIA", "Configurações globais e por jogo gravadas no driver."),
         (Dns, "DNS", "Servidor DNS trocado na página Rede."),
+        (Qos, "Prioridade de rede (QoS)", "Políticas DSCP 46 e configuração NLA criadas na página Rede."),
         (Cleanup, "Limpeza do Windows", "Serviços e recursos desligados pela Limpeza."),
         (Oled, "Proteção de tela OLED", "Barra de tarefas escondida e desligamento da tela."),
     };
@@ -135,6 +137,9 @@ public static class RecoveryCenter
                     if (r.Length > 0 && !r.StartsWith("O DNS não foi alterado")) failed.Add(r);
                     break;
                 }
+                case Qos:
+                    failed.AddRange(NetExtra.RestoreQos(s));
+                    break;
                 case Oled:
                     failed.AddRange(DisplayExtras.RestoreOledConfirmed(s));
                     break;
@@ -166,6 +171,7 @@ public static class RecoveryCenter
                 Shield => SecurityAudit.IsKnownBackupKey(k),
                 Nvidia => k.StartsWith("nv.", StringComparison.Ordinal),
                 Dns => k == "net.dns",
+                Qos => NetExtra.IsKnownQosBackupKey(k),
                 Oled => k is "oled.autohide" or "oled.screenoff",
                 _ => false,
             };

@@ -239,6 +239,86 @@ public static class NetExtra
         "cs2.exe", "VALORANT-Win64-Shipping.exe", "League of Legends.exe", "FC26.exe", "cod.exe", "FortniteClient-Win64-Shipping.exe", "r5apex.exe",
     };
 
+    internal interface IQosStore
+    {
+        string? ReadNla();
+        void WriteNla(string? value);
+        IReadOnlyList<string> ListPolicyNames();
+        Dictionary<string, string>? ReadPolicy(string policyName);
+        void WritePolicy(string policyName, IReadOnlyDictionary<string, string> values);
+        void DeletePolicy(string policyName);
+        void RefreshGroupPolicy();
+    }
+
+    private sealed class RegistryQosStore : IQosStore
+    {
+        public static readonly RegistryQosStore Instance = new();
+
+        public string? ReadNla()
+        {
+            using var t = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(QosTcpip, writable: false);
+            return t?.GetValue(QosNla) as string;
+        }
+
+        public void WriteNla(string? value)
+        {
+            using var t = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(QosTcpip);
+            if (value == null) t.DeleteValue(QosNla, false);
+            else t.SetValue(QosNla, value, Microsoft.Win32.RegistryValueKind.String);
+        }
+
+        public IReadOnlyList<string> ListPolicyNames()
+        {
+            using var pol = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(QosPolicies, writable: false);
+            return pol?.GetSubKeyNames() ?? Array.Empty<string>();
+        }
+
+        public Dictionary<string, string>? ReadPolicy(string policyName)
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"{QosPolicies}\{policyName}", writable: false);
+            if (k == null) return null;
+            var d = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var name in k.GetValueNames())
+                if (k.GetValue(name) is { } v)
+                    d[name] = v.ToString() ?? "";
+            return d;
+        }
+
+        public void WritePolicy(string policyName, IReadOnlyDictionary<string, string> values)
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.CreateSubKey($@"{QosPolicies}\{policyName}");
+            foreach (var existing in k.GetValueNames())
+                if (!values.ContainsKey(existing))
+                    k.DeleteValue(existing, false);
+            foreach (var (n, v) in values)
+                k.SetValue(n, v, Microsoft.Win32.RegistryValueKind.String);
+        }
+
+        public void DeletePolicy(string policyName)
+        {
+            using var pol = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(QosPolicies, writable: true);
+            pol?.DeleteSubKeyTree(policyName, false);
+        }
+
+        public void RefreshGroupPolicy()
+        {
+            string gpupdate = Infrastructure.ProcessRunner.SystemTool("gpupdate.exe");
+            if (System.IO.File.Exists(gpupdate))
+                SecurityAudit.Run(gpupdate, "/target:computer /force", 90_000);
+        }
+    }
+
+    internal static bool IsKnownQosBackupKey(string key) =>
+        key == "net.qos.nla"
+        || (key.StartsWith("net.qos.pol.", StringComparison.Ordinal)
+            && IsSafeQosPolicyName(key["net.qos.pol.".Length..]));
+
+    private static bool IsSafeQosPolicyName(string name) =>
+        name.StartsWith(QosPrefix, StringComparison.Ordinal)
+        && name.Length > QosPrefix.Length
+        && name.IndexOfAny(['\\', '/', '\0']) < 0
+        && !name.Contains("..", StringComparison.Ordinal);
+
     /// <summary>Todas as políticas do tHg existem com DSCP 46?</summary>
     public static bool QosEnabled()
     {
@@ -256,52 +336,226 @@ public static class NetExtra
     /// <summary>
     /// Cria (ou remove) uma política de QoS por jogo que marca todo o tráfego dele com DSCP 46 (Expedited Forwarding), a
     /// mesma do gpedit "QoS baseada em política". Fora de domínio o Windows só aplica com "Do not use NLA" = 1, que fica com
-    /// o valor de antes guardado ("net.qos.nla"). Devolve "" ou o motivo.
+    /// o valor de antes guardado ("net.qos.nla") junto com a origem das políticas alteradas ("net.qos.pol.*"). Devolve "" ou o motivo.
     /// </summary>
-    public static string SetQos(bool on, AppSettings st)
+    public static string SetQos(bool on, AppSettings st) => SetQosCore(on, st, RegistryQosStore.Instance);
+
+    internal static string SetQosCore(bool on, AppSettings st, IQosStore store)
     {
-        var lm = Microsoft.Win32.Registry.LocalMachine;
         try
         {
             if (on)
             {
-                using (var t = lm.CreateSubKey(QosTcpip))
-                {
-                    if (!st.TweakBackup.ContainsKey("net.qos.nla")) { st.TweakBackup["net.qos.nla"] = t.GetValue(QosNla) as string ?? "<ausente>"; st.Save(); }
-                    t.SetValue(QosNla, "1", Microsoft.Win32.RegistryValueKind.String);
-                }
+                if (!st.TweakBackup.ContainsKey("net.qos.nla"))
+                    st.TweakBackup["net.qos.nla"] = store.ReadNla() ?? "<ausente>";
                 foreach (var exe in QosGames)
                 {
-                    using var k = lm.CreateSubKey($@"{QosPolicies}\{QosPrefix}{exe}");
-                    foreach (var (n, v) in new[]
-                             {
-                                 ("Version", "1.0"), ("Application Name", exe), ("Protocol", "*"), ("Local Port", "*"), ("Local IP", "*"),
-                                 ("Local IP Prefix Length", "*"), ("Remote Port", "*"), ("Remote IP", "*"), ("Remote IP Prefix Length", "*"),
-                                 ("DSCP Value", "46"), ("Throttle Rate", "-1"),
-                             })
-                        k.SetValue(n, v, Microsoft.Win32.RegistryValueKind.String);
+                    string polName = $"{QosPrefix}{exe}";
+                    string bk = $"net.qos.pol.{polName}";
+                    if (!st.TweakBackup.ContainsKey(bk))
+                    {
+                        var existing = store.ReadPolicy(polName);
+                        st.TweakBackup[bk] = existing == null
+                            ? "<ausente>"
+                            : "pre:" + System.Text.Json.JsonSerializer.Serialize(existing);
+                    }
+                }
+                st.Save();
+
+                store.WriteNla("1");
+                foreach (var exe in QosGames)
+                {
+                    var values = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["Version"] = "1.0",
+                        ["Application Name"] = exe,
+                        ["Protocol"] = "*",
+                        ["Local Port"] = "*",
+                        ["Local IP"] = "*",
+                        ["Local IP Prefix Length"] = "*",
+                        ["Remote Port"] = "*",
+                        ["Remote IP"] = "*",
+                        ["Remote IP Prefix Length"] = "*",
+                        ["DSCP Value"] = "46",
+                        ["Throttle Rate"] = "-1",
+                    };
+                    store.WritePolicy($"{QosPrefix}{exe}", values);
+                }
+                store.RefreshGroupPolicy();
+                return "";
+            }
+            var errors = RestoreQosCore(st, store);
+            return string.Join("; ", errors);
+        }
+        catch (Exception ex) { return ex.Message; }
+    }
+
+    internal static IReadOnlyList<string> RestoreQos(AppSettings st) => RestoreQosCore(st, RegistryQosStore.Instance);
+
+    internal static IReadOnlyList<string> RestoreQosCore(AppSettings st, IQosStore store)
+    {
+        var failed = new List<string>();
+        bool changed = false;
+        bool attemptedWrite = false;
+
+        var polKeys = st.TweakBackup.Keys
+            .Where(k => k.StartsWith("net.qos.pol.", StringComparison.Ordinal))
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var bk in polKeys)
+        {
+            string polName = bk["net.qos.pol.".Length..];
+            if (!IsSafeQosPolicyName(polName))
+            {
+                failed.Add($"Política QoS inválida: {polName}");
+                continue;
+            }
+
+            string? prev = st.TweakBackup.GetValueOrDefault(bk);
+            try
+            {
+                var cur = store.ReadPolicy(polName);
+                if (prev == "<ausente>")
+                {
+                    if (cur == null)
+                    {
+                        st.TweakBackup.Remove(bk);
+                        changed = true;
+                        continue;
+                    }
+                    if (!IsThgDscpPolicy(cur))
+                    {
+                        failed.Add($"Política {polName} foi modificada fora do tHg e foi preservada.");
+                        continue;
+                    }
+                    attemptedWrite = true;
+                    store.DeletePolicy(polName);
+                    if (store.ReadPolicy(polName) == null)
+                    {
+                        st.TweakBackup.Remove(bk);
+                        changed = true;
+                    }
+                    else
+                    {
+                        failed.Add($"Não foi possível confirmar a remoção da política {polName}.");
+                    }
+                }
+                else if (prev != null && prev.StartsWith("pre:", StringComparison.Ordinal))
+                {
+                    var orig = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(prev["pre:".Length..]);
+                    if (orig == null)
+                    {
+                        failed.Add($"Cópia inválida da política {polName}.");
+                        continue;
+                    }
+                    if (cur != null && !IsThgDscpPolicy(cur) && !PoliciesEqual(cur, orig))
+                    {
+                        failed.Add($"Política {polName} foi modificada fora do tHg e foi preservada.");
+                        continue;
+                    }
+                    attemptedWrite = true;
+                    store.WritePolicy(polName, orig);
+                    var reread = store.ReadPolicy(polName);
+                    if (PoliciesEqual(reread, orig))
+                    {
+                        st.TweakBackup.Remove(bk);
+                        changed = true;
+                    }
+                    else
+                    {
+                        failed.Add($"Não foi possível confirmar a restauração da política {polName}.");
+                    }
+                }
+                else
+                {
+                    failed.Add($"Cópia inválida da política {polName}.");
                 }
             }
-            else
+            catch (Exception ex)
             {
-                using (var pol = lm.OpenSubKey(QosPolicies, writable: true))
-                    if (pol != null)
-                        foreach (var name in pol.GetSubKeyNames().Where(n => n.StartsWith(QosPrefix, StringComparison.Ordinal)))
-                            pol.DeleteSubKeyTree(name, false);
-                if (st.TweakBackup.GetValueOrDefault("net.qos.nla") is string prev)
+                Infrastructure.AppLog.Warn("rede", $"Restaurar QoS ({polName}): {ex.Message}");
+                failed.Add($"{polName}: {ex.Message}");
+            }
+        }
+
+        // Compatibilidade com backups anteriores à 4.0 que só guardavam "net.qos.nla":
+        // só remove políticas que correspondem exatamente à assinatura criada pelo tHg.
+        if (polKeys.Count == 0 && st.TweakBackup.ContainsKey("net.qos.nla"))
+        {
+            foreach (var polName in store.ListPolicyNames().Where(n => IsSafeQosPolicyName(n)).ToList())
+            {
+                try
                 {
-                    using var t = lm.CreateSubKey(QosTcpip);
-                    if (prev == "<ausente>") t.DeleteValue(QosNla, false);
-                    else t.SetValue(QosNla, prev, Microsoft.Win32.RegistryValueKind.String);
-                    st.TweakBackup.Remove("net.qos.nla");
-                    st.Save();
+                    var cur = store.ReadPolicy(polName);
+                    if (cur != null && IsThgDscpPolicy(cur) && QosGames.Any(g => polName == QosPrefix + g))
+                    {
+                        attemptedWrite = true;
+                        store.DeletePolicy(polName);
+                        if (store.ReadPolicy(polName) != null)
+                            failed.Add($"Não foi possível confirmar a remoção da política {polName}.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Infrastructure.AppLog.Warn("rede", $"Restaurar QoS legado ({polName}): {ex.Message}");
+                    failed.Add($"{polName}: {ex.Message}");
                 }
             }
         }
-        catch (Exception ex) { return ex.Message; }
-        string gpupdate = Infrastructure.ProcessRunner.SystemTool("gpupdate.exe");
-        if (System.IO.File.Exists(gpupdate))
-            SecurityAudit.Run(gpupdate, "/target:computer /force", 90_000);
-        return "";
+
+        if (st.TweakBackup.TryGetValue("net.qos.nla", out var prevNla))
+        {
+            try
+            {
+                string? targetNla = prevNla is null or "<ausente>" ? null : prevNla;
+                attemptedWrite = true;
+                store.WriteNla(targetNla);
+                string? rereadNla = store.ReadNla();
+                if (string.Equals(rereadNla, targetNla, StringComparison.Ordinal))
+                {
+                    st.TweakBackup.Remove("net.qos.nla");
+                    changed = true;
+                }
+                else
+                {
+                    failed.Add("Não foi possível confirmar a restauração de Do not use NLA (QoS).");
+                }
+            }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("rede", $"Restaurar QoS NLA: {ex.Message}");
+                failed.Add($"NLA QoS: {ex.Message}");
+            }
+        }
+
+        foreach (var unknown in st.TweakBackup.Keys
+            .Where(k => k.StartsWith("net.qos.", StringComparison.Ordinal) && !IsKnownQosBackupKey(k))
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList())
+        {
+            failed.Add($"Sem restaurador disponível para: {unknown}");
+        }
+
+        if (changed) st.Save();
+        if (attemptedWrite)
+            try { store.RefreshGroupPolicy(); } catch (Exception ex) { Infrastructure.AppLog.Warn("rede", $"gpupdate QoS: {ex.Message}"); }
+
+        return failed;
+    }
+
+    private static bool IsThgDscpPolicy(IReadOnlyDictionary<string, string> policy) =>
+        policy.GetValueOrDefault("DSCP Value") == "46"
+        && policy.TryGetValue("Application Name", out var app)
+        && !string.IsNullOrWhiteSpace(app);
+
+    private static bool PoliciesEqual(IReadOnlyDictionary<string, string>? a, IReadOnlyDictionary<string, string>? b)
+    {
+        if (a == null || b == null) return a == null && b == null;
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+            if (!b.TryGetValue(k, out var bv) || !string.Equals(v, bv, StringComparison.Ordinal))
+                return false;
+        return true;
     }
 }
