@@ -181,36 +181,108 @@ public static class NetExtra
         return "";
     }
 
-    public static string RestoreDns(AppSettings st)
+    internal interface IDnsStore
+    {
+        string? SetDhcp(string nicName);
+        string? SetStatic(string nicName, IReadOnlyList<string> addresses);
+        void Flush();
+        (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName);
+    }
+
+    private sealed class RegistryDnsStore : IDnsStore
+    {
+        public static readonly RegistryDnsStore Instance = new();
+
+        public string? SetDhcp(string nicName)
+        {
+            string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
+            var (c, o) = SecurityAudit.Run(netsh, $"interface ipv4 set dnsservers name=\"{nicName}\" source=dhcp", 20_000);
+            return c == 0 ? null : (string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim());
+        }
+
+        public string? SetStatic(string nicName, IReadOnlyList<string> addresses)
+        {
+            string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
+            for (int i = 0; i < addresses.Count; i++)
+            {
+                var (c, o) = SecurityAudit.Run(netsh, i == 0
+                    ? $"interface ipv4 set dnsservers name=\"{nicName}\" source=static address={addresses[0]} register=primary validate=no"
+                    : $"interface ipv4 add dnsservers name=\"{nicName}\" address={addresses[i]} index={i + 1} validate=no", 20_000);
+                if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
+            }
+            return null;
+        }
+
+        public void Flush()
+        {
+            if (!Infrastructure.NetworkUtil.FlushDns())
+                SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
+        }
+
+        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName)
+        {
+            var nic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => string.Equals(n.Name, nicName, StringComparison.OrdinalIgnoreCase));
+            if (nic == null) return (false, false, Array.Empty<string>());
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{nic.Id}");
+            string ns = (k?.GetValue("NameServer") as string ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(ns))
+                return (true, true, Array.Empty<string>());
+            var addrs = ns.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => IPAddress.TryParse(s, out var ip) ? ip.ToString() : s)
+                .ToList();
+            return (true, false, addrs);
+        }
+    }
+
+    public static string RestoreDns(AppSettings st) => RestoreDnsCore(st, RegistryDnsStore.Instance);
+
+    internal static string RestoreDnsCore(AppSettings st, IDnsStore store)
     {
         if (st.TweakBackup.GetValueOrDefault("net.dns") is not string prev) return "O DNS não foi alterado pelo tHg.";
         var parts = prev.Split('|', 2);
         string name = parts[0], how = parts.Length > 1 ? parts[1] : "dhcp";
         // Valores vindos do settings.json: nome de adaptador seguro e só endereços IP de verdade.
         if (!IsSafeNicName(name)) return "Cópia do DNS inválida.";
-        if (how != "dhcp" && how.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(a => !IPAddress.TryParse(a, out _))) return "Cópia do DNS inválida.";
-        string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
+        if (how != "dhcp" && how.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(a => !IPAddress.TryParse(a, out _)))
+            return "Cópia do DNS inválida.";
+
         if (how == "dhcp")
         {
-            var (c, o) = SecurityAudit.Run(netsh, $"interface ipv4 set dnsservers name=\"{name}\" source=dhcp", 20_000);
-            if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
+            if (store.SetDhcp(name) is string err) return err;
+            store.Flush();
+            var reread = store.ReadDns(name);
+            if (!reread.Found || !reread.Automatic)
+                return $"Releitura não confirmou DNS automático em {name}.";
         }
         else
         {
-            var list = how.Split(',', StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < list.Length; i++)
-            {
-                var (c, o) = SecurityAudit.Run(netsh, i == 0
-                    ? $"interface ipv4 set dnsservers name=\"{name}\" source=static address={list[0]} register=primary validate=no"
-                    : $"interface ipv4 add dnsservers name=\"{name}\" address={list[i]} index={i + 1} validate=no", 20_000);
-                if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
-            }
+            var list = how.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(a => IPAddress.Parse(a).ToString())
+                .ToArray();
+            if (list.Length == 0) return "Cópia do DNS inválida.";
+            if (store.SetStatic(name, list) is string err) return err;
+            store.Flush();
+            var reread = store.ReadDns(name);
+            if (!reread.Found || reread.Automatic || !DnsListsEqual(reread.Addresses, list))
+                return $"Releitura não confirmou DNS restaurado em {name}.";
         }
-        if (!Infrastructure.NetworkUtil.FlushDns())
-            SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
+
         st.TweakBackup.Remove("net.dns");
         st.Save();
         return "";
+    }
+
+    private static bool DnsListsEqual(IReadOnlyList<string> actual, IReadOnlyList<string> expected)
+    {
+        if (actual.Count != expected.Count) return false;
+        for (int i = 0; i < expected.Count; i++)
+        {
+            string aNorm = IPAddress.TryParse(actual[i], out var aIp) ? aIp.ToString() : actual[i];
+            if (!string.Equals(aNorm, expected[i], StringComparison.Ordinal))
+                return false;
+        }
+        return true;
     }
 
     private static bool IsSafeNicName(string? name) =>

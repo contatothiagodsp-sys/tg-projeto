@@ -559,4 +559,45 @@ public class RecoveryCenterTests
         public void Save() { if (FailSave) throw new InvalidOperationException("SaveSettings falhou"); }
         public void Dispose() { }
     }
+
+    [Fact]
+    public void Dns_restore_requires_reread_confirmation_and_conserves_key_on_mismatch()
+    {
+        var store = new FakeDnsStore();
+        var s = new AppSettings();
+        s.TweakBackup["net.dns"] = "Ethernet|1.1.1.1,1.0.0.1";
+
+        // Caso 1: netsh retorna sucesso, mas releitura só mostra o primário (secundário não aplicou).
+        store.ReadResult = (true, false, new[] { "1.1.1.1" });
+        string err1 = NetExtra.RestoreDnsCore(s, store);
+        Assert.NotEmpty(err1);
+        Assert.Equal("Ethernet|1.1.1.1,1.0.0.1", s.TweakBackup["net.dns"]);
+
+        // Caso 2: releitura confirma lista completa -> remove net.dns.
+        store.ReadResult = (true, false, new[] { "1.1.1.1", "1.0.0.1" });
+        string err2 = NetExtra.RestoreDnsCore(s, store);
+        Assert.Equal("", err2);
+        Assert.False(s.TweakBackup.ContainsKey("net.dns"));
+
+        // Caso 3: DHCP não confirmado (ainda estático ou adaptador ausente) -> conserva net.dns.
+        s.TweakBackup["net.dns"] = "Ethernet|dhcp";
+        store.ReadResult = (true, false, new[] { "8.8.8.8" });
+        string err3 = NetExtra.RestoreDnsCore(s, store);
+        Assert.NotEmpty(err3);
+        Assert.Equal("Ethernet|dhcp", s.TweakBackup["net.dns"]);
+
+        store.ReadResult = (true, true, Array.Empty<string>());
+        string err4 = NetExtra.RestoreDnsCore(s, store);
+        Assert.Equal("", err4);
+        Assert.False(s.TweakBackup.ContainsKey("net.dns"));
+    }
+
+    private sealed class FakeDnsStore : NetExtra.IDnsStore
+    {
+        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadResult;
+        public string? SetDhcp(string nicName) => null;
+        public string? SetStatic(string nicName, IReadOnlyList<string> addresses) => null;
+        public void Flush() { }
+        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName) => ReadResult;
+    }
 }
