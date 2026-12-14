@@ -49,6 +49,8 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private readonly IGpuTuningInfo? _gpu;
     private readonly TimeProvider _time;
     private readonly OcConfirmationSession _confirmSession;
+    private readonly object _verifyGate = new();
+    private readonly object _vramGate = new();
     private List<(string Label, uint? Cap)> _caps = new();
     private uint? _currentCap;
     private StressTester? _stress;
@@ -56,6 +58,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private bool _verifying, _verifyStoppedByUser, _verifyReportedActive, _verifyTestedGpu;
     private string _verifyLabel = "";
     private GpuWorkerClient? _vram;
+    private ITimer? _vramTimer;
     private DateTime _vramUntil;
     private IOverclockProvider? _offset;
     private OcRollbackWatchdog? _offsetWatch;
@@ -480,34 +483,59 @@ public partial class OcViewModel : ObservableObject, IDisposable
     // ------------------------------------------------------------ verificador de estabilidade
 
     [RelayCommand]
-    private void Verify()
+    private async Task Verify()
     {
-        if (VerifyRunning) { _verifyStoppedByUser = true; _stress?.Stop(); FinishVerify(); return; }
+        if (VerifyRunning)
+        {
+            StressTester? runningStress;
+            lock (_verifyGate)
+            {
+                if (!_verifying) return;
+                runningStress = _stress;
+                if (runningStress?.State == StressRunState.Running)
+                    _verifyStoppedByUser = true;
+            }
+            if (runningStress != null)
+            {
+                var snap = await runningStress.StopAsync().ConfigureAwait(false);
+                FinishVerifyOnce(snap);
+            }
+            return;
+        }
         if (!Idle) return;
         bool cpu = TargetIndex != 1, gpu = TargetIndex != 0;
         var duration = Durations[Math.Clamp(DurationIndex, 0, Durations.Length - 1)];
         _verifyLabel = Label.Trim().Length > 0 ? Label.Trim() : "sem descrição";
         var (count, handle) = _svc.Whea();
-        _wheaHandle = handle;
+        var stress = _svc.NewStress();
+        lock (_verifyGate)
+        {
+            _wheaHandle = handle;
+            _stress = stress;
+            _verifying = true;
+            _verifyStoppedByUser = false;
+            _verifyTestedGpu = gpu;
+        }
+        stress.RunCompleted += OnVerifyRunCompleted;
         IStressLoad? load = gpu ? _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Burn, 1920, 1080, Msaa: 4, Shells: 128, Iterations: 48,
                                                                       Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName())) : null;
-        _stress = _svc.NewStress();
-        _stress.Start(cpu, ram: cpu, 0.6, duration, _svc.Sensors.CpuTemp, gpu ? _svc.Sensors.GpuTemp : null, count, load,
-                      _svc.Sensors.CpuTempSample, gpu ? _svc.Sensors.GpuTempSample : null);
-        _verifying = true;
-        _verifyStoppedByUser = false;
-        _verifyTestedGpu = gpu;
+        stress.Start(cpu, ram: cpu, 0.6, duration, _svc.Sensors.CpuTemp, gpu ? _svc.Sensors.GpuTemp : null, count, load,
+                     _svc.Sensors.CpuTempSample, gpu ? _svc.Sensors.GpuTempSample : null);
         SetVerifyReportedActive(true);
         VerifyRunning = true;
         VerdictText = "";
         VerifyStatus = $"Stress {TargetLabels[TargetIndex]} por {duration.TotalMinutes:0} min…";
     }
 
+    private void OnVerifyRunCompleted(StressSnapshot snap) => FinishVerifyOnce(snap);
+
     private void TickVerify()
     {
-        if (_stress == null) return;
-        if (_stress.Running) { VerifyStatus = _stress.Snapshot().LiveLine(Read(_svc.Sensors.CpuTemp), Read(_svc.Sensors.CpuPower)); return; }
-        FinishVerify();
+        StressTester? stress;
+        lock (_verifyGate) stress = _stress;
+        if (stress == null) return;
+        if (stress.Running) { VerifyStatus = stress.Snapshot().LiveLine(Read(_svc.Sensors.CpuTemp), Read(_svc.Sensors.CpuPower)); return; }
+        if (stress.State == StressRunState.Idle) FinishVerifyOnce(stress.Snapshot());
     }
 
     private static double? Read(Func<double?> f)
@@ -531,18 +559,27 @@ public partial class OcViewModel : ObservableObject, IDisposable
         return ("INCONCLUSIVO", false, why);
     }
 
-    private void FinishVerify()
+    private void FinishVerifyOnce(StressSnapshot snap)
     {
-        if (!_verifying || _stress == null) return;
-        _verifying = false;
-        _wheaHandle?.Dispose();
-        _wheaHandle = null;
-        var snap = _stress.Snapshot();
-        var (verdict, stable, why) = EvaluateVerifyOutcome(snap, _verifyStoppedByUser);
+        StressTester? stress;
+        IDisposable? whea;
+        bool stoppedByUser;
+        lock (_verifyGate)
+        {
+            if (!_verifying) return;
+            _verifying = false;
+            stress = _stress;
+            whea = _wheaHandle;
+            _wheaHandle = null;
+            stoppedByUser = _verifyStoppedByUser;
+        }
+        if (stress != null) stress.RunCompleted -= OnVerifyRunCompleted;
+        whea?.Dispose();
+        var (verdict, stable, why) = EvaluateVerifyOutcome(snap, stoppedByUser);
         // Só desfaz ajuste da GPU quando a sessão gerida pelo tHg alterou esta placa (ou há transação pendente).
         bool hasPending = _confirmSession.HasPending;
         bool managedOnThisGpu = _managedGpu is { } managed && string.Equals(managed.HardwareId, HardwareId, StringComparison.Ordinal);
-        bool shouldRevertGpu = !stable && !_verifyStoppedByUser && _gpu != null &&
+        bool shouldRevertGpu = !stable && !stoppedByUser && _gpu != null &&
                                (hasPending || (managedOnThisGpu && (_verifyTestedGpu || snap.GpuErrors > 0)));
         if (shouldRevertGpu)
         {
@@ -564,14 +601,14 @@ public partial class OcViewModel : ObservableObject, IDisposable
             }
             UpdateState();
         }
-        else if (!stable && !_verifyStoppedByUser && _gpu != null && !managedOnThisGpu && !hasPending)
+        else if (!stable && !stoppedByUser && _gpu != null && !managedOnThisGpu && !hasPending)
         {
             if (_gpu.PowerLimitMw() is uint cur && _gpu.PowerDefaultMw() is uint def && cur != def)
                 why += " Aviso: o ajuste de GPU feito fora do tHg foi mantido e deve ser conferido no programa que o aplicou.";
         }
         VerdictText = $"{verdict} · {_verifyLabel}\n{why}\n\n{snap.Summary()}";
         VerifyStatus = $"Concluído em {snap.Elapsed:mm\\:ss}.";
-        if (!_verifyStoppedByUser)
+        if (!stoppedByUser)
         {
             var record = new BenchRecord(DateTime.Now, "oc", stable ? 1.0 : 0.15, $"{(stable ? "estável" : verdict)} · {_verifyLabel} · {TargetLabels[TargetIndex]}");
             _settings.Mutate(() => _settings.BenchRecords.Insert(0, record));
@@ -603,27 +640,53 @@ public partial class OcViewModel : ObservableObject, IDisposable
         if (VramRunning) { _vram?.Stop(); FinishVram("Parado pelo usuário."); return; }
         if (!Idle) return;
         var duration = VramDurations[Math.Clamp(VramDurationIndex, 0, VramDurations.Length - 1)];
-        _vram = _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Vram, Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName(), VramPercent: 70));
-        _vramUntil = Now() + duration + TimeSpan.FromSeconds(30);
-        _vram.Start();
+        var vram = _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Vram, Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName(), VramPercent: 70));
+        lock (_vramGate)
+        {
+            _vram = vram;
+            _vramUntil = Now() + duration + TimeSpan.FromSeconds(30);
+            _vramTimer?.Dispose();
+            _vramTimer = _time.CreateTimer(_ =>
+            {
+                GpuWorkerClient? cur;
+                lock (_vramGate) cur = _vram;
+                if (cur != null && Now() > _vramUntil)
+                {
+                    cur.Stop();
+                    FinishVram("O teste passou do tempo sem responder.");
+                }
+            }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        }
+        vram.Start();
+        _ = vram.Completion.ContinueWith(_ => FinishVram(null), TaskScheduler.Default);
         VramRunning = true;
         VramText = "Reservando a memória de vídeo…";
     }
 
     private void TickVram()
     {
-        if (_vram == null) return;
-        if (_vram.Failure != null || _vram.Completion.IsCompleted) { FinishVram(null); return; }
-        if (Now() > _vramUntil) { _vram.Stop(); FinishVram("O teste passou do tempo sem responder."); return; }
-        VramText = _vram.TestedGb > 0
-            ? $"{_vram.TestedGb:0.0} GB em teste · {_vram.Progress:P0} · {_vram.Errors} erro(s)"
+        GpuWorkerClient? v;
+        lock (_vramGate) v = _vram;
+        if (v == null) return;
+        if (v.Failure != null || v.Completion.IsCompleted) { FinishVram(null); return; }
+        if (Now() > _vramUntil) { v.Stop(); FinishVram("O teste passou do tempo sem responder."); return; }
+        VramText = v.TestedGb > 0
+            ? $"{v.TestedGb:0.0} GB em teste · {v.Progress:P0} · {v.Errors} erro(s)"
             : "Reservando a memória de vídeo…";
     }
 
     private void FinishVram(string? stopped)
     {
-        var v = _vram;
-        _vram = null;
+        GpuWorkerClient? v;
+        ITimer? timer;
+        lock (_vramGate)
+        {
+            v = _vram;
+            timer = _vramTimer;
+            _vram = null;
+            _vramTimer = null;
+        }
+        timer?.Dispose();
         VramRunning = false;
         if (v == null) return;
         string gb = v.TestedGb > 0 ? $"{v.TestedGb:0.0} GB" : "a memória";
@@ -679,9 +742,32 @@ public partial class OcViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
-        if (_verifying) { _verifyStoppedByUser = true; _stress?.Stop(); FinishVerify(); }
-        _vram?.Stop();
-        _vram?.Dispose();
+        StressTester? stress;
+        bool verifying;
+        lock (_verifyGate)
+        {
+            verifying = _verifying;
+            stress = _stress;
+            if (verifying && stress?.State == StressRunState.Running)
+                _verifyStoppedByUser = true;
+        }
+        if (verifying && stress != null)
+        {
+            var snap = stress.StopAsync().GetAwaiter().GetResult();
+            FinishVerifyOnce(snap);
+        }
+        GpuWorkerClient? vram;
+        ITimer? vramTimer;
+        lock (_vramGate)
+        {
+            vram = _vram;
+            vramTimer = _vramTimer;
+            _vram = null;
+            _vramTimer = null;
+        }
+        vramTimer?.Dispose();
+        vram?.Stop();
+        vram?.Dispose();
         _offsetWatch?.Dispose();
         _offsetWhea?.Dispose();
         _wheaHandle?.Dispose();

@@ -936,4 +936,129 @@ public sealed class AvaloniaUiTests
         Assert.False(vm.Running);
         Assert.False(stressActiveInCtx);
     }
+
+    private sealed class CountingDisposable : IDisposable
+    {
+        public int DisposeCount;
+        public void Dispose() => Interlocked.Increment(ref DisposeCount);
+    }
+
+    [AvaloniaFact]
+    public async Task L014_verificacao_e_coletor_finalizam_sem_depender_de_navegacao()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FakeOcGpu();
+        var whea = new CountingDisposable();
+        using var verifyTester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        using var monitor = new SensorMonitor(enableStorage: false, enableMotherboard: false, timeProvider: time);
+        monitor.RecordSyntheticSummaryForTests(60f, 55f);
+
+        int sensorReadsAfterStop = 0;
+        bool verifyFinished = false;
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(time);
+        services.AddSingleton<Func<AppSessionContext, GpuInfo?, StressSensors, OcServices>>(_ => (ctx, _, sensors) => new OcServices(
+            Nvidia: () => gpu,
+            OffsetProvider: () => null,
+            GpuName: "NVIDIA GeForce RTX 4070 (Sim)",
+            GpuVendor: "NVIDIA",
+            CpuName: "AMD Ryzen 7 7800X3D",
+            Confirm: (_, _, _, _) => Task.FromResult(true),
+            IsAdmin: () => true,
+            ArmWatchdog: () => { },
+            DisarmWatchdog: () => { },
+            RecentErrors: () => new HardwareErrors(0, 0, null, null),
+            Motherboard: () => ("ASUS", "B650"),
+            Backends: () => new OcBackends(false, false, false, false, false),
+            GpuWorker: r => new GpuWorkerClient(r),
+            Whea: () => (() => 0, whea),
+            Sensors: new StressSensors(
+                () => { if (verifyFinished) Interlocked.Increment(ref sensorReadsAfterStop); return 60; },
+                () => 55, () => 100, () => 4000, () => "NVIDIA GeForce RTX 4070 (Sim)",
+                () => { if (verifyFinished) Interlocked.Increment(ref sensorReadsAfterStop); return monitor.CpuTempSample; },
+                () => monitor.GpuCoreTempSample),
+            NewStress: () => verifyTester,
+            SetGpuBeta: _ => { },
+            TimeProvider: ctx.TimeProvider,
+            SetStressActive: ctx.SetStressActive));
+
+        var win = new MainWindow(new AppSettings(), monitor, null, services.BuildServiceProvider());
+        try
+        {
+            win.NavigateTo("Bench");
+            var bench = Assert.IsType<BenchPage>(win.PageHost.Content);
+            var oc = bench.Oc!;
+
+            // Aplica e mantém ajuste gerido pelo tHg.
+            oc.PowerW = 310;
+            oc.CapIndex = 2;
+            await oc.ApplyCommand.ExecuteAsync(null);
+            oc.KeepCommand.Execute(null);
+            Assert.Equal(310_000u, gpu.Power);
+            Assert.Equal(0, gpu.PowerWritesToDefault);
+
+            // Inicia verificador e navega para outra página (Bench inativa, sem OnTick).
+            oc.TargetIndex = 2;
+            oc.VerifyCommand.Execute(null);
+            Assert.True(oc.VerifyRunning);
+            win.NavigateTo("Dash");
+
+            // Falha na CPU com a página Bench inativa.
+            verifyTester.InjectCpuError = true;
+            for (int i = 0; i < 200 && oc.VerifyRunning; i++) await Task.Delay(20);
+            verifyFinished = true;
+
+            Assert.False(oc.VerifyRunning);
+            Assert.Equal(1, Volatile.Read(ref whea.DisposeCount));
+            Assert.StartsWith("INSTÁVEL", oc.VerdictText);
+            Assert.Equal(250_000u, gpu.Power);
+            Assert.Equal(1, gpu.PowerWritesToDefault);
+
+            // Avançar o relógio e encerrar o app sem reabrir Bench não gera novas amostras nem segunda recuperação.
+            time.Advance(TimeSpan.FromSeconds(10));
+            win.ExitApp();
+            Assert.Equal(0, Volatile.Read(ref sensorReadsAfterStop));
+            Assert.Equal(1, gpu.PowerWritesToDefault);
+            Assert.StartsWith("INSTÁVEL", oc.VerdictText);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L014_coletor_do_stress_para_no_erro_sem_tick_e_sem_amostras_adicionais()
+    {
+        var time = new TestTimeProvider();
+        using var tester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        int sampleReads = 0;
+        var whea = new CountingDisposable();
+        using var vm = new StressViewModel(
+            new StressSensors(
+                () => { Interlocked.Increment(ref sampleReads); return 60; },
+                () => 55, () => 100, () => 4000, () => "SimGPU"),
+            (_, _, _, _) => Task.FromResult(true),
+            whea: () => (() => 0, whea),
+            tester: tester,
+            timeProvider: time);
+        vm.Cpu = true;
+        vm.Ram = false;
+        vm.Gpu = false;
+
+        await vm.StartAsync();
+        Assert.True(vm.Running);
+
+        tester.InjectCpuError = true;
+        for (int i = 0; i < 200 && vm.Running; i++) await Task.Delay(20);
+
+        Assert.False(vm.Running);
+        Assert.Equal("REPROVADO", vm.StatusText);
+        Assert.Equal(1, Volatile.Read(ref whea.DisposeCount));
+
+        int readsAtStop = Volatile.Read(ref sampleReads);
+        time.Advance(TimeSpan.FromSeconds(15));
+        await Task.Delay(20);
+        Assert.Equal(readsAtStop, Volatile.Read(ref sampleReads));
+    }
 }
