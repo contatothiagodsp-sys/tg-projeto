@@ -46,6 +46,7 @@ public sealed class CryptoVault : IDisposable
 
     /// <summary>Testes de UI: cofre numa pasta temporária, longe da chave real do usuário.</summary>
     internal static void UseDefaultForTests(CryptoVault vault) => _testDefault = vault;
+    internal static bool HasTestDefault => _testDefault != null;
 
     internal static CryptoVault ForDirectory(string directory, string? userSid = null) =>
         new(directory, string.IsNullOrEmpty(userSid) ? GetUserSid() : userSid);

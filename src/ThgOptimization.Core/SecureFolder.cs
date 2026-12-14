@@ -37,22 +37,29 @@ public static class SecureFolder
         }
     }
 
+    /// <summary>Caminho que <see cref="User"/> usaria neste processo, sem criar nem verificar a pasta no disco.</summary>
+    internal static string UserPathOnly()
+    {
+        string sid = WindowsIdentity.GetCurrent().User?.Value ?? "default";
+        return IsElevated
+            ? Path.Combine(Root, "users", sid)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "tHgOptimization", "users", sid);
+    }
+
     /// <summary>Pasta protegida do usuário atual (%LocalAppData% quando UI roda sem elevação; %ProgramData% quando elevado).</summary>
     public static string User
     {
         get
         {
-            string sid = WindowsIdentity.GetCurrent().User?.Value ?? "default";
             if (!IsElevated)
             {
-                string localRoot = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "tHgOptimization", "users", sid);
+                string localRoot = UserPathOnly();
                 Directory.CreateDirectory(localRoot);
                 if (DduCleaner.PassesThroughReparse(localRoot))
                     throw new UnauthorizedAccessException($"A pasta local {localRoot} contém um atalho/reparse point.");
                 return localRoot;
             }
+            string sid = WindowsIdentity.GetCurrent().User?.Value ?? "default";
             return Secure(Root, Path.Combine("users", sid), EnsureTrustedPrivate, VerifyTrustedDirectory);
         }
     }

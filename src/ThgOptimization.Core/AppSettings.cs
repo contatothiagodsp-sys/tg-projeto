@@ -80,6 +80,8 @@ public sealed class AppSettings
 
     /// <summary>Testes de UI: configurações numa pasta temporária, nunca na do usuário que roda os testes.</summary>
     internal static void UseFolderForTests(string folder) => _folder = folder;
+    /// <summary>Pasta injetada para testes (null quando não isolado); permite conferir sem materializar <see cref="Folder"/>.</summary>
+    internal static string? TestFolderOverride => _folder;
     /// <summary>Pasta das versões antigas (o settings.json dela é migrado, sem o que for executável, na primeira abertura).</summary>
     private static string LegacyFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "tHgOptimization");
     private static string FilePath => Path.Combine(Folder, "settings.json");
