@@ -107,10 +107,12 @@ jobs:
       - name: Testar e compilar Rust daemon (ThgAgent.exe)
         shell: pwsh
         run: |
+          & .github/scripts/check-agent-version.ps1
           cargo test --locked --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .github/scripts/check-agent-version.ps1 -RequireBinary
 
       # O build.yml não roda na main: é aqui que um teste quebrado impede a release (e o auto-update) de sair.
       - name: Testar

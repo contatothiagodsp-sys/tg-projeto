@@ -107,4 +107,89 @@ public class VersionDisplayTests
         Assert.DoesNotContain("ShortVersion", installer);
         Assert.Contains("AppVersion={#AppVersion}", installer);
     }
+
+    [Fact]
+    public void Agent_cargo_version_matches_directory_build_props()
+    {
+        string cargo = Repo("agent-rs", "Cargo.toml");
+        var m = Regex.Match(cargo, @"^version\s*=\s*""([^""]+)""", RegexOptions.Multiline);
+        Assert.True(m.Success);
+        Assert.Equal(ProjectVersion(), m.Groups[1].Value);
+    }
+
+    [Fact]
+    public void Workflows_verify_agent_version_during_preparation()
+    {
+        string build = Repo(".github", "workflows", "build.yml");
+        string publicar = Repo(".github", "workflows", "publicar.yml");
+        foreach (string wf in new[] { build, publicar })
+        {
+            Assert.Contains(".github/scripts/check-agent-version.ps1", wf);
+            Assert.Contains("-RequireBinary", wf);
+        }
+    }
+
+    [Fact]
+    public void Check_agent_version_script_fails_on_divergent_fixture_and_passes_when_aligned()
+    {
+        string dir = Directory.CreateTempSubdirectory("thg-l047-").FullName;
+        try
+        {
+            string script = Path.Combine(RepoText.Root, ".github", "scripts", "check-agent-version.ps1");
+            string props = Path.Combine(dir, "Directory.Build.props");
+            string cargo = Path.Combine(dir, "Cargo.toml");
+            string exe = Path.Combine(dir, "ThgAgent.exe");
+
+            File.WriteAllText(props, "<Project><PropertyGroup><Version>3.2.1</Version></PropertyGroup></Project>");
+            File.WriteAllText(cargo, "[package]\nname = \"ThgAgent\"\nversion = \"3.2.0\"\n");
+
+            var (codeDiff, outDiff) = RunCheckScript(script, props, cargo, exe, requireBinary: false);
+            Assert.NotEqual(0, codeDiff);
+            Assert.Contains("Versão divergente", outDiff);
+
+            File.WriteAllText(cargo, "[package]\nname = \"ThgAgent\"\nversion = \"3.2.1\"\n");
+            var (codeMissingBin, outMissingBin) = RunCheckScript(script, props, cargo, exe, requireBinary: true);
+            Assert.NotEqual(0, codeMissingBin);
+            Assert.Contains("não encontrado", outMissingBin);
+
+            File.WriteAllBytes(exe, new byte[] { (byte)'M', (byte)'Z' });
+            File.SetLastWriteTimeUtc(exe, File.GetLastWriteTimeUtc(cargo).AddSeconds(2));
+            var (codeOk, outOk) = RunCheckScript(script, props, cargo, exe, requireBinary: true);
+            Assert.Equal(0, codeOk);
+            Assert.Contains("OK:", outOk);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static (int Code, string Output) RunCheckScript(string script, string props, string cargo, string exe, bool requireBinary)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("powershell.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-ExecutionPolicy");
+        psi.ArgumentList.Add("Bypass");
+        psi.ArgumentList.Add("-File");
+        psi.ArgumentList.Add(script);
+        psi.ArgumentList.Add("-PropsPath");
+        psi.ArgumentList.Add(props);
+        psi.ArgumentList.Add("-CargoTomlPath");
+        psi.ArgumentList.Add(cargo);
+        psi.ArgumentList.Add("-AgentExePath");
+        psi.ArgumentList.Add(exe);
+        if (requireBinary) psi.ArgumentList.Add("-RequireBinary");
+
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        string stdout = p.StandardOutput.ReadToEnd();
+        string stderr = p.StandardError.ReadToEnd();
+        Assert.True(p.WaitForExit(15_000));
+        return (p.ExitCode, stdout + "\n" + stderr);
+    }
 }

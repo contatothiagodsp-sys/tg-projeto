@@ -34,7 +34,40 @@ public sealed class Milestone5AgentIpcTests
         await run;
     }
 
-    [Fact]
+    internal sealed class LiveAgentFactAttribute : FactAttribute
+    {
+        public LiveAgentFactAttribute()
+        {
+            bool inCi = string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase);
+            if (inCi || Environment.GetEnvironmentVariable("THG_AGENT_TESTS") == "1") return;
+
+            string? root = FindRepoRoot();
+            string? exe = null;
+            if (root != null)
+            {
+                string candidate = Path.Combine(root, "agent-rs", "target", "release", "ThgAgent.exe");
+                if (File.Exists(candidate)) exe = candidate;
+            }
+            if (exe == null)
+            {
+                string sideBySide = Path.Combine(AppContext.BaseDirectory, "ThgAgent.exe");
+                if (File.Exists(sideBySide)) exe = sideBySide;
+            }
+            if (exe == null)
+            {
+                Skip = "ThgAgent.exe (release) não encontrado para teste ao vivo do agente.";
+                return;
+            }
+            if (root != null)
+            {
+                string cargoToml = Path.Combine(root, "agent-rs", "Cargo.toml");
+                if (File.Exists(cargoToml) && File.GetLastWriteTimeUtc(exe) < File.GetLastWriteTimeUtc(cargoToml))
+                    Skip = "ThgAgent.exe (release) desatualizado em relação a agent-rs/Cargo.toml (recompile o agente ou rode no CI).";
+            }
+        }
+    }
+
+    [LiveAgentFact]
     public async Task AgentIpc_live_rust_daemon_responds_to_ping_status_nvme_and_shutdown()
     {
         string? root = FindRepoRoot();
@@ -42,8 +75,7 @@ public sealed class Milestone5AgentIpcTests
         string exe = Path.Combine(root!, "agent-rs", "target", "release", "ThgAgent.exe");
         if (!File.Exists(exe))
             exe = Path.Combine(AppContext.BaseDirectory, "ThgAgent.exe");
-        if (!File.Exists(exe))
-            return; // Pulo seguro apenas se o binário release ainda não foi compilado.
+        Assert.True(File.Exists(exe), $"ThgAgent.exe (release) não encontrado: {exe}");
 
         string pipe = "thg-m5-rs-" + Guid.NewGuid().ToString("N");
         using var proc = Process.Start(new ProcessStartInfo(exe, $"--pipe {pipe} --no-overlay --no-watch")

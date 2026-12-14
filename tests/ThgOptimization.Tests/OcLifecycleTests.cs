@@ -727,11 +727,20 @@ public sealed unsafe class AdlxLifecycleTests : IDisposable
         AssertNothingLive();
     }
 
-    [Fact]
+    internal sealed class AmdAdlxDllFactAttribute : FactAttribute
+    {
+        public AmdAdlxDllFactAttribute()
+        {
+            string path = Path.Combine(Environment.SystemDirectory, "amdadlx64.dll");
+            if (!File.Exists(path))
+                Skip = "amdadlx64.dll não encontrada em System32 (PC sem driver AMD).";
+        }
+    }
+
+    [AmdAdlxDllFact]
     public void Installed_dll_passes_the_signature_check_when_present()
     {
         string path = Path.Combine(Environment.SystemDirectory, "amdadlx64.dll");
-        if (!File.Exists(path)) return; // PC sem driver AMD. Só confere o arquivo: nada é carregado
         Assert.Equal(0, CorsairSdkInstaller.WinVerifyTrustFile(path));
     }
 }

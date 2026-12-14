@@ -109,11 +109,19 @@ public class GpuWorkerProtocolTests
         Assert.Equal(2, BenchWorker.Main(new[] { "--bench-worker", "nada" }));
     }
 
+    internal sealed class LiveGpuFactAttribute : FactAttribute
+    {
+        public LiveGpuFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("THG_GPU_LIVE") != "1")
+                Skip = "manual: exige GPU real e THG_GPU_LIVE=1 (o CI não tem placa de vídeo).";
+        }
+    }
+
     /// <summary>Abre a janela de verdade e usa a GPU: só com THG_GPU_LIVE=1 (o CI não tem placa de vídeo).</summary>
-    [Fact]
+    [LiveGpuFact]
     public async Task Cena_de_jogo_real_roda_em_outro_processo()
     {
-        if (Environment.GetEnvironmentVariable("THG_GPU_LIVE") != "1") return;
         string exe = Path.Combine(AppContext.BaseDirectory, "tHgOptimization.exe");
         Assert.True(File.Exists(exe), exe);
         using var c = new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Game, 640, 360, Seconds: 5), exe);
@@ -124,10 +132,9 @@ public class GpuWorkerProtocolTests
         Assert.False(string.IsNullOrEmpty(r.Adapter));
     }
 
-    [Fact]
+    [LiveGpuFact]
     public async Task Stress_de_gpu_real_para_com_stop()
     {
-        if (Environment.GetEnvironmentVariable("THG_GPU_LIVE") != "1") return;
         string exe = Path.Combine(AppContext.BaseDirectory, "tHgOptimization.exe");
         using var c = new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Burn, 640, 360, Msaa: 1, Shells: 32, Iterations: 8), exe);
         c.Start();
