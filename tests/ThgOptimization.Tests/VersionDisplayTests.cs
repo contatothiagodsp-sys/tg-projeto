@@ -145,12 +145,13 @@ public class VersionDisplayTests
 
             var (codeDiff, outDiff) = RunCheckScript(script, props, cargo, exe, requireBinary: false);
             Assert.NotEqual(0, codeDiff);
-            Assert.Contains("Versão divergente", outDiff);
+            Assert.Contains("divergente do ThgAgent", outDiff);
 
             File.WriteAllText(cargo, "[package]\nname = \"ThgAgent\"\nversion = \"3.2.1\"\n");
             var (codeMissingBin, outMissingBin) = RunCheckScript(script, props, cargo, exe, requireBinary: true);
             Assert.NotEqual(0, codeMissingBin);
-            Assert.Contains("não encontrado", outMissingBin);
+            Assert.Contains("ThgAgent.exe", outMissingBin);
+            Assert.Contains("encontrado", outMissingBin);
 
             File.WriteAllBytes(exe, new byte[] { (byte)'M', (byte)'Z' });
             File.SetLastWriteTimeUtc(exe, File.GetLastWriteTimeUtc(cargo).AddSeconds(2));
@@ -172,6 +173,8 @@ public class VersionDisplayTests
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         psi.ArgumentList.Add("-NoProfile");
         psi.ArgumentList.Add("-ExecutionPolicy");
