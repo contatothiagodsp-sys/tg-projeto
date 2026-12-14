@@ -35,6 +35,8 @@ public sealed class Tweak : INotifyPropertyChanged
     internal Func<bool?> Read { get; init; } = () => null;
     internal Action<bool, AppSettings> Write { get; init; } = (_, _) => { };
     internal Action<AppSettings> Restore { get; init; } = _ => { };
+    /// <summary>Confirma por releitura quais chaves deste ajuste em <see cref="AppSettings.TweakBackup"/> voltaram ao valor guardado.</summary>
+    internal Func<AppSettings, IReadOnlyList<string>>? VerifyRestoredKeys { get; init; }
 
     private bool _isOn;
     public bool IsOn { get => _isOn; set { _isOn = value; Changed(nameof(IsOn)); Changed(nameof(AppliedBadge)); } }
@@ -129,6 +131,11 @@ public static partial class WindowsTweaks
                 else PowerCfgChecked($"/setactive {PowerPlan.Balanced}");
             },
             Restore = s => { if (SafeGuid(s.TweakBackup.GetValueOrDefault("power")) is string prev) PowerCfgChecked($"/setactive {prev}"); },
+            VerifyRestoredKeys = s =>
+                SafeGuid(s.TweakBackup.GetValueOrDefault("power")) is string prev
+                && string.Equals(ActiveScheme(), prev, StringComparison.OrdinalIgnoreCase)
+                    ? new[] { "power" }
+                    : Array.Empty<string>(),
         },
         RegTweak("gamemode", "Modo de Jogo",
             "Dá prioridade ao jogo e evita que o Windows Update instale ou reinicie durante a partida.",
@@ -151,6 +158,13 @@ public static partial class WindowsTweaks
                 RestoreDword(s, "gamedvr.a", Registry.CurrentUser, @"System\GameConfigStore", "GameDVR_Enabled");
                 RestoreDword(s, "gamedvr.b", Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled");
             },
+            VerifyRestoredKeys = s =>
+            {
+                var ok = new List<string>();
+                if (VerifyDwordBackup(s, "gamedvr.a", Registry.CurrentUser, @"System\GameConfigStore", "GameDVR_Enabled")) ok.Add("gamedvr.a");
+                if (VerifyDwordBackup(s, "gamedvr.b", Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled")) ok.Add("gamedvr.b");
+                return ok;
+            },
         },
         RegTweak("hags", "Agendamento de GPU acelerado por hardware",
             "A própria placa de vídeo gerencia sua fila de trabalho, em vez da CPU.",
@@ -165,6 +179,7 @@ public static partial class WindowsTweaks
             Read = () => DxSettings().GetValueOrDefault("SwapEffectUpgradeEnable") == "1",
             Write = (on, s) => SetDxFlag(s, "windowed", "SwapEffectUpgradeEnable", on),
             Restore = s => RestoreDxFlag(s, "windowed", "SwapEffectUpgradeEnable"),
+            VerifyRestoredKeys = s => VerifyDxFlagBackup(s, "windowed", "SwapEffectUpgradeEnable") ? new[] { "windowed" } : Array.Empty<string>(),
         },
         new Tweak
         {
@@ -183,6 +198,15 @@ public static partial class WindowsTweaks
             {
                 if (!s.TweakBackup.ContainsKey("mouse.MouseSpeed")) return;
                 ApplyMouse(MouseRestoreValues(s.TweakBackup));
+            },
+            VerifyRestoredKeys = s =>
+            {
+                string[] names = { "MouseSpeed", "MouseThreshold1", "MouseThreshold2" };
+                string[] expected = MouseRestoreValues(s.TweakBackup);
+                for (int i = 0; i < names.Length; i++)
+                    if (ReadString(Registry.CurrentUser, @"Control Panel\Mouse", names[i]) != expected[i])
+                        return Array.Empty<string>();
+                return s.TweakBackup.Keys.Where(k => k.StartsWith("mouse.", StringComparison.Ordinal)).ToList();
             },
         },
         // ---------------- v0.17 · TURBO ----------------
@@ -212,6 +236,7 @@ public static partial class WindowsTweaks
             Read = () => DxSettings().GetValueOrDefault("AutoHDREnable") == "0",
             Write = (on, s) => SetDxFlag(s, "autohdr", "AutoHDREnable", !on),
             Restore = s => RestoreDxFlag(s, "autohdr", "AutoHDREnable"),
+            VerifyRestoredKeys = s => VerifyDxFlagBackup(s, "autohdr", "AutoHDREnable") ? new[] { "autohdr" } : Array.Empty<string>(),
         },
         PowerSettingTweak("pcieaspm", "Desligar economia de energia do PCI Express",
             "Desliga o Link State Power Management: a placa de vídeo e o SSD NVMe não entram em economia no barramento.",
@@ -266,6 +291,7 @@ public static partial class WindowsTweaks
             Read = () => DxSettings().GetValueOrDefault("VRROptimizeEnable") == "1",
             Write = (on, s) => SetDxFlag(s, "vrrwindowed", "VRROptimizeEnable", on),
             Restore = s => RestoreDx(s, "vrrwindowed"),
+            VerifyRestoredKeys = s => VerifyDxFlagBackup(s, "vrrwindowed", "VRROptimizeEnable") ? new[] { "vrrwindowed" } : Array.Empty<string>(),
         },
         GpuMsiTweak(),
         IoMsiTweak(),
@@ -417,7 +443,7 @@ public static partial class WindowsTweaks
                      || IsWindows11 && !WidgetsAppInstalled(),
         Write = (on, s) =>
         {
-            if (!on) { RestoreWidgets(s); return; }
+            if (!on) { RestoreWidgetsCore(s, removeConfirmed: true); return; }
             bool policy = false;
             foreach (var (path, name) in new[] { (DshPath, "AllowNewsAndInterests"), (FeedsPath, "EnableFeeds") })
             {
@@ -444,33 +470,59 @@ public static partial class WindowsTweaks
                 throw new InvalidOperationException("o Windows bloqueou a política e a remoção do app dos Widgets. " + r.Trim());
             }
         },
-        Restore = RestoreWidgets,
+        Restore = s => RestoreWidgetsCore(s, removeConfirmed: false),
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (path, name) in new[] { (DshPath, "AllowNewsAndInterests"), (FeedsPath, "EnableFeeds") })
+            {
+                string bk = $"clean.widgets.{name}";
+                if (s.TweakBackup.TryGetValue(bk, out var prev) && EncodeAny(ReadAny(Registry.LocalMachine, path, name)) == prev)
+                    ok.Add(bk);
+            }
+            if (s.TweakBackup.ContainsKey("clean.widgets.appx") && WidgetsAppInstalled())
+                ok.Add("clean.widgets.appx");
+            return ok;
+        },
     };
 
-    private static void RestoreWidgets(AppSettings s)
+    private static void RestoreWidgetsCore(AppSettings s, bool removeConfirmed)
     {
         foreach (var (path, name) in new[] { (DshPath, "AllowNewsAndInterests"), (FeedsPath, "EnableFeeds") })
-            if (s.TweakBackup.TryGetValue($"clean.widgets.{name}", out var prev))
-                try { WriteAny(Registry.LocalMachine, path, name, DecodeAny(prev)); s.TweakBackup.Remove($"clean.widgets.{name}"); }
-                catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", $"Restaurar {name}: {ex.Message}"); }
-        if (s.TweakBackup.Remove("clean.widgets.appx") && !WidgetsAppInstalled())
         {
-            SecurityAudit.Ps("$p = Get-AppxPackage -AllUsers *WebExperience* | Where-Object InstallLocation | Select-Object -First 1; " +
-                             "if ($p) { Add-AppxPackage -Register (Join-Path $p.InstallLocation 'AppXManifest.xml') -DisableDevelopmentMode }", 180_000);
-            string winget = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe");
-            if (!WidgetsAppInstalled() && System.IO.File.Exists(winget))
-            {
+            string bk = $"clean.widgets.{name}";
+            if (s.TweakBackup.TryGetValue(bk, out var prev))
                 try
                 {
-                    AppInstaller.VerifyWingetBinary(winget);
-                    const string wingetArgs = "install --id 9MSSGKG348SP -s msstore --silent --accept-package-agreements --accept-source-agreements";
-                    if (SecureFolder.IsElevated)
-                        Unelevated.TryStart(winget, wingetArgs, null).Process?.Dispose();
-                    else
-                        SecurityAudit.Run(winget, wingetArgs, 300_000);
+                    WriteAny(Registry.LocalMachine, path, name, DecodeAny(prev));
+                    if (removeConfirmed && EncodeAny(ReadAny(Registry.LocalMachine, path, name)) == prev)
+                        s.TweakBackup.Remove(bk);
                 }
-                catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", $"Reinstalar Widgets: {ex.Message}"); }
+                catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", $"Restaurar {name}: {ex.Message}"); }
+        }
+        if (s.TweakBackup.ContainsKey("clean.widgets.appx"))
+        {
+            if (!WidgetsAppInstalled())
+            {
+                SecurityAudit.Ps("$p = Get-AppxPackage -AllUsers *WebExperience* | Where-Object InstallLocation | Select-Object -First 1; " +
+                                 "if ($p) { Add-AppxPackage -Register (Join-Path $p.InstallLocation 'AppXManifest.xml') -DisableDevelopmentMode }", 180_000);
+                string winget = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe");
+                if (!WidgetsAppInstalled() && System.IO.File.Exists(winget))
+                {
+                    try
+                    {
+                        AppInstaller.VerifyWingetBinary(winget);
+                        const string wingetArgs = "install --id 9MSSGKG348SP -s msstore --silent --accept-package-agreements --accept-source-agreements";
+                        if (SecureFolder.IsElevated)
+                            Unelevated.TryStart(winget, wingetArgs, null).Process?.Dispose();
+                        else
+                            SecurityAudit.Run(winget, wingetArgs, 300_000);
+                    }
+                    catch (Exception ex) { Infrastructure.AppLog.Warn("tweaks", $"Reinstalar Widgets: {ex.Message}"); }
+                }
             }
+            if (removeConfirmed && WidgetsAppInstalled())
+                s.TweakBackup.Remove("clean.widgets.appx");
         }
     }
 
@@ -519,6 +571,12 @@ public static partial class WindowsTweaks
                     throw new InvalidOperationException($"sc start {service} falhou ({startCode}): {startOut}");
             }
         },
+        VerifyRestoredKeys = s =>
+            s.TweakBackup.GetValueOrDefault(id) is string prev
+            && int.TryParse(prev, out int expected)
+            && ReadDword(Registry.LocalMachine, $@"SYSTEM\CurrentControlSet\Services\{service}", "Start") == expected
+                ? new[] { id }
+                : Array.Empty<string>(),
     };
 
     /// <summary>
@@ -557,6 +615,70 @@ public static partial class WindowsTweaks
     private static string DescribeUnmatchedKeys(IReadOnlyList<string> unmatched) =>
         $"Sem restaurador disponível para: {string.Join(", ", unmatched.Take(4))}" +
         (unmatched.Count > 4 ? $" e mais {unmatched.Count - 4}" : "");
+
+    internal static List<string> RestoreConfirmedTweaks(
+        IEnumerable<Tweak> tweaks,
+        AppSettings s,
+        Func<string, bool> keyFilter,
+        out List<string> restoredKeys)
+    {
+        var failed = new List<string>();
+        var restored = new List<string>();
+        var list = tweaks.ToList();
+        foreach (var t in Enumerable.Reverse(list))
+        {
+            var matching = s.TweakBackup.Keys
+                .Where(k => keyFilter(k) && BackupMatchesTweak(k, t.Id))
+                .ToList();
+            if (matching.Count == 0) continue;
+
+            if (!TryRestoreStep(t.Id, () => t.Restore(s)))
+            {
+                failed.Add(t.Title.Length > 0 ? t.Title : t.Id);
+                continue;
+            }
+
+            IReadOnlyList<string> confirmed;
+            try
+            {
+                confirmed = t.VerifyRestoredKeys?.Invoke(s) ?? Array.Empty<string>();
+            }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Error("restaurar", $"{t.Id} (releitura): {ex.GetType().Name}: {ex.Message}");
+                failed.Add(t.Title.Length > 0 ? t.Title : t.Id);
+                continue;
+            }
+
+            var confirmedSet = confirmed
+                .Where(k => keyFilter(k) && BackupMatchesTweak(k, t.Id) && s.TweakBackup.ContainsKey(k))
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var k in confirmedSet)
+            {
+                s.TweakBackup.Remove(k);
+                restored.Add(k);
+            }
+
+            if (matching.Any(k => !confirmedSet.Contains(k)))
+                failed.Add(t.Title.Length > 0 ? t.Title : t.Id);
+        }
+
+        var unmatched = s.TweakBackup.Keys
+            .Where(k => keyFilter(k) && !list.Any(t => BackupMatchesTweak(k, t.Id)))
+            .ToList();
+        if (unmatched.Count > 0)
+            failed.Add(DescribeUnmatchedKeys(unmatched));
+
+        restoredKeys = restored;
+        return failed;
+    }
+
+    internal static IReadOnlyList<string> RestoreCleanupConfirmed(IEnumerable<Tweak> tweaks, AppSettings s, out List<string> restoredKeys)
+    {
+        var failed = RestoreConfirmedTweaks(tweaks, s, k => k.StartsWith("clean.", StringComparison.Ordinal), out restoredKeys);
+        s.Save();
+        return failed;
+    }
 
     /// <summary>Volta tudo que a página Limpeza do Windows alterou. Devolve o que não voltou (vazio = tudo restaurado).</summary>
     public static IReadOnlyList<string> RestoreCleanup(IEnumerable<Tweak> tweaks, AppSettings s)
@@ -632,6 +754,7 @@ public static partial class WindowsTweaks
         Read = () => (ReadDword(hive, path, name) is int v) ? v == on : absentMeansOn,
         Write = (enable, s) => SetDword(s, id, hive, path, name, enable ? on : off),
         Restore = s => RestoreDword(s, id, hive, path, name),
+        VerifyRestoredKeys = s => VerifyDwordBackup(s, id, hive, path, name) ? new[] { id } : Array.Empty<string>(),
     };
 
     /// <summary>Um valor do registro: o que o ajuste grava (On) e o padrão do Windows (Default; null = o valor não existe).</summary>
@@ -678,6 +801,22 @@ public static partial class WindowsTweaks
             foreach (var v in values)
                 if (s.TweakBackup.TryGetValue($"{id}.{v.Key}", out var prev))
                     try { WriteAny(v.Hive, v.Path, v.Name, DecodeAny(prev)); } catch when (v.Optional) { }
+        },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var v in values)
+            {
+                string bk = $"{id}.{v.Key}";
+                if (!s.TweakBackup.TryGetValue(bk, out var prev)) continue;
+                try
+                {
+                    if (EncodeAny(ReadAny(v.Hive, v.Path, v.Name)) == prev)
+                        ok.Add(bk);
+                }
+                catch { }
+            }
+            return ok;
         },
     };
 
@@ -780,6 +919,17 @@ public static partial class WindowsTweaks
             if (!Infrastructure.PowerApi.SetActiveScheme(ActiveScheme() ?? ""))
                 PowerCfgChecked("/setactive scheme_current");
         },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (key, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList())
+            {
+                if (prev is null) continue;
+                if (SafeGuid(key[(id.Length + 1)..]) is not string scheme || !int.TryParse(prev, out int v)) continue;
+                if (AcIndex(scheme, sub, setting) == v) ok.Add(key);
+            }
+            return ok;
+        },
     };
 
     /// <summary>Sem cópia guardada, "desligar" volta ao padrão do Windows: suspensão USB e ASPM ligados, core parking livre.</summary>
@@ -826,6 +976,23 @@ public static partial class WindowsTweaks
         using var k = hive.CreateSubKey(path);
         if (prev == "<ausente>") k.DeleteValue(name, false);
         else if (int.TryParse(prev, out int v)) k.SetValue(name, v, RegistryValueKind.DWord);
+    }
+
+    private static bool VerifyDwordBackup(AppSettings s, string backupKey, RegistryKey hive, string path, string name)
+    {
+        if (s.TweakBackup.GetValueOrDefault(backupKey) is not string prev) return false;
+        int? current = ReadDword(hive, path, name);
+        if (prev == "<ausente>") return current == null;
+        return int.TryParse(prev, out int expected) && current == expected;
+    }
+
+    private static bool VerifyDxFlagBackup(AppSettings s, string id, string flag)
+    {
+        if (s.TweakBackup.GetValueOrDefault(id) is not string prev) return false;
+        if (prev.Contains('='))
+            return (ReadString(Registry.CurrentUser, DxPath, "DirectXUserGlobalSettings") ?? "") == prev;
+        var current = DxSettings().GetValueOrDefault(flag);
+        return prev == "<ausente>" ? current == null : current == prev;
     }
 
     private const string DxPath = @"Software\Microsoft\DirectX\UserGpuPreferences";
@@ -956,16 +1123,35 @@ public static partial class WindowsTweaks
         },
         Restore = s =>
         {
+            var missing = 0;
             foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList())
             {
                 string path = bk[(id.Length + 1)..];
                 // O caminho vem da cópia: só chaves de interrupção de dispositivos PCI.
                 if (!path.StartsWith(@"SYSTEM\CurrentControlSet\Enum\PCI\", StringComparison.OrdinalIgnoreCase)
                     || !path.EndsWith("MessageSignaledInterruptProperties", StringComparison.OrdinalIgnoreCase)) continue;
-                using var key = Registry.LocalMachine.CreateSubKey(path);
+                using var key = Registry.LocalMachine.OpenSubKey(path, writable: true);
+                if (key == null) { missing++; continue; }
                 if (int.TryParse(prev, out int pv)) key.SetValue("MSISupported", pv, RegistryValueKind.DWord);
                 else key.DeleteValue("MSISupported", false);
             }
+            if (missing > 0)
+                throw new InvalidOperationException($"{missing} dispositivo(s) PCI ausente(s) ou sem acesso ao registro.");
+        },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList())
+            {
+                string path = bk[(id.Length + 1)..];
+                if (!path.StartsWith(@"SYSTEM\CurrentControlSet\Enum\PCI\", StringComparison.OrdinalIgnoreCase)
+                    || !path.EndsWith("MessageSignaledInterruptProperties", StringComparison.OrdinalIgnoreCase)) continue;
+                using var key = Registry.LocalMachine.OpenSubKey(path, writable: false);
+                if (key == null) continue;
+                string cur = key.GetValue("MSISupported") is int v ? v.ToString() : "<ausente>";
+                if (cur == prev) ok.Add(bk);
+            }
+            return ok;
         },
     };
 

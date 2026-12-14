@@ -1064,20 +1064,25 @@ public static class SecurityAudit
         if (key == "guardian.proxy")
         {
             RestoreReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "ProxyEnable", prev);
-            return null;
+            return VerifyReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "ProxyEnable", prev);
         }
         if (key == "guardian.proxy.pac")
         {
             RestoreReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "AutoConfigURL", prev);
-            return null;
+            return VerifyReg(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "AutoConfigURL", prev);
         }
-        if (RestoreLegacySchedulerKey(key, s)) return null;
-        if (RegBackups.TryGetValue(key, out var r)) RestoreReg(r.Hive, r.Path, r.Name, prev);
-        return null;
+        if (RestoreLegacySchedulerKey(key, s, out string? schedProblem)) return schedProblem;
+        if (RegBackups.TryGetValue(key, out var r))
+        {
+            RestoreReg(r.Hive, r.Path, r.Name, prev);
+            return VerifyReg(r.Hive, r.Path, r.Name, prev);
+        }
+        return $"Chave desconhecida sem restaurador: {key}";
     }
 
-    private static bool RestoreLegacySchedulerKey(string key, AppSettings s)
+    private static bool RestoreLegacySchedulerKey(string key, AppSettings s, out string? problem)
     {
+        problem = null;
         if (key is not ("sec.sched.w32" or "sec.sched.gpu")) return false;
         if (s.TweakBackup.GetValueOrDefault(key) is not { } previous) return false;
         var (sub, name) = key == "sec.sched.w32"
@@ -1093,12 +1098,20 @@ public static class SecurityAudit
             using var k = Registry.LocalMachine.CreateSubKey(sub);
             k.SetValue(name, v, RegistryValueKind.DWord);
         }
-        else return false;
-        s.TweakBackup.Remove(key);
+        else { problem = $"Cópia inválida para {key}"; return true; }
+        problem = VerifyReg(Registry.LocalMachine, sub, name, previous);
         return true;
     }
 
     private static string? NullIfEmpty(string error) => error.Length == 0 ? null : error;
+
+    internal static bool IsKnownBackupKey(string key) =>
+        key.StartsWith("sec.firewall.", StringComparison.Ordinal)
+        || key.StartsWith("guardian.fw.", StringComparison.Ordinal)
+        || key is "sec.pua" or "sec.smb1" or "sec.restore" or "sec.guest"
+               or "guardian.proxy" or "guardian.proxy.pac"
+               or "sec.sched.w32" or "sec.sched.gpu"
+        || RegBackups.ContainsKey(key);
 
     private static string? ExitProblem((int Code, string Output) r) => r.Code == 0 ? null : $"código {r.Code}: {Tail(r.Output)}";
 
@@ -1150,6 +1163,18 @@ public static class SecurityAudit
         if (prev is null or "<ausente>") k.DeleteValue(name, false);
         else if (prev.StartsWith("d:")) k.SetValue(name, int.Parse(prev[2..]), RegistryValueKind.DWord);
         else k.SetValue(name, prev.StartsWith("s:") ? prev[2..] : prev, RegistryValueKind.String);
+    }
+
+    private static string? VerifyReg(RegistryKey hive, string path, string name, string? prev)
+    {
+        using var k = hive.OpenSubKey(path, writable: false);
+        object? actual = k?.GetValue(name);
+        if (prev is null or "<ausente>")
+            return actual == null ? null : $"valor {name} permaneceu presente";
+        if (prev.StartsWith("d:", StringComparison.Ordinal))
+            return int.TryParse(prev[2..], out int iv) && actual is int av && av == iv ? null : $"valor {name} não voltou para {prev[2..]}";
+        string expected = prev.StartsWith("s:", StringComparison.Ordinal) ? prev[2..] : prev;
+        return string.Equals(actual?.ToString(), expected, StringComparison.Ordinal) ? null : $"valor {name} não voltou para '{expected}'";
     }
 
     /// <summary>Registra de antemão onde fica cada valor, para "Desfazer" funcionar mesmo depois de reabrir o app.</summary>

@@ -63,19 +63,33 @@ public static class DisplayTuner
     }
 
     /// <summary>
-    /// Volta a taxa de atualização guardada antes de o app mudar. A cópia sai quando volta, ou quando nem é um número; com o
-    /// monitor desligado ou recusando, ela fica para a próxima tentativa.
+    /// Volta a taxa de atualização guardada antes de o app mudar. A cópia só sai após releitura confirmada; com o
+    /// monitor desligado, recusando ou com valor inválido, ela fica para a próxima tentativa.
     /// </summary>
     public static void RestoreAll(AppSettings s)
     {
         bool changed = false;
         foreach (var (key, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("display.")).ToList())
-            if (!int.TryParse(prev, out int hz) || SetRefresh(key["display.".Length..], hz).Ok)
+        {
+            string device = key["display.".Length..];
+            if (int.TryParse(prev, out int hz) && SetRefresh(device, hz).Ok && VerifyRefresh(device, hz))
             {
                 s.TweakBackup.Remove(key);
                 changed = true;
             }
+        }
         if (changed) s.Save();
+    }
+
+    private static unsafe bool VerifyRefresh(string device, int expectedHz)
+    {
+        var cur = NewMode();
+        if (PInvoke.EnumDisplaySettings(device, ENUM_DISPLAY_SETTINGS_MODE.ENUM_CURRENT_SETTINGS, ref cur)
+            && (int)cur.dmDisplayFrequency == expectedHz)
+            return true;
+        var reg = NewMode();
+        return PInvoke.EnumDisplaySettings(device, ENUM_DISPLAY_SETTINGS_MODE.ENUM_REGISTRY_SETTINGS, ref reg)
+               && (int)reg.dmDisplayFrequency == expectedHz;
     }
 
     /// <summary>Aplica uma taxa de atualização temporariamente com janela de confirmação de 15 s: reverte para <paramref name="previousHz"/> se o usuário não confirmar.</summary>

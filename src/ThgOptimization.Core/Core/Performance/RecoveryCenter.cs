@@ -4,6 +4,18 @@ namespace ThgOptimization.Core.Performance;
 /// <param name="Count">Quantos valores originais estão guardados (0 = nada a desfazer).</param>
 public sealed record RecoveryItem(string Id, string Title, string Detail, int Count);
 
+/// <summary>Resultado detalhado da restauração de um grupo: o que foi confirmado por releitura, pendências e desconhecidas.</summary>
+public sealed record RecoveryResult(
+    IReadOnlyList<string> RestoredKeys,
+    IReadOnlyList<string> PendingKeys,
+    IReadOnlyList<string> UnknownKeys,
+    IReadOnlyList<string> Failures)
+{
+    public int RestoredCount => RestoredKeys.Count;
+    public int PendingCount => PendingKeys.Count + UnknownKeys.Count;
+    public bool AllRestored => PendingCount == 0 && Failures.Count == 0;
+}
+
 /// <summary>
 /// Central de Restauração (3.1.3): um lugar só para ver e desfazer o que o tHg mudou. Cada página guarda o valor de antes em
 /// AppSettings.TweakBackup com um prefixo próprio; aqui eles são agrupados e cada grupo usa o desfazer que a própria página já
@@ -65,60 +77,111 @@ public static class RecoveryCenter
 
     /// <summary>Desfaz um grupo usando o catálogo somente de leitura (independe de Available e inclui Limpeza e Competitivo).</summary>
     public static IReadOnlyList<string> Restore(string id, AppSettings s) =>
-        Restore(id, s, WindowsTweaks.RestoreCatalog(s));
+        RestoreGroup(id, s, WindowsTweaks.RestoreCatalog(s)).Failures;
 
     /// <summary>Desfaz um grupo. Devolve o que não voltou (vazio = tudo voltou). Roda fora da thread da janela.</summary>
-    public static IReadOnlyList<string> Restore(string id, AppSettings s, IReadOnlyList<Tweak> tweaks)
+    public static IReadOnlyList<string> Restore(string id, AppSettings s, IReadOnlyList<Tweak> tweaks) =>
+        RestoreGroup(id, s, tweaks).Failures;
+
+    /// <summary>Desfaz um grupo com resultado parcial e contagem de pendências; só remove chaves relidas com sucesso.</summary>
+    public static RecoveryResult RestoreGroup(string id, AppSettings s) =>
+        RestoreGroup(id, s, WindowsTweaks.RestoreCatalog(s));
+
+    /// <summary>Desfaz um grupo com catálogo explícito e devolve resultado parcial, pendências e chaves desconhecidas.</summary>
+    public static RecoveryResult RestoreGroup(string id, AppSettings s, IReadOnlyList<Tweak> tweaks)
     {
+        var beforeKeys = s.Read(x => x.TweakBackup.Keys.Where(k => GroupOf(k) == id).ToList());
+        var failed = new List<string>();
+        var groupTweaks = Array.Empty<Tweak>() as IReadOnlyList<Tweak>;
         try
         {
-            IReadOnlyList<string> failed;
             switch (id)
             {
                 case Windows:
-                    failed = WindowsTweaks.RestoreAll(tweaks.Where(t => !t.Id.StartsWith("comp.") && !t.Id.StartsWith("clean.")), s);
+                {
+                    var winTweaks = tweaks.Where(t => !t.Id.StartsWith("comp.") && !t.Id.StartsWith("clean.")).ToList();
+                    groupTweaks = winTweaks;
+                    failed.AddRange(WindowsTweaks.RestoreConfirmedTweaks(
+                        winTweaks, s, k => !WindowsTweaks.IsOtherPageKey(k) && !k.StartsWith("display.", StringComparison.Ordinal), out _));
+                    bool displayOk = WindowsTweaks.TryRestoreStep("display", () => DisplayTuner.RestoreAll(s));
+                    if (!displayOk || s.Read(x => x.TweakBackup.Keys.Any(k => k.StartsWith("display.", StringComparison.Ordinal))))
+                        failed.Add("Taxa de atualização dos monitores");
+                    s.Save();
                     break;
+                }
                 case Competitive:
-                    failed = WindowsTweaks.RestoreCompetitive(tweaks.Where(t => t.Id.StartsWith("comp.")), s);
+                {
+                    var compTweaks = tweaks.Where(t => t.Id.StartsWith("comp.")).ToList();
+                    groupTweaks = compTweaks;
+                    failed.AddRange(WindowsTweaks.RestoreCompetitiveConfirmed(compTweaks, s, out _));
                     break;
+                }
                 case Cleanup:
-                    failed = WindowsTweaks.RestoreCleanup(tweaks.Where(t => t.Id.StartsWith("clean.")), s);
+                {
+                    var cleanTweaks = tweaks.Where(t => t.Id.StartsWith("clean.")).ToList();
+                    groupTweaks = cleanTweaks;
+                    failed.AddRange(WindowsTweaks.RestoreCleanupConfirmed(cleanTweaks, s, out _));
                     break;
+                }
                 case Displays:
                     DisplayTuner.RestoreAll(s);
-                    failed = s.Read(x => x.TweakBackup.Keys.Any(k => k.StartsWith("display."))) ? new[] { "Um monitor recusou a taxa anterior (desligado?)" } : Array.Empty<string>();
+                    if (s.Read(x => x.TweakBackup.Keys.Any(k => k.StartsWith("display.", StringComparison.Ordinal))))
+                        failed.Add("Um monitor recusou a taxa anterior (desligado?)");
                     break;
                 case Shield:
-                    failed = SecurityAudit.RestoreAll(s);
+                    failed.AddRange(SecurityAudit.RestoreAll(s));
                     break;
                 case Nvidia:
-                    failed = NvDriverProfiles.RestoreAll(s) is { Length: > 0 } nvErr ? new[] { nvErr } : Array.Empty<string>();
+                    if (NvDriverProfiles.RestoreAll(s) is { Length: > 0 } nvErr) failed.Add(nvErr);
                     break;
                 case Dns:
                 {
                     string r = NetExtra.RestoreDns(s);
-                    failed = r.Length > 0 && !r.StartsWith("O DNS não foi alterado") ? new[] { r } : Array.Empty<string>();
+                    if (r.Length > 0 && !r.StartsWith("O DNS não foi alterado")) failed.Add(r);
                     break;
                 }
                 case Oled:
-                    DisplayExtras.RestoreOled(s);
-                    failed = Array.Empty<string>();
+                    failed.AddRange(DisplayExtras.RestoreOledConfirmed(s));
                     break;
                 default:
-                    return new[] { $"Grupo desconhecido: {id}" };
+                    failed.Add($"Grupo desconhecido: {id}");
+                    return new RecoveryResult(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), failed);
             }
-            if (failed.Count == 0)
-            {
-                var remaining = s.Read(x => x.TweakBackup.Keys.Where(k => GroupOf(k) == id).ToList());
-                if (remaining.Count > 0)
-                    return new[] { $"Pendência(s) restante(s) sem confirmação: {string.Join(", ", remaining.Take(4))}" };
-            }
-            return failed;
         }
         catch (Exception ex)
         {
             Infrastructure.AppLog.Error("restaurar", $"{id}: {ex.GetType().Name}: {ex.Message}");
-            return new[] { Infrastructure.FriendlyError.Of(ex) };
+            failed.Add(Infrastructure.FriendlyError.Of(ex));
         }
+
+        var afterKeys = s.Read(x => x.TweakBackup.Keys.Where(k => GroupOf(k) == id).ToHashSet(StringComparer.Ordinal));
+        var restoredKeys = beforeKeys.Where(k => !afterKeys.Contains(k)).ToList();
+        var pendingKeys = new List<string>();
+        var unknownKeys = new List<string>();
+        foreach (string k in afterKeys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            bool known = id switch
+            {
+                Windows => groupTweaks.Any(t => WindowsTweaks.BackupMatchesTweak(k, t.Id)),
+                Competitive => k.StartsWith("comp.irq@", StringComparison.Ordinal)
+                               || k.StartsWith("comp.prof.", StringComparison.Ordinal)
+                               || groupTweaks.Any(t => WindowsTweaks.BackupMatchesTweak(k, t.Id)),
+                Cleanup => groupTweaks.Any(t => WindowsTweaks.BackupMatchesTweak(k, t.Id)),
+                Displays => k.StartsWith("display.", StringComparison.Ordinal),
+                Shield => SecurityAudit.IsKnownBackupKey(k),
+                Nvidia => k.StartsWith("nv.", StringComparison.Ordinal),
+                Dns => k == "net.dns",
+                Oled => k is "oled.autohide" or "oled.screenoff",
+                _ => false,
+            };
+            if (known) pendingKeys.Add(k);
+            else unknownKeys.Add(k);
+        }
+
+        int pendingCount = pendingKeys.Count + unknownKeys.Count;
+        if (failed.Count == 0 && pendingCount > 0)
+            failed.Add($"{pendingCount} pendência(s) restante(s) sem confirmação de releitura.");
+
+        return new RecoveryResult(restoredKeys, pendingKeys, unknownKeys, failed);
     }
 }

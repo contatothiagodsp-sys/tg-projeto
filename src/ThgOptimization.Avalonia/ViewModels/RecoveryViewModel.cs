@@ -113,9 +113,10 @@ public sealed partial class RecoveryViewModel : ObservableObject
         finally { Busy = false; }
         Refresh();
         _svc.AfterUndo();
+        int remainingItems = Rows.Sum(r => r.Group.Count);
         Status = failed.Count == 0
             ? $"Pronto: {rows.Count} grupo(s) de volta ao original. Ajustes que pedem reinício valem depois de reiniciar o PC."
-            : WindowsTweaks.DescribeRestoreFailure(failed);
+            : WindowsTweaks.DescribeRestoreFailure(failed) + (remainingItems > 0 ? $" ({remainingItems} pendência(s) restante(s).)" : "");
         _svc.Toast("Central de Restauração", failed.Count == 0 ? "Alterações desfeitas." : "Parte não voltou: veja Otimizar › Restaurar.");
     }
 }

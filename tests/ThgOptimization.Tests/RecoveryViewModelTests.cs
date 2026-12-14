@@ -70,6 +70,7 @@ public class RecoveryViewModelTests
         await vm.UndoAllCommand.ExecuteAsync(null);
         Assert.Equal(new[] { "Ajustes", "Rede" }, f.Undone);
         Assert.Contains("Ajustes: hags", vm.Status);
+        Assert.Contains("pendência", vm.Status);
         Assert.Contains(f.Toasts, t => t.Contains("Parte não voltou"));
         Assert.Equal(1, vm.Pending);
         Assert.False(vm.Busy);

@@ -103,4 +103,166 @@ public class RecoveryCenterTests
         Assert.NotEmpty(failed);
         Assert.Equal("valor-antigo", s.TweakBackup["comp.legado.desconhecido"]);
     }
+
+    [Fact]
+    public void L005c_partial_restore_removes_only_confirmed_reread_keys_and_second_call_is_idempotent()
+    {
+        // Estado simulado em memória (nunca toca o registro nem serviços reais)
+        var simulatedSystem = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["clean.diagtrack"] = "4",
+            ["comp.timer"] = "True|True",
+            ["comp.hpet.useplatformclock"] = "yes",
+        };
+        var s = new AppSettings { AutoGameMode = true, GameModeTimer = true };
+        s.TweakBackup["clean.diagtrack"] = "2";
+        s.TweakBackup["comp.timer"] = "False|False";
+        s.TweakBackup["comp.hpet.useplatformclock"] = "<ausente>";
+        s.TweakBackup["comp.legado.desconhecido"] = "antigo";
+        s.TweakBackup[@"comp.irq@SYSTEM\CurrentControlSet\Enum\PCI\VEN_DEAD&DEV_BEEF\0\Device Parameters\Interrupt Management\Affinity Policy"] = "-|-";
+
+        var fakeTweaks = new List<Tweak>
+        {
+            new()
+            {
+                Id = "clean.diagtrack",
+                Title = "DiagTrack",
+                Restore = _ => simulatedSystem["clean.diagtrack"] = "2",
+                VerifyRestoredKeys = st => simulatedSystem.GetValueOrDefault("clean.diagtrack") == st.TweakBackup.GetValueOrDefault("clean.diagtrack")
+                    ? new[] { "clean.diagtrack" } : Array.Empty<string>(),
+            },
+            new()
+            {
+                Id = "comp.timer",
+                Title = "Timer",
+                Restore = st => { st.AutoGameMode = false; st.GameModeTimer = false; },
+                VerifyRestoredKeys = st => !st.AutoGameMode && !st.GameModeTimer
+                    ? new[] { "comp.timer" } : Array.Empty<string>(),
+            },
+            new()
+            {
+                // Restore não lança exceção, mas a releitura NÃO confirma (simula escrita que não fixou ou processo interrompido).
+                Id = "comp.hpet",
+                Title = "HPET",
+                Restore = _ => { /* não altera simulatedSystem["comp.hpet.useplatformclock"] */ },
+                VerifyRestoredKeys = _ => Array.Empty<string>(),
+            },
+        };
+
+        // Limpeza: clean.diagtrack é confirmado por releitura e removido.
+        RecoveryResult cleanRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Cleanup, s, fakeTweaks);
+        Assert.True(cleanRes.AllRestored);
+        Assert.Equal(1, cleanRes.RestoredCount);
+        Assert.Equal(0, cleanRes.PendingCount);
+        Assert.False(s.TweakBackup.ContainsKey("clean.diagtrack"));
+
+        // Competitivo: comp.timer volta e sai; comp.hpet (sem confirmação), chave desconhecida e dispositivo ausente ficam.
+        RecoveryResult compRes1 = RecoveryCenter.RestoreGroup(RecoveryCenter.Competitive, s, fakeTweaks);
+        Assert.False(compRes1.AllRestored);
+        Assert.Equal(new[] { "comp.timer" }, compRes1.RestoredKeys);
+        Assert.Equal(3, compRes1.PendingCount);
+        Assert.Contains("comp.hpet.useplatformclock", compRes1.PendingKeys);
+        Assert.Contains("comp.legado.desconhecido", compRes1.UnknownKeys);
+        Assert.False(s.TweakBackup.ContainsKey("comp.timer"));
+        Assert.True(s.TweakBackup.ContainsKey("comp.hpet.useplatformclock"));
+        Assert.True(s.TweakBackup.ContainsKey("comp.legado.desconhecido"));
+        Assert.True(s.TweakBackup.ContainsKey(@"comp.irq@SYSTEM\CurrentControlSet\Enum\PCI\VEN_DEAD&DEV_BEEF\0\Device Parameters\Interrupt Management\Affinity Policy"));
+
+        // Segunda chamada: idempotente — não remove nenhuma das restantes e mantém a mesma contagem.
+        var snapshotKeysBeforeSecond = s.TweakBackup.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        RecoveryResult compRes2 = RecoveryCenter.RestoreGroup(RecoveryCenter.Competitive, s, fakeTweaks);
+        Assert.Equal(0, compRes2.RestoredCount);
+        Assert.Equal(3, compRes2.PendingCount);
+        Assert.Equal(snapshotKeysBeforeSecond, s.TweakBackup.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList());
+    }
+
+    [Fact]
+    public void L005c_missing_device_and_unconfirmed_tweak_are_never_removed_by_real_catalog()
+    {
+        var s = new AppSettings();
+        const string missingPciMsi = @"gpumsi.SYSTEM\CurrentControlSet\Enum\PCI\VEN_DEAD&DEV_BEEF\0\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
+        const string missingPciIrq = @"comp.irq@SYSTEM\CurrentControlSet\Enum\PCI\VEN_DEAD&DEV_BEEF\0\Device Parameters\Interrupt Management\Affinity Policy";
+        s.TweakBackup[missingPciMsi] = "1";
+        s.TweakBackup[missingPciIrq] = "4|01";
+        s.TweakBackup["chave.desconhecida"] = "x";
+
+        var winRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Windows, s);
+        Assert.False(winRes.AllRestored);
+        Assert.Equal(2, winRes.PendingCount);
+        Assert.True(s.TweakBackup.ContainsKey(missingPciMsi));
+        Assert.True(s.TweakBackup.ContainsKey("chave.desconhecida"));
+
+        var compRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Competitive, s);
+        Assert.False(compRes.AllRestored);
+        Assert.Equal(1, compRes.PendingCount);
+        Assert.True(s.TweakBackup.ContainsKey(missingPciIrq));
+
+        // Chaves desconhecidas em OLED e SHIELD também não são apagadas.
+        s.TweakBackup["oled.desconhecido"] = "1";
+        var oledRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Oled, s);
+        Assert.False(oledRes.AllRestored);
+        Assert.Equal(1, oledRes.PendingCount);
+        Assert.Equal("1", s.TweakBackup["oled.desconhecido"]);
+    }
+
+    [Fact]
+    public void L005c_roundtrip_and_process_died_mid_restore_preserves_pending_after_reload()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l005c-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l005c");
+            var sim = new Dictionary<string, string>(StringComparer.Ordinal) { ["clean.diagtrack"] = "4" };
+
+            var s = new AppSettings { AutoGameMode = true, GameModeTimer = true };
+            s.TweakBackup["comp.timer"] = "False|False";
+            s.TweakBackup["clean.diagtrack"] = "2";
+            s.TweakBackup["comp.desconhecido"] = "orig";
+            s.SaveTo(dir, vault);
+
+            // Simula morte do processo após restaurar apenas comp.timer (sem gravar o fim de clean.diagtrack ainda):
+            var fakeTweaks = new List<Tweak>
+            {
+                new()
+                {
+                    Id = "comp.timer", Title = "Timer",
+                    Restore = st => { st.AutoGameMode = false; st.GameModeTimer = false; },
+                    VerifyRestoredKeys = st => !st.AutoGameMode && !st.GameModeTimer ? new[] { "comp.timer" } : Array.Empty<string>(),
+                },
+                new()
+                {
+                    Id = "clean.diagtrack", Title = "DiagTrack",
+                    Restore = _ => sim["clean.diagtrack"] = "2",
+                    VerifyRestoredKeys = st => sim.GetValueOrDefault("clean.diagtrack") == st.TweakBackup.GetValueOrDefault("clean.diagtrack")
+                        ? new[] { "clean.diagtrack" } : Array.Empty<string>(),
+                },
+            };
+
+            var r1 = RecoveryCenter.RestoreGroup(RecoveryCenter.Competitive, s, fakeTweaks);
+            s.SaveTo(dir, vault);
+            Assert.Equal(new[] { "comp.timer" }, r1.RestoredKeys);
+            Assert.Equal(1, r1.PendingCount);
+
+            // Reabre após crash no meio: clean.diagtrack e comp.desconhecido sobreviveram; comp.timer já saiu.
+            var reloaded = AppSettings.LoadFrom(dir, vault);
+            Assert.False(reloaded.TweakBackup.ContainsKey("comp.timer"));
+            Assert.Equal("2", reloaded.TweakBackup["clean.diagtrack"]);
+            Assert.Equal("orig", reloaded.TweakBackup["comp.desconhecido"]);
+
+            // Retomada após reabertura: restaura clean.diagtrack e mantém comp.desconhecido.
+            var r2 = RecoveryCenter.RestoreGroup(RecoveryCenter.Cleanup, reloaded, fakeTweaks);
+            reloaded.SaveTo(dir, vault);
+            Assert.True(r2.AllRestored);
+            Assert.Equal("2", sim["clean.diagtrack"]);
+
+            var finalReload = AppSettings.LoadFrom(dir, vault);
+            Assert.False(finalReload.TweakBackup.ContainsKey("clean.diagtrack"));
+            Assert.Equal("orig", finalReload.TweakBackup["comp.desconhecido"]);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

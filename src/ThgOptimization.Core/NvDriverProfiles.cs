@@ -425,7 +425,8 @@ public static unsafe class NvDriverProfiles
                             int r = RestoreSingleSetting(s, baseProf, id, st.TweakBackup[key]);
                             if (r != 0 && r != NVAPI_SETTING_NOT_FOUND)
                                 errors.Add($"Global · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
-                            st.TweakBackup.Remove(key);
+                            else
+                                st.TweakBackup.Remove(key);
                         }
                         catch (Exception ex) { errors.Add(ex.Message); }
                     }
@@ -445,8 +446,10 @@ public static unsafe class NvDriverProfiles
                     if (prof == IntPtr.Zero) { st.TweakBackup.Remove(key); continue; }
                     string prev = st.TweakBackup[key]!;
                     int r = RestoreSingleSetting(s, prof, id, prev);
-                    if (r != 0 && r != NVAPI_SETTING_NOT_FOUND) errors.Add($"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
-                    st.TweakBackup.Remove(key);
+                    if (r != 0 && r != NVAPI_SETTING_NOT_FOUND)
+                        errors.Add($"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
+                    else
+                        st.TweakBackup.Remove(key);
                 }
                 catch (Exception ex) { errors.Add(ex.Message); }
             }
@@ -455,11 +458,26 @@ public static unsafe class NvDriverProfiles
             byte* name = stackalloc byte[4096];
             foreach (var key in profileKeys)
             {
-                PutString(name, key["nv.profile.".Length..]);
+                string profName = key["nv.profile.".Length..];
+                PutString(name, profName);
                 IntPtr prof;
-                if (((delegate* unmanaged<IntPtr, byte*, IntPtr*, int>)Fn(0x7E4A9A0B))(s.H, name, &prof) == 0)
-                    ((delegate* unmanaged<IntPtr, IntPtr, int>)Fn(0x17093206))(s.H, prof); // DeleteProfile
-                st.TweakBackup.Remove(key);
+                int findR = ((delegate* unmanaged<IntPtr, byte*, IntPtr*, int>)Fn(0x7E4A9A0B))(s.H, name, &prof);
+                if (findR == 0)
+                {
+                    int delR = ((delegate* unmanaged<IntPtr, IntPtr, int>)Fn(0x17093206))(s.H, prof); // DeleteProfile
+                    if (delR == 0 || delR == NVAPI_PROFILE_NOT_FOUND)
+                        st.TweakBackup.Remove(key);
+                    else
+                        errors.Add($"Perfil {profName}: código {delR}");
+                }
+                else if (findR == NVAPI_PROFILE_NOT_FOUND)
+                {
+                    st.TweakBackup.Remove(key);
+                }
+                else
+                {
+                    errors.Add($"Perfil {profName}: código {findR}");
+                }
             }
             s.Save();
             st.Save();

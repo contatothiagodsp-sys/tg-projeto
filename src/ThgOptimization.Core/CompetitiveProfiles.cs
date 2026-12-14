@@ -139,9 +139,13 @@ public static class CompetitiveProfiles
     /// Volta o que os perfis gravaram. Só devolve o valor de antes onde o valor atual ainda é o que o tHg gravou: se o
     /// usuário (ou um ajuste da página Competitivo, desfeito antes) mudou depois, fica como está.
     /// </summary>
-    public static int RestoreAll(AppSettings s)
+    public static int RestoreAll(AppSettings s) => RestoreConfirmed(s).Count;
+
+    internal static (int Count, List<string> Confirmed, bool HasFailures) RestoreConfirmed(AppSettings s)
     {
         int n = 0;
+        var confirmed = new List<string>();
+        bool hasFailures = false;
         foreach (var (bk, backup) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.prof.")).ToList())
         {
             try
@@ -150,33 +154,68 @@ public static class CompetitiveProfiles
                     && name is "CpuPriorityClass" or "IoPriority" && SafeExe(exe) && backup?.Split('|') is [_, _])
                 {
                     string path = $@"{Ifeo}\{exe}\PerfOptions";
+                    bool ok = false;
                     using (var k = Registry.LocalMachine.OpenSubKey(path, writable: true))
-                        if (k != null && k.GetValue(name) is int cur && ShouldRestore(backup, cur, out int? original))
+                    {
+                        if (k != null && k.GetValue(name) is int cur)
                         {
-                            if (original is int p) k.SetValue(name, p, RegistryValueKind.DWord);
-                            else k.DeleteValue(name, false);
-                            n++;
+                            if (ShouldRestore(backup, cur, out int? original))
+                            {
+                                if (original is int p) k.SetValue(name, p, RegistryValueKind.DWord);
+                                else k.DeleteValue(name, false);
+                                int? reread = k.GetValue(name) as int?;
+                                ok = reread == original;
+                                if (ok) n++;
+                            }
+                            else
+                            {
+                                // Alterado pelo usuário depois: não desfaz o valor atual, mas só descarta se o backup for válido e o valor atual divergir.
+                                ok = true;
+                            }
                         }
+                        else if (k == null || k.GetValue(name) == null)
+                        {
+                            // Se o original era ausente, já está no estado esperado; se não era, o dispositivo/chave sumiu.
+                            ok = backup.Split('|')[0] == "<ausente>";
+                        }
+                    }
                     DeleteIfEmpty(path);
                     DeleteIfEmpty($@"{Ifeo}\{exe}");
+                    if (ok) { s.TweakBackup.Remove(bk); confirmed.Add(bk); }
+                    else hasFailures = true;
                 }
                 else if (bk.StartsWith("comp.prof.fso@") && bk["comp.prof.fso@".Length..] is var exePath
                          && exePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
                     using var k = Registry.CurrentUser.CreateSubKey(Layers);
-                    if ((k.GetValue(exePath) as string ?? "").Contains(FsoFlag))
+                    string current = k.GetValue(exePath) as string ?? "";
+                    bool ok;
+                    if (current.Contains(FsoFlag))
                     {
                         if (backup is null or "<ausente>") GameLauncher.SetDisableFso(exePath, false);
                         else k.SetValue(exePath, backup, RegistryValueKind.String);
-                        n++;
+                        string? reread = k.GetValue(exePath) as string;
+                        ok = backup is null or "<ausente>"
+                            ? !(reread ?? "").Contains(FsoFlag)
+                            : string.Equals(reread, backup, StringComparison.Ordinal);
+                        if (ok) n++;
                     }
+                    else
+                    {
+                        ok = backup is null or "<ausente>" || string.Equals(current, backup, StringComparison.Ordinal);
+                    }
+                    if (ok) { s.TweakBackup.Remove(bk); confirmed.Add(bk); }
+                    else hasFailures = true;
+                }
+                else
+                {
+                    hasFailures = true;
                 }
             }
-            catch (Exception ex) { Infrastructure.AppLog.Warn("competitivo", ex); continue; }
-            s.TweakBackup.Remove(bk);
+            catch (Exception ex) { Infrastructure.AppLog.Warn("competitivo", ex); hasFailures = true; }
         }
         s.Save();
-        return n;
+        return (n, confirmed, hasFailures);
     }
 
     /// <summary>Apaga a chave do IFEO que ficou vazia (o tHg a criou só para as PerfOptions).</summary>

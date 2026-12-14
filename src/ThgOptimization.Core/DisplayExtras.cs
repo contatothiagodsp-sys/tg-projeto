@@ -116,17 +116,46 @@ public static unsafe class DisplayExtras
         WriteScreenOffSeconds((uint)(Math.Clamp(minutes, 0, 600) * 60));
     }
 
-    public static void RestoreOled(AppSettings s)
+    public static void RestoreOled(AppSettings s) => _ = RestoreOledConfirmed(s);
+
+    internal static IReadOnlyList<string> RestoreOledConfirmed(AppSettings s)
     {
+        var failed = new List<string>();
+        bool changed = false;
         if (s.TweakBackup.GetValueOrDefault("oled.autohide") is string a)
         {
-            var d = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = (nint)PInvoke.FindWindow("Shell_TrayWnd", null).Value, lParam = (IntPtr)(a == "1" ? 1 /* ABS_AUTOHIDE */ : 0) };
+            bool target = a == "1";
+            var d = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = (nint)PInvoke.FindWindow("Shell_TrayWnd", null).Value, lParam = (IntPtr)(target ? 1 /* ABS_AUTOHIDE */ : 0) };
             SHAppBarMessage(10, ref d);
+            if (TaskbarAutoHide == target)
+            {
+                s.TweakBackup.Remove("oled.autohide");
+                changed = true;
+            }
+            else
+                failed.Add("Ocultar barra de tarefas (OLED)");
         }
-        if (s.TweakBackup.GetValueOrDefault("oled.screenoff") is string m && int.TryParse(m, out int min))
-            WriteScreenOffSeconds((uint)(Math.Clamp(min, 0, 600) * 60));
-        foreach (var k in s.TweakBackup.Keys.Where(k => k.StartsWith("oled.")).ToList()) s.TweakBackup.Remove(k);
-        s.Save();
+        if (s.TweakBackup.GetValueOrDefault("oled.screenoff") is string m)
+        {
+            if (int.TryParse(m, out int min))
+            {
+                int clamped = Math.Clamp(min, 0, 600);
+                WriteScreenOffSeconds((uint)(clamped * 60));
+                if (ScreenOffMinutes() == clamped)
+                {
+                    s.TweakBackup.Remove("oled.screenoff");
+                    changed = true;
+                }
+                else
+                    failed.Add("Desligamento da tela (OLED)");
+            }
+            else
+                failed.Add("Desligamento da tela (OLED): cópia inválida");
+        }
+        foreach (var unknown in s.TweakBackup.Keys.Where(k => k.StartsWith("oled.", StringComparison.Ordinal) && k is not ("oled.autohide" or "oled.screenoff")).ToList())
+            failed.Add($"Sem restaurador disponível para: {unknown}");
+        if (changed) s.Save();
+        return failed;
     }
 
     /// <summary>Windows 11 24H2 Automatic Color Management (ACM): lê/define via DisplayConfig (ou indica se indisponível).</summary>

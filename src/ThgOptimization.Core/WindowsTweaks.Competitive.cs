@@ -61,6 +61,35 @@ public static partial class WindowsTweaks
         return failed;
     }
 
+    internal static IReadOnlyList<string> RestoreCompetitiveConfirmed(IEnumerable<Tweak> tweaks, AppSettings s, out List<string> restoredKeys)
+    {
+        var failed = RestoreConfirmedTweaks(
+            tweaks,
+            s,
+            k => k.StartsWith("comp.", StringComparison.Ordinal)
+                 && !k.StartsWith("comp.irq@", StringComparison.Ordinal)
+                 && !k.StartsWith("comp.prof.", StringComparison.Ordinal),
+            out restoredKeys);
+
+        var irqRes = IrqRestoreConfirmed(s);
+        foreach (var k in irqRes.Confirmed)
+        {
+            s.TweakBackup.Remove(k);
+            restoredKeys.Add(k);
+        }
+        if (irqRes.HasFailures)
+            failed.Add("Afinidade de interrupções");
+
+        var profRes = CompetitiveProfiles.RestoreConfirmed(s);
+        foreach (var k in profRes.Confirmed)
+            restoredKeys.Add(k);
+        if (profRes.HasFailures)
+            failed.Add("Perfis competitivos");
+
+        s.Save();
+        return failed;
+    }
+
     internal static IReadOnlyList<string> RestoreCompetitiveCore(IEnumerable<Tweak> tweaks, AppSettings s)
     {
         var list = tweaks.ToList();
@@ -121,6 +150,12 @@ public static partial class WindowsTweaks
             s.AutoGameMode = auto == bool.TrueString;
             s.GameModeTimer = timer == bool.TrueString;
         },
+        VerifyRestoredKeys = s =>
+            s.TweakBackup.GetValueOrDefault("comp.timer")?.Split('|') is [var auto, var timer]
+            && s.AutoGameMode == (auto == bool.TrueString)
+            && s.GameModeTimer == (timer == bool.TrueString)
+                ? new[] { "comp.timer" }
+                : Array.Empty<string>(),
     };
 
     // ------------------------------------------------------------------ Módulo 1 · mouse e teclado USB
@@ -200,7 +235,26 @@ public static partial class WindowsTweaks
             if (denied == keys.Count) throw new InvalidOperationException("O Windows não deixou alterar as chaves dos aparelhos USB.");
         },
         Restore = RestoreHidPower,
+        VerifyRestoredKeys = VerifyHidPower,
     };
+
+    private static IReadOnlyList<string> VerifyHidPower(AppSettings s)
+    {
+        var ok = new List<string>();
+        foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.hidpm.")).ToList())
+        {
+            var parts = bk["comp.hidpm.".Length..].Split('@', 2);
+            if (parts.Length != 2 || !HidPowerValues.Contains(parts[0]) || !parts[1].StartsWith(UsbEnum + @"\", StringComparison.OrdinalIgnoreCase)
+                || !parts[1].EndsWith(@"\Device Parameters", StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                using var k = Registry.LocalMachine.OpenSubKey(parts[1], writable: false);
+                if (k != null && EncodeValue(k, parts[0]) == prev) ok.Add(bk);
+            }
+            catch { }
+        }
+        return ok;
+    }
 
     /// <summary>Volta cada valor de energia dos aparelhos USB. Aparelho desconectado é pulado; falha ao gravar vira exceção
     /// no fim (depois de tentar todos), para a restauração ser contada como incompleta e as cópias ficarem.</summary>
@@ -290,6 +344,20 @@ public static partial class WindowsTweaks
                 else key.DeleteValue(parts[0], false);
             }
         },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.nagle.")).ToList())
+            {
+                var parts = bk["comp.nagle.".Length..].Split('@', 2);
+                if (parts.Length != 2 || !NagleValues.Contains(parts[0]) || !parts[1].StartsWith(TcpIfaces + @"\", StringComparison.OrdinalIgnoreCase)) continue;
+                using var key = Registry.LocalMachine.OpenSubKey(parts[1], writable: false);
+                if (key == null) continue;
+                string cur = key.GetValue(parts[0]) is int v ? v.ToString() : "<ausente>";
+                if (cur == prev) ok.Add(bk);
+            }
+            return ok;
+        },
     };
 
     // ------------------------------------------------------------------ Módulo 2 · afinidade de interrupções (IRQ)
@@ -362,16 +430,39 @@ public static partial class WindowsTweaks
     }
 
     /// <summary>Volta cada dispositivo alterado ao que era antes do tHg.</summary>
-    public static void IrqRestoreAll(AppSettings s)
+    public static void IrqRestoreAll(AppSettings s) => _ = IrqRestoreConfirmed(s);
+
+    internal static (List<string> Confirmed, bool HasFailures) IrqRestoreConfirmed(AppSettings s)
     {
+        var confirmed = new List<string>();
+        bool hasFailures = false;
         foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.irq@")).ToList())
         {
             string path = bk["comp.irq@".Length..];
             if (!path.StartsWith(@"SYSTEM\CurrentControlSet\Enum\PCI\", StringComparison.OrdinalIgnoreCase)
-                || !path.EndsWith(@"Interrupt Management\Affinity Policy", StringComparison.OrdinalIgnoreCase)) continue;
-            using var k = Registry.LocalMachine.OpenSubKey(path, writable: true);
-            if (k != null) WriteAffinity(k, prev, defaultOnly: false);
+                || !path.EndsWith(@"Interrupt Management\Affinity Policy", StringComparison.OrdinalIgnoreCase))
+            {
+                hasFailures = true;
+                continue;
+            }
+            try
+            {
+                using var k = Registry.LocalMachine.OpenSubKey(path, writable: true);
+                if (k == null) { hasFailures = true; continue; }
+                WriteAffinity(k, prev, defaultOnly: false);
+                string cur = $"{(k.GetValue("DevicePolicy") is int p ? p.ToString() : "-")}|{(k.GetValue("AssignmentSetOverride") is byte[] b ? Convert.ToHexString(b) : "-")}";
+                if (string.Equals(cur, prev ?? "-|-", StringComparison.OrdinalIgnoreCase))
+                    confirmed.Add(bk);
+                else
+                    hasFailures = true;
+            }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("competitivo", $"Restaurar IRQ {path}: {ex.Message}");
+                hasFailures = true;
+            }
         }
+        return (confirmed, hasFailures);
     }
 
     /// <summary>Grava a cópia "política|máscara em hex" ("-" = não existia). defaultOnly: ignora uma cópia que já era fixada.</summary>
@@ -444,6 +535,18 @@ public static partial class WindowsTweaks
                 if (prev is null or "<ausente>") k.DeleteValue(exe, false);
                 else k.SetValue(exe, prev, RegistryValueKind.String);
             }
+        },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.cs2@")).ToList())
+            {
+                string exe = bk["comp.cs2@".Length..];
+                if (!exe.EndsWith(@"\cs2.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                string cur = ReadString(Registry.CurrentUser, Layers, exe) ?? "<ausente>";
+                if (cur == (prev ?? "<ausente>")) ok.Add(bk);
+            }
+            return ok;
         },
     };
 
@@ -547,6 +650,18 @@ public static partial class WindowsTweaks
             gameMode?.Restore(s);
             hags?.Restore(s);
         },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.gta@")).ToList())
+            {
+                string exe = bk["comp.gta@".Length..];
+                if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
+                string cur = ReadString(Registry.CurrentUser, DxPath, exe) ?? "<ausente>";
+                if (cur == (prev ?? "<ausente>")) ok.Add(bk);
+            }
+            return ok;
+        },
     };
 
     private static Tweak LolTweak() => MultiRegTweak("comp.lol", "League of Legends: sem Game DVR",
@@ -633,6 +748,19 @@ public static partial class WindowsTweaks
         {
             foreach (var n in BcdNames)
                 if (s.TweakBackup.GetValueOrDefault($"comp.hpet.{n}") is string prev && prev is "yes" or "no" or "<ausente>") BcdApply(n, prev);
+        },
+        VerifyRestoredKeys = s =>
+        {
+            var d = BcdCurrent();
+            if (d == null) return Array.Empty<string>();
+            var ok = new List<string>();
+            foreach (var n in BcdNames)
+            {
+                string bk = $"comp.hpet.{n}";
+                if (s.TweakBackup.GetValueOrDefault(bk) is string prev && BcdState(d, n) == prev)
+                    ok.Add(bk);
+            }
+            return ok;
         },
     };
 
@@ -737,6 +865,18 @@ public static partial class WindowsTweaks
                 using var k = Registry.LocalMachine.OpenSubKey(p, writable: true);
                 if (k != null) PutValue(k, name, prev);
             }
+        },
+        VerifyRestoredKeys = s =>
+        {
+            var ok = new List<string>();
+            foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith(id + "@")).ToList())
+            {
+                string p = bk[(id.Length + 1)..];
+                if (!p.StartsWith(GpuClass + @"\", StringComparison.OrdinalIgnoreCase)) continue;
+                using var k = Registry.LocalMachine.OpenSubKey(p, writable: false);
+                if (k != null && EncodeValue(k, name) == prev) ok.Add(bk);
+            }
+            return ok;
         },
     };
 
