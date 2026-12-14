@@ -35,6 +35,8 @@ public sealed class Tweak : INotifyPropertyChanged
     internal bool AvoidDualCcdX3d { get; init; }
     internal bool AvoidHybridCpu { get; init; }
     internal Func<bool?> Read { get; init; } = () => null;
+    /// <summary>Captura e persiste os originais antes de qualquer escrita no sistema ou na lista da sessão.</summary>
+    internal Action<AppSettings>? PrepareBackup { get; init; }
     internal Action<bool, AppSettings> Write { get; init; } = (_, _) => { };
     internal Action<AppSettings> Restore { get; init; } = _ => { };
     /// <summary>Confirma por releitura quais chaves deste ajuste em <see cref="AppSettings.TweakBackup"/> voltaram ao valor guardado.</summary>
@@ -122,24 +124,10 @@ public static partial class WindowsTweaks
                           "Notebook: Alto desempenho. A CPU fica pronta para subir o clock na hora.",
             Effect = "Menos engasgos e 1% low melhor, principalmente em jogos que dependem da CPU. Gasta um pouco mais de energia em repouso.",
             Read = () => PowerPlan.IsGamingPlan(ActiveScheme()),
-            Write = (on, s) =>
-            {
-                if (!s.TweakBackup.ContainsKey("power")) s.TweakBackup["power"] = ActiveScheme();
-                if (on)
-                {
-                    string err = PowerPlan.ActivateBest();
-                    if (err.Length > 0) throw new InvalidOperationException(err);
-                }
-                else if (s.TweakBackup["power"] is string prev && !PowerPlan.IsGamingPlan(prev))
-                    PowerCfgChecked($"/setactive {SafeGuid(prev)}");
-                else PowerCfgChecked($"/setactive {PowerPlan.Balanced}");
-            },
-            Restore = s => { if (SafeGuid(s.TweakBackup.GetValueOrDefault("power")) is string prev) PowerCfgChecked($"/setactive {prev}"); },
-            VerifyRestoredKeys = s =>
-                SafeGuid(s.TweakBackup.GetValueOrDefault("power")) is string prev
-                && string.Equals(ActiveScheme(), prev, StringComparison.OrdinalIgnoreCase)
-                    ? new[] { "power" }
-                    : Array.Empty<string>(),
+            PrepareBackup = s => PreparePowerBackup(s, RealPowerBackupIo.Instance, () => s.Save()),
+            Write = (on, s) => WritePowerWithIo(on, s, RealPowerBackupIo.Instance, () => s.Save()),
+            Restore = s => RestorePowerWithIo(s, RealPowerBackupIo.Instance),
+            VerifyRestoredKeys = s => VerifyPowerRestoredWithIo(s, RealPowerBackupIo.Instance),
         },
         RegTweak("gamemode", "Modo de Jogo",
             "Dá prioridade ao jogo e evita que o Windows Update instale ou reinicie durante a partida.",
@@ -191,27 +179,10 @@ public static partial class WindowsTweaks
             Description = "Desmarca \"Aprimorar precisão do ponteiro\": o cursor anda sempre a mesma distância para o mesmo movimento.",
             Effect = "Não muda FPS, mas deixa a mira consistente em jogos de tiro.",
             Read = () => ReadString(Registry.CurrentUser, @"Control Panel\Mouse", "MouseSpeed") == "0",
-            Write = (on, s) =>
-            {
-                foreach (var n in new[] { "MouseSpeed", "MouseThreshold1", "MouseThreshold2" })
-                    if (!s.TweakBackup.ContainsKey($"mouse.{n}")) s.TweakBackup[$"mouse.{n}"] = ReadString(Registry.CurrentUser, @"Control Panel\Mouse", n);
-                var v = on ? new[] { "0", "0", "0" } : new[] { "1", "6", "10" }; // padrão do Windows
-                ApplyMouse(v);
-            },
-            Restore = s =>
-            {
-                if (!s.TweakBackup.ContainsKey("mouse.MouseSpeed")) return;
-                ApplyMouse(MouseRestoreValues(s.TweakBackup));
-            },
-            VerifyRestoredKeys = s =>
-            {
-                string[] names = { "MouseSpeed", "MouseThreshold1", "MouseThreshold2" };
-                string[] expected = MouseRestoreValues(s.TweakBackup);
-                for (int i = 0; i < names.Length; i++)
-                    if (ReadString(Registry.CurrentUser, @"Control Panel\Mouse", names[i]) != expected[i])
-                        return Array.Empty<string>();
-                return s.TweakBackup.Keys.Where(k => k.StartsWith("mouse.", StringComparison.Ordinal)).ToList();
-            },
+            PrepareBackup = s => PrepareMouseBackup(s, RealMouseBackupIo.Instance, () => s.Save()),
+            Write = (on, s) => WriteMouseWithIo(on, s, RealMouseBackupIo.Instance, () => s.Save()),
+            Restore = s => RestoreMouseWithIo(s, RealMouseBackupIo.Instance),
+            VerifyRestoredKeys = s => VerifyMouseRestoredWithIo(s, RealMouseBackupIo.Instance),
         },
         // ---------------- v0.17 · TURBO ----------------
 
@@ -913,46 +884,10 @@ public static partial class WindowsTweaks
         AvoidDualCcdX3d = avoidDualCcdX3d,
         AvoidHybridCpu = avoidHybridCpu,
         Read = () => AcIndex("scheme_current", sub, setting) is int v ? v == on : null,
-        Write = (enable, s) =>
-        {
-            string scheme = ActiveScheme() ?? "scheme_current";
-            string bk = $"{id}.{scheme}";
-            if (!s.TweakBackup.ContainsKey(bk) && AcIndex(scheme, sub, setting) is int cur) { s.TweakBackup[bk] = cur.ToString(); s.Save(); }
-            // TryParse: a cópia vem de um arquivo; valor ilegível volta ao padrão do Windows em vez de derrubar o ajuste.
-            int value = enable ? on : (int.TryParse(s.TweakBackup.GetValueOrDefault(bk), out int prev) && prev != on ? prev : DefaultOff(on));
-            string? schemeOrNull = scheme == "scheme_current" ? null : scheme;
-            if (!Infrastructure.PowerApi.WriteAc(schemeOrNull, sub, setting, (uint)value))
-            {
-                PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {value}");
-                PowerCfgChecked("/setactive scheme_current"); // aplica na hora
-            }
-        },
-        Restore = s =>
-        {
-            var matches = s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList();
-            if (matches.Count == 0) return;
-            foreach (var (key, prev) in matches)
-            {
-                if (prev is null) continue;
-                if (SafeGuid(key[(id.Length + 1)..]) is not string scheme || !int.TryParse(prev, out int v)) continue; // valor alterado fora do app
-                string? schemeOrNull = scheme == "scheme_current" ? null : scheme;
-                if (!Infrastructure.PowerApi.WriteAc(schemeOrNull, sub, setting, (uint)v))
-                    PowerCfgChecked($"/setacvalueindex {scheme} {sub} {setting} {v}");
-            }
-            if (!Infrastructure.PowerApi.SetActiveScheme(ActiveScheme() ?? ""))
-                PowerCfgChecked("/setactive scheme_current");
-        },
-        VerifyRestoredKeys = s =>
-        {
-            var ok = new List<string>();
-            foreach (var (key, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList())
-            {
-                if (prev is null) continue;
-                if (SafeGuid(key[(id.Length + 1)..]) is not string scheme || !int.TryParse(prev, out int v)) continue;
-                if (AcIndex(scheme, sub, setting) == v) ok.Add(key);
-            }
-            return ok;
-        },
+        PrepareBackup = s => PreparePowerSettingBackup(id, sub, setting, s, RealPowerBackupIo.Instance, () => s.Save()),
+        Write = (enable, s) => WritePowerSettingWithIo(id, sub, setting, on, enable, s, RealPowerBackupIo.Instance, () => s.Save()),
+        Restore = s => RestorePowerSettingWithIo(id, sub, setting, s, RealPowerBackupIo.Instance),
+        VerifyRestoredKeys = s => VerifyPowerSettingRestoredWithIo(id, sub, setting, s, RealPowerBackupIo.Instance),
     };
 
     /// <summary>Sem cópia guardada, "desligar" volta ao padrão do Windows: suspensão USB e ASPM ligados, core parking livre.</summary>

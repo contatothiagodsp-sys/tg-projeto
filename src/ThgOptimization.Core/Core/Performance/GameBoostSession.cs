@@ -58,6 +58,7 @@ public static class GameBoostSession
                     continue;
                 }
                 progress?.Invoke($"Ligando: {t.Title}…");
+                t.PrepareBackup?.Invoke(s);
                 Remember(s, t.Id);
                 t.Write(true, s);
                 bool? after = SafeRead(t);
@@ -76,6 +77,8 @@ public static class GameBoostSession
             }
             catch (Exception ex)
             {
+                if (!s.Read(x => x.TweakBackup.Keys.Any(k => WindowsTweaks.BackupMatchesTweak(k, t.Id))))
+                    Forget(s, t.Id);
                 failed++;
                 notes.Add($"{t.Title}: {ex.Message}");
             }
