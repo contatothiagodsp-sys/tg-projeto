@@ -173,6 +173,8 @@ fn current_user_sid_string() -> Option<String> {
 
 /// O cliente do pipe padrão precisa ser o tHgOptimization.exe da mesma pasta do agente. A ACL já restringe ao usuário, mas
 /// qualquer programa desse usuário passaria por ela; este é o portão de quem pode mandar no agente elevado.
+/// Limite conhecido: conferir o caminho do cliente não protege contra injeção em um tHgOptimization.exe sem elevação;
+/// por isso a lista de comandos do agente deve continuar fechada e sem efeito perigoso.
 pub fn is_expected_client(client_image: &std::path::Path, agent_exe: &std::path::Path) -> bool {
     let Some(dir) = agent_exe.parent() else {
         return false;
