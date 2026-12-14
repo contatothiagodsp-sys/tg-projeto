@@ -18,7 +18,7 @@ use windows::Win32::Security::{
     TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
-    FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
     PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -35,6 +35,7 @@ use windows::Win32::System::Threading::{
 pub const DEFAULT_PIPE_NAME: &str = "tHgOptimization.Agent.v2";
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const PIPE_IO_TIMEOUT_MS: u32 = 3000;
+const REJECTED_CLIENT_DRAIN_MS: u32 = 200;
 /// Instâncias do pipe atendidas ao mesmo tempo (a UI faz no máximo umas poucas chamadas simultâneas).
 const PIPE_INSTANCES: u32 = 4;
 
@@ -314,14 +315,59 @@ fn serve_instance(pipe: HANDLE, state: &Arc<AppState>, verify_client: bool) {
                     out.push(b'\n');
                     write_all_overlapped(pipe, &out);
                 }
+                wait_client_close(pipe, REJECTED_CLIENT_DRAIN_MS);
             } else {
                 handle_connection(pipe, state);
+                wait_client_close(pipe, PIPE_IO_TIMEOUT_MS);
             }
             unsafe {
-                let _ = FlushFileBuffers(pipe);
                 let _ = DisconnectNamedPipe(pipe);
             }
         }
+    }
+}
+
+fn wait_client_close(pipe: HANDLE, timeout_ms: u32) {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+    unsafe {
+        let Ok(ev) = CreateEventW(None, true, false, None) else {
+            return;
+        };
+        let mut buf = [0u8; 64];
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let wait_ms = remaining.as_millis().min(timeout_ms as u128) as u32;
+            let _ = ResetEvent(ev);
+            let mut ov = OVERLAPPED {
+                hEvent: ev,
+                ..Default::default()
+            };
+            let mut n = 0u32;
+            let call = ReadFile(pipe, Some(&mut buf), Some(&mut n), Some(&mut ov));
+            if call.is_err() {
+                let err = GetLastError();
+                if err == ERROR_IO_PENDING {
+                    if WaitForSingleObject(ev, wait_ms) != WAIT_OBJECT_0 {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                        break;
+                    }
+                    if GetOverlappedResult(pipe, &ov, &mut n, false).is_err() {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        let _ = CloseHandle(ev);
     }
 }
 
@@ -736,5 +782,126 @@ mod tests {
         let status = parse_and_dispatch(br#"{"command":"status"}"#, &state).unwrap();
         assert!(status.ok);
         assert_eq!(status.status.unwrap().version, env!("CARGO_PKG_VERSION"));
+    }
+
+    fn create_single_test_pipe(pipe_name: &str) -> HANDLE {
+        let full_pipe = format!(r"\\.\pipe\{pipe_name}");
+        let pipe_wide: Vec<u16> = full_pipe.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            CreateNamedPipeW(
+                PCWSTR(pipe_wide.as_ptr()),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                MAX_MESSAGE_BYTES as u32,
+                MAX_MESSAGE_BYTES as u32,
+                PIPE_IO_TIMEOUT_MS,
+                None,
+            )
+        }
+    }
+
+    fn connect_test_pipe_client(pipe_name: &str, timeout: Duration) -> std::fs::File {
+        let full_pipe = format!(r"\\.\pipe\{pipe_name}");
+        let deadline = Instant::now() + timeout;
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(&full_pipe) {
+                Ok(f) => return f,
+                Err(err) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "Falha ao conectar no pipe de teste {full_pipe}: {err}"
+                    );
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn non_reading_client_does_not_block_pipe_beyond_timeout() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let pipe_name = format!("thg-test-ipc-drain-{}", std::process::id());
+        let pipe = create_single_test_pipe(&pipe_name);
+        assert!(!pipe.is_invalid());
+
+        let state = AppState::new();
+        let server_state = Arc::clone(&state);
+        let raw = pipe.0 as usize;
+        let server = std::thread::spawn(move || {
+            serve_instance(HANDLE(raw as *mut c_void), &server_state, false);
+        });
+
+        let mut client1 = connect_test_pipe_client(&pipe_name, Duration::from_secs(2));
+        client1.write_all(br#"{"command":"ping"}"#).unwrap();
+        client1.write_all(b"\n").unwrap();
+        client1.flush().unwrap();
+
+        let start = Instant::now();
+        let mut client2 = connect_test_pipe_client(&pipe_name, Duration::from_secs(6));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "Servidor ficou preso além do prazo: {:?}",
+            start.elapsed()
+        );
+
+        client2.write_all(br#"{"command":"shutdown"}"#).unwrap();
+        client2.write_all(b"\n").unwrap();
+        client2.flush().unwrap();
+
+        let mut line = String::new();
+        let mut reader = BufReader::new(&mut client2);
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("encerrando"), "Resposta inesperada: {line}");
+        drop(reader);
+        drop(client2);
+        drop(client1);
+
+        server.join().unwrap();
+        unsafe {
+            let _ = CloseHandle(pipe);
+        }
+    }
+
+    #[test]
+    fn rejected_client_that_never_reads_does_not_hold_instance() {
+        use std::io::{BufRead, BufReader};
+
+        let pipe_name = format!("thg-test-ipc-reject-{}", std::process::id());
+        let pipe = create_single_test_pipe(&pipe_name);
+        assert!(!pipe.is_invalid());
+
+        let state = AppState::new();
+        let server_state = Arc::clone(&state);
+        let raw = pipe.0 as usize;
+        let server = std::thread::spawn(move || {
+            serve_instance(HANDLE(raw as *mut c_void), &server_state, true);
+        });
+
+        let client1 = connect_test_pipe_client(&pipe_name, Duration::from_secs(2));
+
+        let start = Instant::now();
+        let mut client2 = connect_test_pipe_client(&pipe_name, Duration::from_secs(3));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "Cliente recusado segurou a instância por {:?}",
+            start.elapsed()
+        );
+
+        let mut line = String::new();
+        let mut reader = BufReader::new(&mut client2);
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("não autorizado"), "Resposta inesperada: {line}");
+
+        state.shutdown.store(true, Ordering::SeqCst);
+        drop(reader);
+        drop(client2);
+        drop(client1);
+
+        server.join().unwrap();
+        unsafe {
+            let _ = CloseHandle(pipe);
+        }
     }
 }
