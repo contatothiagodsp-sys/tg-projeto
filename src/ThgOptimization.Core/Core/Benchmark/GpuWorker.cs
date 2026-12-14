@@ -52,10 +52,10 @@ public sealed record GpuWorkerRequest(string Mode, int Width = 1280, int Height 
     }
 }
 
-/// <summary>Uma linha do processo da GPU: "THG " + JSON. Kind: status, result, error, closed.</summary>
+/// <summary>Uma linha do processo da GPU: "THG " + JSON. Kind: status, result, error, closed, cancelled.</summary>
 public sealed record GpuWorkerMessage(string Kind, double Fps = 0, long Frames = 0, double Progress = 0, string? Adapter = null,
                                       double AvgFps = 0, double Low1Fps = 0, double Seconds = 0, int Width = 0, int Height = 0, string? Message = null,
-                                      long Errors = 0, double TestedGb = 0)
+                                      long Errors = 0, double TestedGb = 0, double VerifiedGb = 0, int Passes = 0)
 {
     public const string Prefix = "THG ";
     private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -103,6 +103,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     public GpuWorkerMessage? Result { get; private set; }
     public string? Error { get; private set; }
     public bool ClosedByUser { get; private set; }
+    public bool Cancelled { get; private set; }
     public bool Running => _proc is { HasExited: false };
     public Task<GpuWorkerMessage?> Completion => _done.Task;
 
@@ -176,16 +177,25 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
                 ClosedByUser = true;
                 Fail("Interrompido: a janela do teste de GPU foi fechada.", error: false);
                 break;
+            case "cancelled":
+                Cancelled = true;
+                Vram(m);
+                if (!_stopRequested) Fail(m.Message ?? "Interrompido antes de concluir.", error: false);
+                break;
         }
     }
 
-    /// <summary>Teste de VRAM: erros de conferência acumulados e quanto da memória está em teste.</summary>
+    /// <summary>Teste de VRAM: erros de conferência acumulados, memória reservada, verificada e passadas concluídas.</summary>
     public long Errors { get; private set; }
     public double TestedGb { get; private set; }
+    public double VerifiedGb { get; private set; }
+    public int Passes { get; private set; }
 
     private void Vram(GpuWorkerMessage m)
     {
         if (m.TestedGb > 0) TestedGb = m.TestedGb;
+        if (m.VerifiedGb > 0) VerifiedGb = m.VerifiedGb;
+        if (m.Passes > Passes) Passes = m.Passes;
         if (m.Errors <= Errors) return;
         Errors = m.Errors;
         Fail($"REPROVADO: {Errors} erro(s) na memória de vídeo. Se a memória da GPU tem overclock, volte um passo.", error: true);
@@ -195,7 +205,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     internal void Exited(int code)
     {
         Fps = 0;
-        if (Result == null && Error == null && !ClosedByUser && !_stopRequested)
+        if (Result == null && Error == null && !ClosedByUser && !Cancelled && !_stopRequested)
         {
             Error = $"o processo da GPU fechou sem aviso (código {code})";
             Fail("REPROVADO: o teste de GPU caiu sem aviso. Costuma ser o driver de vídeo reiniciando (TDR) por overclock ou undervolt instável na placa de vídeo.", error: true);

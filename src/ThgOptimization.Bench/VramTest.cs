@@ -24,11 +24,23 @@ public sealed class VramTest
     public TimeSpan Duration { get; init; } = TimeSpan.FromMinutes(5);
 
     public string AdapterUsed { get; private set; } = "";
+    public double ReservedGb { get; private set; }
+    public double VerifiedGb { get; private set; }
     public double TestedGb { get; private set; }
     public long Errors => Interlocked.Read(ref _errors);
     public int Passes { get; private set; }
     public double Progress { get; private set; }
+    public bool Cancelled { get; private set; }
     private long _errors;
+
+    internal interface IVramPassOps
+    {
+        void BeginFill();
+        void FillChunk(int chunkIndex, uint seed, bool invert);
+        void BeginCheck();
+        void CheckChunk(int chunkIndex, uint seed, bool invert);
+        uint EndPassAndReadErrors();
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Params { public uint Count, Seed, Invert, Pad; }
@@ -99,7 +111,8 @@ void Check(uint3 id : SV_DispatchThreadID)
                 catch (Exception ex) when (ex is SharpGen.Runtime.SharpGenException or OutOfMemoryException) { refused = ex.Message; break; }
             }
             if (chunks.Count == 0) throw new InvalidOperationException("O driver não liberou memória de vídeo para o teste" + (refused != null ? $" ({refused})." : "."));
-            TestedGb = chunks.Count * (double)ChunkMb / 1024;
+            ReservedGb = chunks.Count * (double)ChunkMb / 1024;
+            TestedGb = ReservedGb;
 
             void SetParams(uint seed, bool invert)
             {
@@ -108,43 +121,126 @@ void Check(uint3 id : SV_DispatchThreadID)
                 ctx.Unmap(cb);
             }
 
-            var sw = Stopwatch.StartNew();
             ctx.CSSetConstantBuffer(0, cb);
-            while (!ct.IsCancellationRequested && sw.Elapsed < Duration)
-            {
-                bool invert = (Passes & 1) == 1;
-                ctx.CSSetShader(fill);
-                for (int c = 0; c < chunks.Count && !ct.IsCancellationRequested; c++)
-                {
-                    SetParams(Seed(Passes, c), invert);
-                    ctx.CSSetUnorderedAccessView(0, chunks[c]);
-                    ctx.Dispatch(Groups, 1, 1);
-                }
-                ctx.ClearUnorderedAccessView(errUav, new Vortice.Mathematics.Int4(0, 0, 0, 0));
-                ctx.CSSetShader(check);
-                ctx.CSSetUnorderedAccessView(1, errUav);
-                for (int c = 0; c < chunks.Count && !ct.IsCancellationRequested; c++)
-                {
-                    SetParams(Seed(Passes, c), invert);
-                    ctx.CSSetUnorderedAccessView(0, chunks[c]);
-                    ctx.Dispatch(Groups, 1, 1);
-                }
-                ctx.CopyResource(staging, errBuf);
-                var read = ctx.Map(staging, MapMode.Read); // espera a GPU terminar a passada
-                uint bad = (uint)Marshal.ReadInt32(read.DataPointer);
-                ctx.Unmap(staging);
-                if (device.DeviceRemovedReason.Failure)
-                    throw new InvalidOperationException($"o driver de vídeo reiniciou durante o teste ({device.DeviceRemovedReason.Description}).");
-                Interlocked.Add(ref _errors, bad);
-                Passes++;
-                Progress = Math.Min(1, sw.Elapsed / Duration);
-                onStatus?.Invoke();
-            }
+            var ops = new D3D11PassOps(device, ctx, fill, check, errUav, errBuf, staging, chunks, SetParams);
+            RunPassLoop(chunks.Count, ops, ct, onStatus);
         }
         finally
         {
             for (int i = disposables.Count - 1; i >= 0; i--)
                 try { disposables[i].Dispose(); } catch { }
+        }
+    }
+
+    internal void RunPassLoop(int chunkCount, IVramPassOps ops, CancellationToken ct, Action? onStatus = null, TimeProvider? timeProvider = null)
+    {
+        if (chunkCount <= 0) throw new ArgumentOutOfRangeException(nameof(chunkCount));
+        if (ReservedGb <= 0)
+        {
+            ReservedGb = chunkCount * (double)ChunkMb / 1024;
+            TestedGb = ReservedGb;
+        }
+        var time = timeProvider ?? TimeProvider.System;
+        long startTicks = time.GetTimestamp();
+        while (!ct.IsCancellationRequested && time.GetElapsedTime(startTicks) < Duration)
+        {
+            bool invert = (Passes & 1) == 1;
+            ops.BeginFill();
+            for (int c = 0; c < chunkCount; c++)
+            {
+                if (ct.IsCancellationRequested) { Cancelled = true; return; }
+                ops.FillChunk(c, Seed(Passes, c), invert);
+            }
+            if (ct.IsCancellationRequested) { Cancelled = true; return; }
+
+            ops.BeginCheck();
+            int checkedChunks = 0;
+            for (int c = 0; c < chunkCount; c++)
+            {
+                if (ct.IsCancellationRequested) { Cancelled = true; break; }
+                ops.CheckChunk(c, Seed(Passes, c), invert);
+                if (ct.IsCancellationRequested) { Cancelled = true; break; }
+                checkedChunks++;
+            }
+            if (checkedChunks > 0)
+            {
+                uint bad = ops.EndPassAndReadErrors();
+                Interlocked.Add(ref _errors, bad);
+                double verified = checkedChunks * (double)ChunkMb / 1024;
+                if (verified > VerifiedGb) VerifiedGb = verified;
+            }
+            if (Cancelled || ct.IsCancellationRequested || checkedChunks < chunkCount)
+            {
+                Cancelled = true;
+                onStatus?.Invoke();
+                return;
+            }
+            Passes++;
+            var elapsed = time.GetElapsedTime(startTicks);
+            Progress = Duration > TimeSpan.Zero ? Math.Min(1, elapsed / Duration) : 1;
+            onStatus?.Invoke();
+        }
+        if (ct.IsCancellationRequested) Cancelled = true;
+    }
+
+    private sealed class D3D11PassOps : IVramPassOps
+    {
+        private readonly ID3D11Device _device;
+        private readonly ID3D11DeviceContext _ctx;
+        private readonly ID3D11ComputeShader _fill, _check;
+        private readonly ID3D11UnorderedAccessView _errUav;
+        private readonly ID3D11Buffer _errBuf, _staging;
+        private readonly List<ID3D11UnorderedAccessView> _chunks;
+        private readonly Action<uint, bool> _setParams;
+
+        public D3D11PassOps(
+            ID3D11Device device,
+            ID3D11DeviceContext ctx,
+            ID3D11ComputeShader fill,
+            ID3D11ComputeShader check,
+            ID3D11UnorderedAccessView errUav,
+            ID3D11Buffer errBuf,
+            ID3D11Buffer staging,
+            List<ID3D11UnorderedAccessView> chunks,
+            Action<uint, bool> setParams)
+        {
+            _device = device; _ctx = ctx; _fill = fill; _check = check;
+            _errUav = errUav; _errBuf = errBuf; _staging = staging;
+            _chunks = chunks; _setParams = setParams;
+        }
+
+        public void BeginFill() => _ctx.CSSetShader(_fill);
+
+        public void FillChunk(int chunkIndex, uint seed, bool invert)
+        {
+            _setParams(seed, invert);
+            _ctx.CSSetUnorderedAccessView(0, _chunks[chunkIndex]);
+            _ctx.Dispatch(Groups, 1, 1);
+        }
+
+        public void BeginCheck()
+        {
+            _ctx.ClearUnorderedAccessView(_errUav, new Vortice.Mathematics.Int4(0, 0, 0, 0));
+            _ctx.CSSetShader(_check);
+            _ctx.CSSetUnorderedAccessView(1, _errUav);
+        }
+
+        public void CheckChunk(int chunkIndex, uint seed, bool invert)
+        {
+            _setParams(seed, invert);
+            _ctx.CSSetUnorderedAccessView(0, _chunks[chunkIndex]);
+            _ctx.Dispatch(Groups, 1, 1);
+        }
+
+        public uint EndPassAndReadErrors()
+        {
+            _ctx.CopyResource(_staging, _errBuf);
+            var read = _ctx.Map(_staging, MapMode.Read); // espera a GPU terminar a passada
+            uint bad = (uint)Marshal.ReadInt32(read.DataPointer);
+            _ctx.Unmap(_staging);
+            if (_device.DeviceRemovedReason.Failure)
+                throw new InvalidOperationException($"o driver de vídeo reiniciou durante o teste ({_device.DeviceRemovedReason.Description}).");
+            return bad;
         }
     }
 

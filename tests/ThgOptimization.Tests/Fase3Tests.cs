@@ -344,4 +344,142 @@ public class Fase3Tests
         Assert.Equal(3, c.Errors);
         Assert.Contains("3 erro(s) na memória de vídeo", c.Failure);
     }
+
+    private sealed class FakeVramOps : VramTest.IVramPassOps
+    {
+        public Action? OnFillChunk, OnBetweenStages, OnCheckChunk;
+        public uint NextErrors;
+        public void BeginFill() { }
+        public void FillChunk(int chunkIndex, uint seed, bool invert) => OnFillChunk?.Invoke();
+        public void BeginCheck() => OnBetweenStages?.Invoke();
+        public void CheckChunk(int chunkIndex, uint seed, bool invert) => OnCheckChunk?.Invoke();
+        public uint EndPassAndReadErrors() => NextErrors;
+    }
+
+    [Theory]
+    [InlineData("fill", 0, 0.0)]
+    [InlineData("between", 0, 0.0)]
+    [InlineData("lastcheck", 0, 0.25)] // 2 de 3 blocos verificados (último pendente): 0 passadas
+    [InlineData("after1pass", 1, 0.375)]
+    public void L068_cancelamento_de_vram_nao_conta_passada_incompleta(string stage, int expectedPasses, double expectedVerifiedGb)
+    {
+        var time = new TestTimeProvider();
+        using var cts = new CancellationTokenSource();
+        var test = new VramTest { Duration = TimeSpan.FromMinutes(10) };
+        int fillCalls = 0, checkCalls = 0;
+        var ops = new FakeVramOps
+        {
+            OnFillChunk = () =>
+            {
+                fillCalls++;
+                if (stage == "fill" && fillCalls == 2) cts.Cancel();
+                if (stage == "after1pass" && fillCalls == 4) cts.Cancel();
+            },
+            OnBetweenStages = () =>
+            {
+                if (stage == "between") cts.Cancel();
+            },
+            OnCheckChunk = () =>
+            {
+                checkCalls++;
+                if (stage == "lastcheck" && checkCalls == 3) cts.Cancel(); // 3º bloco pendente
+            }
+        };
+
+        test.RunPassLoop(chunkCount: 3, ops, cts.Token, timeProvider: time);
+
+        Assert.True(test.Cancelled);
+        Assert.Equal(3 * 128 / 1024.0, test.ReservedGb);
+        Assert.Equal(expectedPasses, test.Passes);
+        Assert.Equal(expectedVerifiedGb, test.VerifiedGb, 3);
+
+        var (code, msg) = BenchWorker.BuildVramFinalOutcome(test, cts.IsCancellationRequested, 1.0);
+        Assert.Equal(0, code);
+        Assert.Equal("cancelled", msg.Kind);
+        Assert.Equal(expectedPasses, msg.Passes);
+    }
+
+    [Fact]
+    public async Task L068_erro_detectado_permanece_visivel_na_ui_mesmo_ao_cancelar()
+    {
+        var time = new TestTimeProvider();
+        var test = new VramTest { Duration = TimeSpan.FromMinutes(10) };
+        using var cts = new CancellationTokenSource();
+        int checkCalls = 0;
+        var ops = new FakeVramOps
+        {
+            NextErrors = 2,
+            OnCheckChunk = () =>
+            {
+                checkCalls++;
+                if (checkCalls == 3) cts.Cancel();
+            }
+        };
+        test.RunPassLoop(chunkCount: 3, ops, cts.Token, timeProvider: time);
+        Assert.Equal(0, test.Passes);
+        Assert.Equal(2, test.Errors);
+        var (code, errMsg) = BenchWorker.BuildVramFinalOutcome(test, true, 1.0);
+        Assert.Equal(1, code);
+        Assert.Equal("error", errMsg.Kind);
+        Assert.Equal(2, errMsg.Errors);
+
+        // Na UI (OcViewModel): ao parar após um erro já recebido, REPROVADO prevalece; sem erro, mostra parada.
+        var req = new GpuWorkerRequest(GpuWorkerRequest.Vram, Seconds: 120);
+        var clientWithErr = new GpuWorkerClient(req);
+        clientWithErr.Feed(new GpuWorkerMessage("status", Progress: 0.2, Errors: 2, TestedGb: 4.0, VerifiedGb: 2.0).Format());
+        Assert.Contains("2 erro(s)", clientWithErr.Failure);
+
+        var clientCancelled = new GpuWorkerClient(req);
+        clientCancelled.Feed(new GpuWorkerMessage("cancelled", TestedGb: 4.0, VerifiedGb: 0, Passes: 0).Format());
+        Assert.True(clientCancelled.Cancelled);
+        Assert.Null(clientCancelled.Result);
+
+        // Teste fim-a-fim no OcViewModel com script que fica esperando "stop".
+        string script = Path.Combine(Path.GetTempPath(), $"thg-vram-{Guid.NewGuid():N}.cmd");
+        await File.WriteAllTextAsync(script, "@echo off\r\necho THG {\"kind\":\"status\",\"progress\":0.3,\"errors\":0,\"testedGb\":4.0}\r\nset /p x=\r\n");
+        try
+        {
+            var e = new Env();
+            var svc = e.Services() with
+            {
+                GpuWorker = r => new GpuWorkerClient(r, Path.Combine(Environment.SystemDirectory, "cmd.exe"), new[] { "/c", script }),
+            };
+            using var vm = new OcViewModel(new AppSettings(), () => { }, svc);
+            vm.VramCommand.Execute(null);
+            for (int i = 0; i < 100 && !vm.VramRunning; i++) await Task.Delay(20);
+            Assert.True(vm.VramRunning);
+
+            vm.VramCommand.Execute(null); // Parar pelo usuário
+            Assert.False(vm.VramRunning);
+            Assert.Equal("Parado pelo usuário.", vm.VramText);
+
+            // Quando o worker já detectou erro antes da parada, REPROVADO permanece visível mesmo ao parar.
+            string scriptErr = Path.Combine(Path.GetTempPath(), $"thg-vram-err-{Guid.NewGuid():N}.cmd");
+            try
+            {
+                await File.WriteAllTextAsync(scriptErr, "@echo off\r\necho THG {\"kind\":\"status\",\"progress\":0.3,\"errors\":2,\"testedGb\":4.0,\"verifiedGb\":1.5}\r\nset /p x=\r\n");
+                GpuWorkerClient? errClient = null;
+                var svcErr = e.Services() with
+                {
+                    GpuWorker = r => errClient = new GpuWorkerClient(r, Path.Combine(Environment.SystemDirectory, "cmd.exe"), new[] { "/c", scriptErr }),
+                };
+                using var vmErr = new OcViewModel(new AppSettings(), () => { }, svcErr);
+                vmErr.VramCommand.Execute(null);
+                for (int i = 0; i < 100 && (errClient?.Errors ?? 0) == 0; i++) await Task.Delay(20);
+                Assert.Equal(2, errClient!.Errors);
+
+                vmErr.VramCommand.Execute(null); // usuário pede Parar depois de já haver erro
+                Assert.False(vmErr.VramRunning);
+                Assert.StartsWith("REPROVADO: 2 erro(s)", vmErr.VramText);
+            }
+            finally
+            {
+                try { File.Delete(scriptErr); } catch { }
+            }
+        }
+        finally
+        {
+            try { File.Delete(script); } catch { }
+        }
+    }
 }

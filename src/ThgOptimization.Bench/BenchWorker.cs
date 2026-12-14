@@ -84,12 +84,52 @@ public static class BenchWorker
         {
             if (sw.Elapsed - last < TimeSpan.FromMilliseconds(500) && test.Errors == 0) return;
             last = sw.Elapsed;
-            Emit(new GpuWorkerMessage("status", Progress: test.Progress, Adapter: test.AdapterUsed, Errors: test.Errors, TestedGb: test.TestedGb,
-                                                     Message: $"passada {test.Passes}"));
+            Emit(new GpuWorkerMessage("status", Progress: test.Progress, Adapter: test.AdapterUsed, Errors: test.Errors,
+                                      TestedGb: test.ReservedGb, VerifiedGb: test.VerifiedGb, Passes: test.Passes,
+                                      Message: $"passada {test.Passes}"));
         });
-        Emit(new GpuWorkerMessage("result", Seconds: sw.Elapsed.TotalSeconds, Adapter: test.AdapterUsed, Errors: test.Errors, TestedGb: test.TestedGb,
-                                  Message: $"{test.Passes} passada(s)"));
-        return 0;
+        var (code, finalMsg) = BuildVramFinalOutcome(test, ct.IsCancellationRequested, sw.Elapsed.TotalSeconds);
+        Emit(finalMsg);
+        return code;
+    }
+
+    internal static (int ExitCode, GpuWorkerMessage Message) BuildVramFinalOutcome(VramTest test, bool cancelRequested, double elapsedSeconds)
+    {
+        bool cancelled = test.Cancelled || cancelRequested;
+        if (test.Errors > 0)
+        {
+            return (1, new GpuWorkerMessage(
+                "error",
+                Seconds: elapsedSeconds,
+                Adapter: test.AdapterUsed,
+                Errors: test.Errors,
+                TestedGb: test.ReservedGb,
+                VerifiedGb: test.VerifiedGb,
+                Passes: test.Passes,
+                Message: $"{test.Errors} erro(s) na memória de vídeo em {test.Passes} passada(s)."));
+        }
+        if (cancelled)
+        {
+            return (0, new GpuWorkerMessage(
+                "cancelled",
+                Progress: test.Progress,
+                Seconds: elapsedSeconds,
+                Adapter: test.AdapterUsed,
+                Errors: test.Errors,
+                TestedGb: test.ReservedGb,
+                VerifiedGb: test.VerifiedGb,
+                Passes: test.Passes,
+                Message: $"Interrompido ({test.Passes} passada(s) completas)."));
+        }
+        return (0, new GpuWorkerMessage(
+            "result",
+            Seconds: elapsedSeconds,
+            Adapter: test.AdapterUsed,
+            Errors: test.Errors,
+            TestedGb: test.ReservedGb,
+            VerifiedGb: test.VerifiedGb,
+            Passes: test.Passes,
+            Message: $"{test.Passes} passada(s)"));
     }
 
     private static int RunGame(GpuWorkerRequest req, CancellationToken ct)

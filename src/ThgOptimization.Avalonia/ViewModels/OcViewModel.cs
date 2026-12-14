@@ -717,10 +717,11 @@ public partial class OcViewModel : ObservableObject, IDisposable
         timer?.Dispose();
         VramRunning = false;
         if (v == null) return;
-        string gb = v.TestedGb > 0 ? $"{v.TestedGb:0.0} GB" : "a memória";
+        double checkedGb = v.VerifiedGb > 0 ? v.VerifiedGb : v.TestedGb;
+        string gb = checkedGb > 0 ? $"{checkedGb:0.0} GB" : "a memória";
         VramText = v.Errors > 0 ? $"REPROVADO: {v.Errors} erro(s) em {gb}. Se a memória da GPU tem overclock, volte um passo."
-                 : v.Failure != null ? v.Failure
-                 : stopped ?? (v.Result != null ? $"APROVADO: {gb} conferidos sem erro ({v.Result.Message})." : "O teste terminou sem resultado.");
+                 : stopped ?? v.Failure ?? (v.Cancelled ? "Interrompido antes de concluir."
+                 : v.Result != null ? $"APROVADO: {gb} conferidos sem erro ({v.Result.Message})." : "O teste terminou sem resultado.");
         v.Dispose();
     }
 
