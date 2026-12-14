@@ -67,6 +67,7 @@ public partial class MainWindow : Window
 
     internal IReadOnlyCollection<string> InstantiatedPages => _pageCache.Keys;
     internal string CurrentArea { get; private set; } = "";
+    internal AppSessionContext SessionContext => _ctx;
 
     public MainWindow() : this(new AppSettings(), new SensorMonitor(), null, null) { }
 
@@ -100,6 +101,7 @@ public partial class MainWindow : Window
             ResetHotkey = ResetHotkey,
             DisableHotkey = DisableHotkey,
             SuspendHotkeys = suspend => { if (suspend) UnregisterAllHotkeys(); else RegisterAllHotkeys(); },
+            CollectGpus = services?.GetService<Func<List<GpuInfo>>>(),
             TimeProvider = services?.GetService<TimeProvider>() ?? TimeProvider.System,
             OcServicesFactory = services?.GetService<Func<AppSessionContext, GpuInfo?, StressSensors, OcServices>>(),
         };
@@ -422,6 +424,7 @@ public partial class MainWindow : Window
 
         await Task.WhenAll(infoTask, sensorTask, gpuTask, cpuTask);
         await AutoApplyOcProfileAsync();
+        _ctx.NotifyHardwareReady();
 
         try
         {
@@ -979,10 +982,21 @@ public partial class MainWindow : Window
             if (now - _lastHotplugTick > 1000)
             {
                 _lastHotplugTick = now;
-                Dispatcher.UIThread.Post(() => _ctx.NotifyDevicesChanged());
+                Dispatcher.UIThread.Post(() => _ = RefreshDevicesOnHotplugAsync());
             }
         }
         return _prevWndProc != IntPtr.Zero ? CallWindowProc(_prevWndProc, hWnd, msg, wParam, lParam) : IntPtr.Zero;
+    }
+
+    private async Task RefreshDevicesOnHotplugAsync()
+    {
+        try
+        {
+            var gpus = await Task.Run(() => _ctx.CollectGpus?.Invoke() ?? GpuInfoCollector.Collect());
+            _ctx.Gpus = gpus;
+        }
+        catch (Exception ex) { AppLog.Warn("hotplug", ex); }
+        _ctx.NotifyDevicesChanged();
     }
 
     [DllImport("dwmapi.dll")]

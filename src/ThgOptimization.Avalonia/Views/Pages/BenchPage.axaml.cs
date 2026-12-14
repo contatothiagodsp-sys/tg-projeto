@@ -32,16 +32,63 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         PanelStress.DataContext = _stressVm;
         PanelBench.DataContext = _benchVm;
         PanelDiag.DataContext = _diagVm;
-        var ocSensors = StressSensors.From(ctx.Monitor, MainGpuName);
-        _ocVm = new OcViewModel(ctx.Settings, ctx.Settings.Save,
-            ctx.OcServicesFactory?.Invoke(ctx, MainGpu(ctx), ocSensors) ?? OcFor(ctx, MainGpu(ctx), ocSensors));
+        _ocVm = BuildOcViewModel(ctx, out _ocHardwareKey);
         PanelOc.DataContext = _ocVm;
+        ctx.HardwareReadyChanged += OnHardwareChanged;
+        ctx.DevicesChanged += OnHardwareChanged;
     }
 
     private readonly DiagnosticsViewModel? _diagVm;
-    private readonly OcViewModel? _ocVm;
-    private bool _ocLoaded;
+    private OcViewModel? _ocVm;
+    private string _ocHardwareKey = "";
+    private bool _ocLoaded, _pendingOcRefresh;
     internal OcViewModel? Oc => _ocVm;
+
+    private static string HardwareKeyFor(AppSessionContext ctx, GpuInfo? gpu) =>
+        $"{gpu?.Vendor}|{gpu?.Name}|{gpu?.NvmlHandle.ToInt64() ?? 0}|{ctx.CpuName}";
+
+    private OcViewModel BuildOcViewModel(AppSessionContext ctx, out string key)
+    {
+        var gpu = MainGpu(ctx);
+        key = HardwareKeyFor(ctx, gpu);
+        var ocSensors = StressSensors.From(ctx.Monitor, MainGpuName);
+        var services = ctx.OcServicesFactory?.Invoke(ctx, gpu, ocSensors) ?? OcFor(ctx, gpu, ocSensors);
+        if (services.CurrentHardwareToken == null)
+            services = services with { CurrentHardwareToken = () => MainGpu(ctx) is { } cur ? HardwareKeyFor(ctx, cur) : null };
+        return new OcViewModel(ctx.Settings, ctx.Settings.Save, services);
+    }
+
+    private void OnHardwareChanged()
+    {
+        _pendingOcRefresh = true;
+        Dispatcher.UIThread.Post(TryRefreshOcPanel);
+    }
+
+    private void TryRefreshOcPanel()
+    {
+        if (_ctx == null) return;
+        string currentKey = HardwareKeyFor(_ctx, MainGpu(_ctx));
+        if (!_pendingOcRefresh && string.Equals(currentKey, _ocHardwareKey, StringComparison.Ordinal))
+            return;
+        if (_ocVm != null && (!_ocVm.Idle || _ocVm.HasPendingRevert))
+        {
+            _pendingOcRefresh = true;
+            return;
+        }
+        _pendingOcRefresh = false;
+        if (string.Equals(currentKey, _ocHardwareKey, StringComparison.Ordinal))
+            return;
+        var old = _ocVm;
+        _ocVm = BuildOcViewModel(_ctx, out _ocHardwareKey);
+        PanelOc.DataContext = _ocVm;
+        _ocLoaded = false;
+        old?.Dispose();
+        if (PanelOc.IsVisible && _ocVm != null)
+        {
+            _ocLoaded = true;
+            _ = _ocVm.LoadSlowAsync();
+        }
+    }
 
     private static GpuInfo? MainGpu(AppSessionContext ctx)
     {
@@ -106,16 +153,22 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
 
     public void Dispose()
     {
+        if (_ctx != null)
+        {
+            _ctx.HardwareReadyChanged -= OnHardwareChanged;
+            _ctx.DevicesChanged -= OnHardwareChanged;
+        }
         _stressVm?.Dispose();
         _benchVm?.Cancel();
         _ocVm?.Dispose();
     }
 
-    public void OnActivated() { }
+    public void OnActivated() => TryRefreshOcPanel();
 
     public void OnTick()
     {
         if (_ctx == null) return;
+        if (_pendingOcRefresh) TryRefreshOcPanel();
         _stressVm?.Tick();
         _benchVm?.Tick();
         _ocVm?.Tick();

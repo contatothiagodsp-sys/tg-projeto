@@ -1061,4 +1061,106 @@ public sealed class AvaloniaUiTests
         await Task.Delay(20);
         Assert.Equal(readsAtStop, Volatile.Read(ref sampleReads));
     }
+
+    [AvaloniaFact]
+    public async Task L015_abrir_testes_cedo_atualiza_painel_de_oc_quando_gpu_chega_e_revalida_hotplug()
+    {
+        var time = new TestTimeProvider();
+        var gpu1 = new FakeOcGpu();
+        var gpu2 = new FakeOcGpu();
+        using var verifyTester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(time);
+        services.AddSingleton<Func<AppSessionContext, GpuInfo?, StressSensors, OcServices>>(_ => (ctx, gpu, sensors) => new OcServices(
+            Nvidia: () => gpu is { Vendor: "NVIDIA", NvmlHandle: var h } && h != IntPtr.Zero
+                ? (h == new IntPtr(101) ? gpu1 : gpu2)
+                : null,
+            OffsetProvider: () => null,
+            GpuName: gpu?.Name ?? "",
+            GpuVendor: gpu?.Vendor ?? "",
+            CpuName: ctx.CpuName,
+            Confirm: (_, _, _, _) => Task.FromResult(true),
+            IsAdmin: () => true,
+            ArmWatchdog: () => { },
+            DisarmWatchdog: () => { },
+            RecentErrors: () => new HardwareErrors(0, 0, null, null),
+            Motherboard: () => ("ASUS", "B650"),
+            Backends: () => new OcBackends(false, false, false, false, false),
+            GpuWorker: r => new GpuWorkerClient(r),
+            Whea: () => (() => 0, null),
+            Sensors: sensors,
+            NewStress: () => verifyTester,
+            SetGpuBeta: _ => { },
+            TimeProvider: ctx.TimeProvider));
+
+        using var monitor = new SensorMonitor();
+        var win = new MainWindow(new AppSettings(), monitor, null, services.BuildServiceProvider());
+        try
+        {
+            // 1. Navega para Testes antes da coleta de GPU terminar (lista ainda vazia).
+            win.NavigateTo("Bench");
+            var bench = Assert.IsType<BenchPage>(win.PageHost.Content);
+            Assert.False(bench.Oc?.HasNvidia ?? false);
+
+            // 2. Entrega tardia da GPU virtual (sinal de inventário pronto).
+            win.SessionContext.CpuName = "AMD Ryzen 7 7800X3D";
+            win.SessionContext.Gpus = new List<GpuInfo>
+            {
+                new() { Name = "NVIDIA GeForce RTX 4070", Vendor = "NVIDIA", NvmlHandle = new IntPtr(101) }
+            };
+            win.SessionContext.NotifyHardwareReady();
+            Dispatcher.UIThread.RunJobs();
+
+            var oc1 = bench.Oc!;
+            Assert.True(oc1.HasNvidia);
+            Assert.Contains("RTX 4070", oc1.GpuTitle);
+            Assert.Same(oc1, bench.FindControl<StackPanel>("PanelOc")!.DataContext);
+
+            // Salva perfil 1 na placa 101.
+            oc1.PowerW = 300;
+            oc1.SaveProfileCommand.Execute("1");
+
+            // 3. Durante verificação ativa (não ocioso), mudança de dispositivo não substitui o painel nem reutiliza após remoção.
+            oc1.TargetIndex = 0;
+            oc1.VerifyCommand.Execute(null);
+            Assert.True(oc1.VerifyRunning);
+
+            // Remove a placa 101 enquanto ocupado: painel não cai no meio do teste, mas LoadProfile recusa identidade divergente.
+            win.SessionContext.Gpus = new List<GpuInfo>();
+            win.SessionContext.NotifyDevicesChanged();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(oc1, bench.Oc);
+
+            // Para a verificação e processa a atualização pendente -> painel passa a sem GPU.
+            await oc1.VerifyCommand.ExecuteAsync(null);
+            bench.OnTick();
+            Assert.False(bench.Oc!.HasNvidia);
+
+            // 4. Reinsere a GPU com novo handle (202): usa gpu2 e nunca reutiliza gpu1 (101).
+            win.SessionContext.Gpus = new List<GpuInfo>
+            {
+                new() { Name = "NVIDIA GeForce RTX 4070", Vendor = "NVIDIA", NvmlHandle = new IntPtr(202) }
+            };
+            win.SessionContext.NotifyDevicesChanged();
+            Dispatcher.UIThread.RunJobs();
+
+            var oc2 = bench.Oc!;
+            Assert.NotSame(oc1, oc2);
+            Assert.True(oc2.HasNvidia);
+
+            // Aplica perfil na GPU reinserida -> grava em gpu2, não em gpu1.
+            await oc2.LoadProfileCommand.ExecuteAsync("1");
+            Assert.Equal(300_000u, gpu2.Power);
+            Assert.Equal(250_000u, gpu1.Power);
+
+            // Se a GPU for removida antes do evento atualizar a tela, LoadProfile revalida identidade e recusa gravar no handle antigo.
+            win.SessionContext.Gpus = new List<GpuInfo>();
+            await oc2.LoadProfileCommand.ExecuteAsync("1");
+            Assert.Contains("mudou ou foi removida", oc2.ResultText);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
 }

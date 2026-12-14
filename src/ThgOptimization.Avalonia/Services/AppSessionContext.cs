@@ -40,6 +40,15 @@ public sealed class AppSessionContext
     public event Action? DevicesChanged;
     internal void NotifyDevicesChanged() => DevicesChanged?.Invoke();
 
+    public bool HardwareReady { get; private set; }
+    public event Action? HardwareReadyChanged;
+    internal void NotifyHardwareReady()
+    {
+        HardwareReady = true;
+        HardwareReadyChanged?.Invoke();
+    }
+
+    internal Func<List<GpuInfo>>? CollectGpus { get; init; }
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     internal Func<AppSessionContext, GpuInfo?, ViewModels.StressSensors, ViewModels.OcServices>? OcServicesFactory { get; init; }
 

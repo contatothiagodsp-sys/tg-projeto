@@ -26,7 +26,8 @@ public sealed record OcServices(
     Func<StressTester> NewStress,
     Action<bool> SetGpuBeta,
     TimeProvider? TimeProvider = null,
-    Action<bool>? SetStressActive = null);
+    Action<bool>? SetStressActive = null,
+    Func<string?>? CurrentHardwareToken = null);
 
 /// <summary>
 /// Aba Overclock: limite de energia e teto de clock da GPU NVIDIA (NVML, tudo ou nada, volta ao padrão ao reiniciar), com aviso de
@@ -49,12 +50,14 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private readonly IGpuTuningInfo? _gpu;
     private readonly TimeProvider _time;
     private readonly OcConfirmationSession _confirmSession;
+    private readonly string? _capturedHardwareToken;
     private readonly object _verifyGate = new();
     private readonly object _vramGate = new();
     private List<(string Label, uint? Cap)> _caps = new();
     private uint? _currentCap;
     private StressTester? _stress;
     private IDisposable? _wheaHandle;
+    private TaskCompletionSource? _verifyFinishTcs;
     private bool _verifying, _verifyStoppedByUser, _verifyReportedActive, _verifyTestedGpu;
     private string _verifyLabel = "";
     private GpuWorkerClient? _vram;
@@ -185,6 +188,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
             });
         _gpu = Safe(services.Nvidia);
         _offset = Safe(services.OffsetProvider);
+        _capturedHardwareToken = SafeHardwareToken();
         _currentCap = OcClockState.RestoredCap(settings.OcAppliedCapMhz, settings.OcAppliedCapAtUtc, BootTimeUtc());
         if (_gpu != null && _currentCap != null && string.Equals(settings.OcRiskHardwareId, HardwareId, StringComparison.Ordinal))
             _managedGpu = new GpuManagedAdjustment(HardwareId, null, _currentCap);
@@ -432,10 +436,21 @@ public partial class OcViewModel : ObservableObject, IDisposable
         ResultText = $"Perfil {k} salvo.";
     }
 
+    private string? SafeHardwareToken()
+    {
+        try { return _svc.CurrentHardwareToken?.Invoke(); }
+        catch { return null; }
+    }
+
     [RelayCommand]
     private async Task LoadProfile(string? slot)
     {
         if (!int.TryParse(slot, out int k) || _gpu == null || _settings.Read(s => s.OcProfiles.ElementAtOrDefault(k - 1)) is not OcProfile p) return;
+        if (_svc.CurrentHardwareToken != null && !string.Equals(SafeHardwareToken(), _capturedHardwareToken, StringComparison.Ordinal))
+        {
+            ResultText = "A placa de vídeo mudou ou foi removida. Atualize o painel antes de aplicar o perfil.";
+            return;
+        }
         if (!_svc.IsAdmin()) { ResultText = "Abra o tHg Optimization como administrador para mudar a placa de vídeo."; return; }
         if (!await ConfirmRiskAsync()) return;
         PowerW = Math.Clamp(p.PowerW, PowerMinW, PowerMaxW);
@@ -488,10 +503,12 @@ public partial class OcViewModel : ObservableObject, IDisposable
         if (VerifyRunning)
         {
             StressTester? runningStress;
+            Task? finishTask;
             lock (_verifyGate)
             {
                 if (!_verifying) return;
                 runningStress = _stress;
+                finishTask = _verifyFinishTcs?.Task;
                 if (runningStress?.State == StressRunState.Running)
                     _verifyStoppedByUser = true;
             }
@@ -499,6 +516,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
             {
                 var snap = await runningStress.StopAsync().ConfigureAwait(false);
                 FinishVerifyOnce(snap);
+                if (finishTask != null) await finishTask.ConfigureAwait(false);
             }
             return;
         }
@@ -512,6 +530,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
         {
             _wheaHandle = handle;
             _stress = stress;
+            _verifyFinishTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _verifying = true;
             _verifyStoppedByUser = false;
             _verifyTestedGpu = gpu;
@@ -563,6 +582,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     {
         StressTester? stress;
         IDisposable? whea;
+        TaskCompletionSource? finishTcs;
         bool stoppedByUser;
         lock (_verifyGate)
         {
@@ -570,53 +590,61 @@ public partial class OcViewModel : ObservableObject, IDisposable
             _verifying = false;
             stress = _stress;
             whea = _wheaHandle;
+            finishTcs = _verifyFinishTcs;
             _wheaHandle = null;
             stoppedByUser = _verifyStoppedByUser;
         }
-        if (stress != null) stress.RunCompleted -= OnVerifyRunCompleted;
-        whea?.Dispose();
-        var (verdict, stable, why) = EvaluateVerifyOutcome(snap, stoppedByUser);
-        // Só desfaz ajuste da GPU quando a sessão gerida pelo tHg alterou esta placa (ou há transação pendente).
-        bool hasPending = _confirmSession.HasPending;
-        bool managedOnThisGpu = _managedGpu is { } managed && string.Equals(managed.HardwareId, HardwareId, StringComparison.Ordinal);
-        bool shouldRevertGpu = !stable && !stoppedByUser && _gpu != null &&
-                               (hasPending || (managedOnThisGpu && (_verifyTestedGpu || snap.GpuErrors > 0)));
-        if (shouldRevertGpu)
+        try
         {
-            var resetOutcome = GpuOcTransaction.ResetToDefaultVerified(_gpu!, _currentCap);
-            if (resetOutcome.Applied)
+            if (stress != null) stress.RunCompleted -= OnVerifyRunCompleted;
+            whea?.Dispose();
+            var (verdict, stable, why) = EvaluateVerifyOutcome(snap, stoppedByUser);
+            // Só desfaz ajuste da GPU quando a sessão gerida pelo tHg alterou esta placa (ou há transação pendente).
+            bool hasPending = _confirmSession.HasPending;
+            bool managedOnThisGpu = _managedGpu is { } managed && string.Equals(managed.HardwareId, HardwareId, StringComparison.Ordinal);
+            bool shouldRevertGpu = !stable && !stoppedByUser && _gpu != null &&
+                                   (hasPending || (managedOnThisGpu && (_verifyTestedGpu || snap.GpuErrors > 0)));
+            if (shouldRevertGpu)
             {
-                SetCap(null);
-                _confirmSession.Clear();
-                _managedGpu = null;
-                _managedGpuBeforePending = null;
-                if (_gpu!.PowerDefaultMw() is uint def) PowerW = Math.Clamp(def / 1000.0, PowerMinW, PowerMaxW);
-                CapIndex = 0;
-                _svc.DisarmWatchdog();
-                why += " Ajuste da GPU revertido para segurança: " + resetOutcome.Message;
+                var resetOutcome = GpuOcTransaction.ResetToDefaultVerified(_gpu!, _currentCap);
+                if (resetOutcome.Applied)
+                {
+                    SetCap(null);
+                    _confirmSession.Clear();
+                    _managedGpu = null;
+                    _managedGpuBeforePending = null;
+                    if (_gpu!.PowerDefaultMw() is uint def) PowerW = Math.Clamp(def / 1000.0, PowerMinW, PowerMaxW);
+                    CapIndex = 0;
+                    _svc.DisarmWatchdog();
+                    why += " Ajuste da GPU revertido para segurança: " + resetOutcome.Message;
+                }
+                else
+                {
+                    why += " Falha ao reverter ajuste da GPU: " + resetOutcome.Message;
+                }
+                UpdateState();
             }
-            else
+            else if (!stable && !stoppedByUser && _gpu != null && !managedOnThisGpu && !hasPending)
             {
-                why += " Falha ao reverter ajuste da GPU: " + resetOutcome.Message;
+                if (_gpu.PowerLimitMw() is uint cur && _gpu.PowerDefaultMw() is uint def && cur != def)
+                    why += " Aviso: o ajuste de GPU feito fora do tHg foi mantido e deve ser conferido no programa que o aplicou.";
             }
-            UpdateState();
+            VerdictText = $"{verdict} · {_verifyLabel}\n{why}\n\n{snap.Summary()}";
+            VerifyStatus = $"Concluído em {snap.Elapsed:mm\\:ss}.";
+            if (!stoppedByUser)
+            {
+                var record = new BenchRecord(DateTime.Now, "oc", stable ? 1.0 : 0.15, $"{(stable ? "estável" : verdict)} · {_verifyLabel} · {TargetLabels[TargetIndex]}");
+                _settings.Mutate(() => _settings.BenchRecords.Insert(0, record));
+                _save();
+                RefreshHistory();
+            }
+            VerifyRunning = false;
+            SetVerifyReportedActive(false);
         }
-        else if (!stable && !stoppedByUser && _gpu != null && !managedOnThisGpu && !hasPending)
+        finally
         {
-            if (_gpu.PowerLimitMw() is uint cur && _gpu.PowerDefaultMw() is uint def && cur != def)
-                why += " Aviso: o ajuste de GPU feito fora do tHg foi mantido e deve ser conferido no programa que o aplicou.";
+            finishTcs?.TrySetResult();
         }
-        VerdictText = $"{verdict} · {_verifyLabel}\n{why}\n\n{snap.Summary()}";
-        VerifyStatus = $"Concluído em {snap.Elapsed:mm\\:ss}.";
-        if (!stoppedByUser)
-        {
-            var record = new BenchRecord(DateTime.Now, "oc", stable ? 1.0 : 0.15, $"{(stable ? "estável" : verdict)} · {_verifyLabel} · {TargetLabels[TargetIndex]}");
-            _settings.Mutate(() => _settings.BenchRecords.Insert(0, record));
-            _save();
-            RefreshHistory();
-        }
-        VerifyRunning = false;
-        SetVerifyReportedActive(false);
     }
 
     private void SetVerifyReportedActive(bool active)
