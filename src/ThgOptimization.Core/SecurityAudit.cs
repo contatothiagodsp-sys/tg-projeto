@@ -1022,8 +1022,7 @@ public static class SecurityAudit
     {
         var failed = new List<string>();
         foreach (var (key, prev) in s.TweakBackup
-            .Where(kv => (kv.Key.StartsWith("sec.") || kv.Key.StartsWith("guardian."))
-                         && kv.Key is not ("sec.sched.w32" or "sec.sched.gpu"))
+            .Where(kv => Core.Performance.RecoveryCenter.GroupOf(kv.Key) == Core.Performance.RecoveryCenter.Shield)
             .ToList())
         {
             // A cópia do valor original só sai quando o Windows aceitou a volta: se falhar, fica para outra tentativa.

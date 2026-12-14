@@ -706,6 +706,21 @@ public static partial class WindowsTweaks
         return failed;
     }
 
+    /// <summary>Restaura somente os ajustes do grupo Windows (não mexe em monitores nem cópias de outras páginas).</summary>
+    internal static IReadOnlyList<string> RestoreWindowsOnlyConfirmed(IEnumerable<Tweak> tweaks, AppSettings s, out List<string> restoredKeys)
+    {
+        var failed = RestoreConfirmedTweaks(
+            tweaks,
+            s,
+            k => Core.Performance.RecoveryCenter.GroupOf(k) == Core.Performance.RecoveryCenter.Windows,
+            out restoredKeys);
+        s.Save();
+        return failed;
+    }
+
+    public static IReadOnlyList<string> RestoreWindowsOnly(IEnumerable<Tweak> tweaks, AppSettings s) =>
+        RestoreWindowsOnlyConfirmed(tweaks, s, out _);
+
     /// <summary>
     /// Desfaz tudo que foi alterado pelo app (valores guardados antes da primeira alteração).
     /// Devolve o que não voltou (vazio = tudo restaurado); nesse caso as cópias dos valores originais ficam para outra tentativa.
@@ -740,7 +755,8 @@ public static partial class WindowsTweaks
         return failed;
     }
 
-    public static bool IsOtherPageKey(string k) => k.StartsWith("sec.") || k.StartsWith("nv.") || k.StartsWith("ddu.") || k.StartsWith("net.") || k.StartsWith("clean.") || k.StartsWith("oled.") || k.StartsWith("comp.");
+    public static bool IsOtherPageKey(string k) =>
+        Core.Performance.RecoveryCenter.GroupOf(k) != Core.Performance.RecoveryCenter.Windows;
 
     // ------------------------------------------------------------------ registro
 

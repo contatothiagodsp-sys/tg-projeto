@@ -265,4 +265,88 @@ public class RecoveryCenterTests
             try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void L006_windows_does_not_touch_display_or_guardian_and_order_is_independent()
+    {
+        var calls = new List<string>();
+        var sim = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["power"] = "gaming",
+            ["display.X"] = "144",
+            ["guardian.proxy"] = "1",
+        };
+        var fakeWin = new[]
+        {
+            new Tweak
+            {
+                Id = "power",
+                Title = "Energia",
+                Restore = _ => { calls.Add("windows"); sim["power"] = "balanced"; },
+                VerifyRestoredKeys = st => sim["power"] == st.TweakBackup.GetValueOrDefault("power")
+                    ? new[] { "power" } : Array.Empty<string>(),
+            },
+        };
+
+        var s1 = new AppSettings();
+        s1.TweakBackup["power"] = "balanced";
+        s1.TweakBackup["display.X"] = "60";
+        s1.TweakBackup["guardian.proxy"] = "0";
+
+        // Windows na Central: não chama monitor, não consome guardian.proxy e nem falha por causa deles.
+        var winRes = RecoveryCenter.RestoreGroup(RecoveryCenter.Windows, s1, fakeWin);
+        Assert.True(winRes.AllRestored);
+        Assert.Equal(new[] { "power" }, winRes.RestoredKeys);
+        Assert.Equal(new[] { "windows" }, calls);
+        Assert.Equal("60", s1.TweakBackup["display.X"]);
+        Assert.Equal("0", s1.TweakBackup["guardian.proxy"]);
+        Assert.False(WindowsTweaks.IsOtherPageKey("power"));
+        Assert.True(WindowsTweaks.IsOtherPageKey("guardian.proxy"));
+        Assert.True(WindowsTweaks.IsOtherPageKey("display.X"));
+
+        // Ordem (Windows -> Shield -> Display) vs (Display -> Shield -> Windows) dá o mesmo resultado final.
+        static void RunGroup(string group, AppSettings st, IReadOnlyList<Tweak> win, Dictionary<string, string> state)
+        {
+            if (group == RecoveryCenter.Windows)
+            {
+                var r = RecoveryCenter.RestoreGroup(RecoveryCenter.Windows, st, win);
+                Assert.True(r.AllRestored);
+            }
+            else if (group == RecoveryCenter.Shield)
+            {
+                var failed = SecurityAudit.RestoreAllCore(st, (k, prev) =>
+                {
+                    state[k] = prev ?? "";
+                    return null;
+                });
+                Assert.Empty(failed);
+            }
+            else if (group == RecoveryCenter.Displays)
+            {
+                if (st.TweakBackup.TryGetValue("display.X", out var prev))
+                {
+                    state["display.X"] = prev!;
+                    if (state["display.X"] == prev) st.TweakBackup.Remove("display.X");
+                }
+            }
+        }
+
+        var stateA = new Dictionary<string, string> { ["power"] = "g", ["display.X"] = "144", ["guardian.proxy"] = "1" };
+        var sA = new AppSettings();
+        sA.TweakBackup["power"] = "balanced"; sA.TweakBackup["display.X"] = "60"; sA.TweakBackup["guardian.proxy"] = "0";
+        var winA = new[] { new Tweak { Id = "power", Title = "Energia", Restore = _ => stateA["power"] = "balanced", VerifyRestoredKeys = st => stateA["power"] == st.TweakBackup["power"] ? new[] { "power" } : Array.Empty<string>() } };
+        foreach (var g in new[] { RecoveryCenter.Windows, RecoveryCenter.Shield, RecoveryCenter.Displays })
+            RunGroup(g, sA, winA, stateA);
+
+        var stateB = new Dictionary<string, string> { ["power"] = "g", ["display.X"] = "144", ["guardian.proxy"] = "1" };
+        var sB = new AppSettings();
+        sB.TweakBackup["power"] = "balanced"; sB.TweakBackup["display.X"] = "60"; sB.TweakBackup["guardian.proxy"] = "0";
+        var winB = new[] { new Tweak { Id = "power", Title = "Energia", Restore = _ => stateB["power"] = "balanced", VerifyRestoredKeys = st => stateB["power"] == st.TweakBackup["power"] ? new[] { "power" } : Array.Empty<string>() } };
+        foreach (var g in new[] { RecoveryCenter.Displays, RecoveryCenter.Shield, RecoveryCenter.Windows })
+            RunGroup(g, sB, winB, stateB);
+
+        Assert.Empty(sA.TweakBackup);
+        Assert.Empty(sB.TweakBackup);
+        Assert.Equal(stateA.OrderBy(kv => kv.Key), stateB.OrderBy(kv => kv.Key));
+    }
 }

@@ -101,12 +101,7 @@ public static class RecoveryCenter
                 {
                     var winTweaks = tweaks.Where(t => !t.Id.StartsWith("comp.") && !t.Id.StartsWith("clean.")).ToList();
                     groupTweaks = winTweaks;
-                    failed.AddRange(WindowsTweaks.RestoreConfirmedTweaks(
-                        winTweaks, s, k => !WindowsTweaks.IsOtherPageKey(k) && !k.StartsWith("display.", StringComparison.Ordinal), out _));
-                    bool displayOk = WindowsTweaks.TryRestoreStep("display", () => DisplayTuner.RestoreAll(s));
-                    if (!displayOk || s.Read(x => x.TweakBackup.Keys.Any(k => k.StartsWith("display.", StringComparison.Ordinal))))
-                        failed.Add("Taxa de atualização dos monitores");
-                    s.Save();
+                    failed.AddRange(WindowsTweaks.RestoreWindowsOnlyConfirmed(winTweaks, s, out _));
                     break;
                 }
                 case Competitive:
