@@ -42,11 +42,23 @@ public static class GameBoostSession
         {
             try
             {
-                if (SafeRead(t) == true) { already++; continue; }
+                bool? before = SafeRead(t);
+                if (before == true) { already++; continue; }
+                if (before == null)
+                {
+                    notes.Add($"{t.Title}: estado indisponível (não aplicado)");
+                    continue;
+                }
                 progress?.Invoke($"Ligando: {t.Title}…");
                 Remember(s, t.Id);
                 t.Write(true, s);
-                if (SafeRead(t) == true) applied++;
+                bool? after = SafeRead(t);
+                if (after == true) applied++;
+                else if (after == null)
+                {
+                    failed++;
+                    notes.Add($"{t.Title}: confirmação após aplicar ficou indisponível (cópia mantida)");
+                }
                 else
                 {
                     failed++;
@@ -60,7 +72,7 @@ public static class GameBoostSession
                 notes.Add($"{t.Title}: {ex.Message}");
             }
         }
-        int pending = all.Count(t => IsRestartTweak(t, cpuName, isLaptop) && SafeRead(t) != true);
+        int pending = all.Count(t => IsRestartTweak(t, cpuName, isLaptop) && SafeRead(t) == false);
         return new BoostLayerResult(applied, already, failed, pending, notes);
     }
 

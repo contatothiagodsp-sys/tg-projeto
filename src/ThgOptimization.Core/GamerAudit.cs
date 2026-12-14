@@ -138,8 +138,8 @@ public static class GamerAudit
             Add("gpu.rebar", "BIOS", "Resizable BAR (Smart Access Memory)", () => CheckRebar(gpu));
             Add("gpu.driver", "WINDOWS", "Driver de vídeo atualizado", () => CheckDriverAge(gpu));
             if (gpu.Vendor == "AMD") Add("gpu.amdsettings", "WINDOWS", "AMD Software (Adrenalin) configurado para jogos", () => AmdRadeonGuide(gpu));
-            if (ctx.Tweaks.FirstOrDefault(t => t.Id == "hags") is { } hags)
-                Add("gpu.hags.advice", "WINDOWS", "Agendamento de GPU para esta placa e CPU", () => Core.Performance.HagsAdvisor.BuildCheck(hags.Read() ?? false, gpu, cpu, hags));
+            if (ctx.Tweaks.FirstOrDefault(t => t.Id == "hags") is { } hags && SafeRead(hags) is bool hagsOn)
+                Add("gpu.hags.advice", "WINDOWS", "Agendamento de GPU para esta placa e CPU", () => Core.Performance.HagsAdvisor.BuildCheck(hagsOn, gpu, cpu, hags));
         }
         if (laptop) Add("display.mux", "HARDWARE", "Tela do notebook na placa de vídeo dedicada (MUX)", () => CheckMux(displays, ctx.Gpus));
 
@@ -173,7 +173,8 @@ public static class GamerAudit
         foreach (var t in ctx.Tweaks) { var tt = t; Add("tweak." + tt.Id, "WINDOWS", tt.Title, () => CheckTweak(tt, cpu, laptop)); }
         // "Corrigir tudo" não pode ligar o agendamento de GPU quando a recomendação para esta placa é o contrário.
         if (list.FirstOrDefault(c => c.Id == "tweak.hags") is { } hagsTweak && ctx.Tweaks.FirstOrDefault(t => t.Id == "hags") is { } hagsSetting
-            && !Core.Performance.HagsAdvisor.Evaluate(hagsSetting.Read() ?? false, gpu, cpu).Recommended)
+            && SafeRead(hagsSetting) is bool hagsState
+            && !Core.Performance.HagsAdvisor.Evaluate(hagsState, gpu, cpu).Recommended)
         {
             hagsTweak.TurboSkip = "Para esta placa, a recomendação é manter desligado. Veja o item de agendamento de GPU, que também mede o efeito.";
         }
@@ -648,10 +649,31 @@ public static class GamerAudit
     /// <summary>Ajustes cuja falta pesa mais (vermelho em vez de amarelo).</summary>
     private static readonly HashSet<string> TweakLevelBad = new() { "gamedvr", "power" };
 
-    private static GamerCheck CheckTweak(Tweak t, string cpu, bool laptop)
+    private static bool? SafeRead(Tweak t)
     {
-        bool on = t.Read() ?? false;
+        try { return t.Read(); }
+        catch (Exception ex) { AppLog.Debug("gameraudit", ex); return null; }
+    }
+
+    internal static GamerCheck CheckTweak(Tweak t, string cpu, bool laptop)
+    {
+        bool? state = SafeRead(t);
         string? avoid = t.AvoidFor(cpu);
+        if (state is not bool on)
+        {
+            return new GamerCheck
+            {
+                Id = "tweak." + t.Id,
+                Area = "WINDOWS",
+                Title = t.Title,
+                Weight = 0,
+                NeedsRestart = t.NeedsRestart,
+                Found = "Indisponível",
+                Level = CheckLevel.Info,
+                Advice = avoid ?? "Não foi possível ler o estado deste ajuste neste PC (indisponível ou sem permissão). Releia depois ou execute como administrador.",
+                TurboSkip = "Estado indisponível: ajuste não entra em correção automática.",
+            };
+        }
         var c = new GamerCheck
         {
             Id = "tweak." + t.Id, Area = "WINDOWS", Title = t.Title, Weight = avoid != null ? 0 : t.Weight, NeedsRestart = t.NeedsRestart,
@@ -665,9 +687,12 @@ public static class GamerAudit
             c.Fix = FixKind.Auto; c.FixLabel = "APLICAR";
             c.AutoFix = s =>
             {
+                bool? current = SafeRead(t);
+                if (current == null) return "Estado indisponível: não foi possível confirmar antes de aplicar.";
+                if (current == true) return "";
                 t.Write(true, s);
                 s.Save();
-                return t.Read() == true ? "" : "O Windows não aceitou a mudança (precisa do app como administrador).";
+                return SafeRead(t) == true ? "" : "O Windows não aceitou a mudança (precisa do app como administrador).";
             };
             if (t.Weight == 0) c.TurboSkip = "Ajuste avançado: só vale para quem tem o problema que ele resolve. Aplique à mão, se precisar.";
             else if (laptop && t.LaptopCaution) c.TurboSkip = "Gasta mais bateria: em notebook, aplique à mão se for jogar na tomada.";
