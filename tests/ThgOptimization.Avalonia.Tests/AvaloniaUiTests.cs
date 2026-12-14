@@ -929,11 +929,10 @@ public sealed class AvaloniaUiTests
 
         // Congela o sensor e avança exatamente 10 s sem chamar vm.Tick(): interrompe no orçamento.
         time.Advance(TimeSpan.FromSeconds(10));
-        for (int w = 0; w < 200 && tester.Running; w++) await Task.Delay(20);
+        for (int w = 0; w < 200 && vm.Running; w++) await Task.Delay(20);
         Assert.False(tester.Running);
         Assert.Contains("temperatura da CPU sumiu", tester.AutoStoppedReason);
 
-        vm.Tick();
         Assert.False(vm.Running);
         Assert.False(stressActiveInCtx);
     }

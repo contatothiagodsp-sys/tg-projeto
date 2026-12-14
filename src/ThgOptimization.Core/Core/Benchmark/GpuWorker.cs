@@ -213,7 +213,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     public void Stop()
     {
         _stopRequested = true;
-        var p = _proc;
+        var p = Volatile.Read(ref _proc);
         if (p == null) return;
         try
         {
@@ -229,6 +229,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     public void Dispose()
     {
         Stop();
-        _proc?.Dispose();
+        _done.Task.Wait(1000);
+        Volatile.Read(ref _proc)?.Dispose();
     }
 }

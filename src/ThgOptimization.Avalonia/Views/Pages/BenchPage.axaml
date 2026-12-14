@@ -39,7 +39,7 @@
                             </WrapPanel>
                             <WrapPanel Orientation="Horizontal">
                                 <Button x:Name="BtnStressStart" Classes="Primary" Content="Iniciar stress" Command="{Binding StartCommand}" IsEnabled="{Binding CanEdit}" Margin="0,0,8,8" />
-                                <Button x:Name="BtnStressStop" Classes="Subtle" Content="Parar" Command="{Binding StopCommand}" IsEnabled="{Binding Running}" Margin="0,0,8,8" />
+                                <Button x:Name="BtnStressStop" Classes="Subtle" Content="Parar" Command="{Binding StopCommand}" IsEnabled="{Binding CanStop}" Margin="0,0,8,8" />
                                 <Button x:Name="BtnRamValidate" Classes="Subtle" Content="Validar EXPO/XMP (só RAM, 30 min)" Command="{Binding ValidateRamCommand}" IsEnabled="{Binding CanEdit}" Margin="0,0,8,8" />
                             </WrapPanel>
                             <TextBlock x:Name="TxtStressStatus" Text="{Binding StatusText}" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="13" />

@@ -42,12 +42,16 @@ public partial class StressViewModel : ObservableObject, IDisposable
     private readonly StressTester _stress;
     private readonly TimeProvider _time;
     private readonly Action<bool>? _onRunningChanged;
+    private readonly object _finishGate = new();
+    private readonly object _logGate = new();
     private readonly List<StressSample> _samples = new();
     private readonly List<double> _cpuSeries = new(), _gpuSeries = new();
     private readonly List<string> _log = new();
     private ITimer? _sampler;
     private IDisposable? _wheaHandle;
-    private bool _awaitingSummary, _ramValidation, _reportedActive;
+    private Task? _stopTask;
+    private TaskCompletionSource? _finishTcs;
+    private bool _awaitingSummary, _ramValidation, _reportedActive, _stoppedByUser;
 
     [ObservableProperty] private bool _cpu = true;
     [ObservableProperty] private bool _ram = true;
@@ -56,7 +60,8 @@ public partial class StressViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _durationIndex = 1;
     [ObservableProperty] private int _gpuResolutionIndex = 1;
     [ObservableProperty] private int _gpuIntensityIndex = 1;
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanEdit))] private bool _running;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanEdit), nameof(CanStop))] private bool _running;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanEdit), nameof(CanStop))] private bool _stopping;
     [ObservableProperty] private string _statusText = "Parado";
     [ObservableProperty] private string _summaryText = "";
     [ObservableProperty] private string _throttleText = "";
@@ -64,7 +69,8 @@ public partial class StressViewModel : ObservableObject, IDisposable
     [ObservableProperty] private IReadOnlyList<double> _cpuTempSeries = Array.Empty<double>();
     [ObservableProperty] private IReadOnlyList<double> _gpuTempSeries = Array.Empty<double>();
 
-    public bool CanEdit => !Running;
+    public bool CanEdit => !Running && !Stopping;
+    public bool CanStop => Running && !Stopping;
     public StressTester Tester => _stress;
 
     /// <param name="gpuFactory">Padrão: o processo da GPU (GpuWorkerClient).</param>
@@ -83,6 +89,7 @@ public partial class StressViewModel : ObservableObject, IDisposable
         _stress = tester ?? new StressTester();
         _time = timeProvider ?? _stress.TimeProvider;
         _onRunningChanged = onRunningChanged;
+        _stress.RunCompleted += OnStressRunCompleted;
     }
 
     private static (Func<int>?, IDisposable?) DefaultWhea()
@@ -114,7 +121,7 @@ public partial class StressViewModel : ObservableObject, IDisposable
 
     private async Task StartCoreAsync(bool ramValidation)
     {
-        if (_stress.Running) return;
+        if (_stress.Running || Stopping || _awaitingSummary) return;
         if (PerCoreRunning) { StatusText = "Espere o teste por núcleo terminar."; return; }
         if (!Cpu && !Ram && !Gpu) { StatusText = "Marque pelo menos um componente: CPU, RAM ou GPU."; return; }
 
@@ -143,8 +150,15 @@ public partial class StressViewModel : ObservableObject, IDisposable
         lock (_samples) _samples.Clear();
         _cpuSeries.Clear(); _gpuSeries.Clear();
         CpuTempSeries = Array.Empty<double>(); GpuTempSeries = Array.Empty<double>();
-        _log.Clear();
+        lock (_logGate) _log.Clear();
         SummaryText = ""; ThrottleText = "";
+        lock (_finishGate)
+        {
+            if (_stress.Running || Stopping || _awaitingSummary) return;
+            _stopTask = null;
+            _finishTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _stoppedByUser = false;
+        }
 
         var duration = DurationPresets[Math.Clamp(DurationIndex, 0, DurationPresets.Length - 1)];
         double fraction = RamFractions[Math.Clamp(RamFractionIndex, 0, RamFractions.Length - 1)];
@@ -157,13 +171,16 @@ public partial class StressViewModel : ObservableObject, IDisposable
             gpuDesc = $"{GpuResolutionLabels[Math.Clamp(GpuResolutionIndex, 0, 2)]}, {GpuIntensityLabels[Math.Clamp(GpuIntensityIndex, 0, 2)].ToLowerInvariant()}";
         }
 
+        lock (_finishGate)
+        {
+            _awaitingSummary = true;
+        }
         _stress.Start(Cpu, Ram, fraction, duration, _sensors.CpuTemp, Gpu ? _sensors.GpuTemp : null, count, gpu,
                       _sensors.CpuTempSample, Gpu ? _sensors.GpuTempSample : null);
         Log((ramValidation ? "Validação EXPO/XMP iniciada · " : "Iniciado · ") +
             $"CPU {(Cpu ? "sim" : "não")} · RAM {(Ram ? $"{fraction:P0} da livre" : "não")} · GPU {gpuDesc} · " +
             $"até {_stress.MaxDuration.TotalMinutes:0} min" + (count == null ? " · WHEA não vigiado" : ""));
         if (!_stress.ThermalProtection) Log("Sem sensor de temperatura: limite de 5 min e sem corte térmico.");
-        _awaitingSummary = true;
         Running = true;
         SetReportedActive(true);
         _sampler = _time.CreateTimer(_ => Sample(), null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
@@ -204,7 +221,7 @@ public partial class StressViewModel : ObservableObject, IDisposable
     public void Tick()
     {
         TickPerCore();
-        if (_stress.Running)
+        if (_stress.Running && !Stopping)
         {
             var snap = _stress.Snapshot();
             StatusText = snap.LiveLine(Read(_sensors.CpuTemp), Read(_sensors.CpuPower));
@@ -214,7 +231,10 @@ public partial class StressViewModel : ObservableObject, IDisposable
             CpuTempSeries = _cpuSeries.ToArray();
             if (Gpu) { Push(_gpuSeries, last.GpuTempC); GpuTempSeries = _gpuSeries.ToArray(); }
         }
-        else if (_awaitingSummary) Finish();
+        else if (_stress.State == StressRunState.Idle)
+        {
+            FinishOnce(_stress.Snapshot());
+        }
     }
 
     private static void Push(List<double> series, double? v)
@@ -225,47 +245,89 @@ public partial class StressViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    public void Stop()
+    public async Task StopAsync()
     {
-        if (!_awaitingSummary) return;
-        bool byUser = _stress.Running;
-        _stress.Stop();
-        Finish(byUser);
+        Task? stopTask;
+        lock (_finishGate)
+        {
+            if (!_awaitingSummary) return;
+            if (_stopTask != null)
+            {
+                stopTask = _stopTask;
+            }
+            else
+            {
+                _stoppedByUser = _stress.State == StressRunState.Running;
+                Stopping = true;
+                StatusText = "Parando…";
+                stopTask = _stopTask = StopCoreAsync();
+            }
+        }
+        await stopTask;
     }
 
-    private void Finish(bool stoppedByUser = false)
+    private async Task StopCoreAsync()
     {
-        _awaitingSummary = false;
-        _sampler?.Dispose();
-        _sampler = null;
-        ReleaseWhea();
-        var snap = _stress.Snapshot();
-        if (snap.StopReason is { } reason) Log(reason);
-        else if (stoppedByUser) Log("Parado pelo usuário.");
-        string summary = snap.Summary();
-        if (_ramValidation)
-            summary += "\n\nEXPO/XMP: " + RamTuningGuide.ValidationMessage(snap.MemoryErrors, snap.MemoryPasses, snap.Elapsed, stoppedByUser || snap.Termination != StressTermination.Completed);
-        SummaryText = summary;
-        StressSample[] samples;
-        lock (_samples) samples = _samples.ToArray();
-        ThrottleText = Cpu || Ram ? ThrottleAnalyzer.Analyze(samples).Text : "";
-        StatusText = snap.Verdict switch
+        var snap = await _stress.StopAsync().ConfigureAwait(false);
+        FinishOnce(snap);
+        Task? waitFinish;
+        lock (_finishGate) waitFinish = _finishTcs?.Task;
+        if (waitFinish != null) await waitFinish.ConfigureAwait(false);
+    }
+
+    private void OnStressRunCompleted(StressSnapshot snap) => FinishOnce(snap);
+
+    private void FinishOnce(StressSnapshot snap)
+    {
+        bool stoppedByUser;
+        TaskCompletionSource? finishTcs;
+        lock (_finishGate)
         {
-            StressVerdict.Failed => "REPROVADO",
-            StressVerdict.Passed => "APROVADO",
-            StressVerdict.Cancelled => "Parado",
-            _ => "INCONCLUSIVO",
-        };
-        Log($"Fim · {StatusText} · {snap.TotalErrors} erro(s)");
-        Running = false;
-        SetReportedActive(false);
+            if (!_awaitingSummary) return;
+            _awaitingSummary = false;
+            stoppedByUser = _stoppedByUser;
+            finishTcs = _finishTcs;
+        }
+        try
+        {
+            _sampler?.Dispose();
+            _sampler = null;
+            ReleaseWhea();
+            if (stoppedByUser && snap.StopReason == null) Log("Parado pelo usuário.");
+            else if (snap.StopReason is { } reason) Log(reason);
+            string summary = snap.Summary();
+            if (_ramValidation)
+                summary += "\n\nEXPO/XMP: " + RamTuningGuide.ValidationMessage(snap.MemoryErrors, snap.MemoryPasses, snap.Elapsed, stoppedByUser || snap.Termination != StressTermination.Completed);
+            SummaryText = summary;
+            StressSample[] samples;
+            lock (_samples) samples = _samples.ToArray();
+            ThrottleText = Cpu || Ram ? ThrottleAnalyzer.Analyze(samples).Text : "";
+            StatusText = snap.Verdict switch
+            {
+                StressVerdict.Failed => "REPROVADO",
+                StressVerdict.Passed => "APROVADO",
+                StressVerdict.Cancelled => "Parado",
+                _ => "INCONCLUSIVO",
+            };
+            Log($"Fim · {StatusText} · {snap.TotalErrors} erro(s)");
+            Stopping = false;
+            Running = false;
+            SetReportedActive(false);
+        }
+        finally
+        {
+            finishTcs?.TrySetResult();
+        }
     }
 
     private void Log(string line)
     {
-        _log.Add($"{DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}  {line}");
-        if (_log.Count > 200) _log.RemoveAt(0);
-        LogText = string.Join("\n", _log);
+        lock (_logGate)
+        {
+            _log.Add($"{DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}  {line}");
+            if (_log.Count > 200) _log.RemoveAt(0);
+            LogText = string.Join("\n", _log);
+        }
     }
 
     private void ReleaseWhea()
@@ -328,6 +390,7 @@ public partial class StressViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _stress.RunCompleted -= OnStressRunCompleted;
         _perCoreCts?.Cancel();
         _sampler?.Dispose();
         _stress.Dispose();

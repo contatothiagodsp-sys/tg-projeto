@@ -88,7 +88,7 @@ public class StressViewModelTests
         using var vm = Vm();
         vm.Gpu = false;
         await vm.StartAsync();
-        vm.Stop();
+        await vm.StopAsync();
         Assert.False(vm.Running);
         Assert.Equal("Parado", vm.StatusText);
         Assert.StartsWith("Interrompido", vm.SummaryText);
@@ -117,7 +117,7 @@ public class StressViewModelTests
         Assert.True(vm.Ram);
         Assert.Equal(3, vm.RamFractionIndex);
         Assert.Contains("Validação EXPO/XMP iniciada", vm.LogText);
-        vm.Stop();
+        await vm.StopAsync();
         Assert.Contains("EXPO/XMP:", vm.SummaryText);
     }
 

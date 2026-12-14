@@ -14,6 +14,14 @@ public enum StressTermination
     Failed,
 }
 
+/// <summary>Estado do ciclo de vida do motor de estresse.</summary>
+public enum StressRunState
+{
+    Idle,
+    Running,
+    Stopping,
+}
+
 /// <summary>Veredito consolidado da sessão de estresse ou verificação de estabilidade.</summary>
 public enum StressVerdict
 {
@@ -115,9 +123,22 @@ public sealed class StressTester : IDisposable
     /// <summary>Sem leitura de temperatura não há corte térmico: o teste fica limitado a 5 minutos.</summary>
     public static readonly TimeSpan NoSensorMaxDuration = TimeSpan.FromMinutes(5);
 
+    private sealed class StressRun
+    {
+        public readonly CancellationTokenSource Cts = new();
+        public readonly List<Thread> Threads = new();
+        public readonly Core.Benchmark.IStressLoad? Gpu;
+        public readonly TaskCompletionSource<StressSnapshot> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task? StopTask;
+        public StressRunState State = StressRunState.Running;
+
+        public StressRun(Core.Benchmark.IStressLoad? gpu) => Gpu = gpu;
+    }
+
     private readonly object _gate = new();
-    private CancellationTokenSource? _cts;
-    private readonly List<Thread> _threads = new();
+    private StressRun? _activeRun;
+    private Task<StressSnapshot> _lastCompletion = Task.FromResult(new StressSnapshot(
+        false, TimeSpan.Zero, TimeSpan.Zero, false, 0, 0, 0, 0, 0, 0, false, null, null));
     private long _startedAtTicks;
     private TimeSpan _stoppedElapsed;
     private bool _clockRunning;
@@ -132,6 +153,9 @@ public sealed class StressTester : IDisposable
     private bool _wheaWatched;
     private long _watchdogTicks;
 
+    /// <summary>Disparado exatamente uma vez por execução, após os workers e a GPU terminarem.</summary>
+    public event Action<StressSnapshot>? RunCompleted;
+
     /// <summary>Relógio monotônico usado para duração e orçamento de perda de sensor.</summary>
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     internal TimeSpan WatchdogInterval { get; init; } = TimeSpan.FromMilliseconds(500);
@@ -145,7 +169,9 @@ public sealed class StressTester : IDisposable
     /// <summary>Só nos testes: estraga o próximo lote de CPU ou a próxima passada de RAM.</summary>
     internal volatile bool InjectCpuError, InjectRamError;
 
-    public bool Running { get { lock (_gate) return _cts != null; } }
+    public StressRunState State { get { lock (_gate) return _activeRun?.State ?? StressRunState.Idle; } }
+    public bool Running => State != StressRunState.Idle;
+    public Task<StressSnapshot> CurrentCompletion { get { lock (_gate) return _activeRun?.Completion.Task ?? _lastCompletion; } }
     public string? AutoStoppedReason => Volatile.Read(ref _autoStoppedReason);
     public long MemoryErrors => Interlocked.Read(ref _memErrors);
     public long MemoryPasses => Interlocked.Read(ref _memPasses);
@@ -168,10 +194,17 @@ public sealed class StressTester : IDisposable
 
     public StressSnapshot Snapshot()
     {
+        lock (_gate) return SnapshotLocked(Running);
+    }
+
+    private StressSnapshot SnapshotLocked(bool running)
+    {
         double max = Volatile.Read(ref _maxCpuTemp), gmax = Volatile.Read(ref _maxGpuTemp);
         var gpu = Volatile.Read(ref _gpu);
         var term = (StressTermination)Volatile.Read(ref _termination);
-        return new StressSnapshot(Running, CurrentElapsed(), _maxDuration, ThermalProtection, CpuBatches, CpuErrors, MemoryPasses,
+        var elapsed = !_clockRunning ? _stoppedElapsed : TimeProvider.GetElapsedTime(_startedAtTicks);
+        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+        return new StressSnapshot(running, elapsed, _maxDuration, ThermalProtection, CpuBatches, CpuErrors, MemoryPasses,
             MemoryErrors, MemoryAllocatedBytes, Volatile.Read(ref _hwErrors), _wheaWatched, double.IsNaN(max) ? null : max, AutoStoppedReason,
             gpu?.Status, Volatile.Read(ref _gpuErrors), double.IsNaN(gmax) ? null : gmax, term, _requestedDuration);
     }
@@ -242,9 +275,10 @@ public sealed class StressTester : IDisposable
     {
         lock (_gate)
         {
-            if (_cts != null) return;
-            _cts = new CancellationTokenSource();
-            var token = _cts.Token;
+            if (_activeRun != null) return;
+            var run = new StressRun(gpu);
+            _activeRun = run;
+            var token = run.Cts.Token;
             Interlocked.Exchange(ref _memErrors, 0);
             Interlocked.Exchange(ref _memPasses, 0);
             Interlocked.Exchange(ref _cpuErrors, 0);
@@ -294,7 +328,7 @@ public sealed class StressTester : IDisposable
                 for (int i = 0; i < cpuThreads; i++)
                 {
                     int id = i;
-                    StartThread(() => CpuWorker(token, expected), $"Stress CPU {id}");
+                    StartThread(run, () => CpuWorker(run, token, expected), $"Stress CPU {id}");
                 }
             }
 
@@ -302,7 +336,7 @@ public sealed class StressTester : IDisposable
             {
                 long bytes = RamBytesOverride ?? (long)(FreePhysicalMemory() * Math.Clamp(ramFraction, 0.1, 0.9));
                 MemoryAllocatedBytes = bytes;
-                StartThread(() => RamWorker(token, bytes), "Stress RAM");
+                StartThread(run, () => RamWorker(run, token, bytes), "Stress RAM");
             }
 
             if (gpu != null)
@@ -312,7 +346,7 @@ public sealed class StressTester : IDisposable
             }
 
             using var watchdogReady = new ManualResetEventSlim(false);
-            StartThread(() => WatchdogWorker(token, cap, cpuSampleReader, gpuSampleReader, initialCpuTicks, initialGpuTicks, hardwareErrors, watchdogReady), "Stress Watchdog");
+            StartThread(run, () => WatchdogWorker(run, token, cap, cpuSampleReader, gpuSampleReader, initialCpuTicks, initialGpuTicks, hardwareErrors, watchdogReady), "Stress Watchdog");
             watchdogReady.Wait(token);
         }
     }
@@ -325,17 +359,22 @@ public sealed class StressTester : IDisposable
 
     private bool _watchCpuTemp, _watchGpuTemp;
 
-    /// <summary>Guarda só o primeiro motivo e para o teste fora do thread que achou o problema.</summary>
-    private void Fail(string reason, StressTermination termination)
+    /// <summary>Guarda só o primeiro motivo e inicia a parada fora do thread que achou o problema.</summary>
+    private void Fail(StressRun run, string reason, StressTermination termination)
     {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_activeRun, run)) return;
+        }
         if (Interlocked.CompareExchange(ref _autoStoppedReason, reason, null) == null)
         {
             Interlocked.CompareExchange(ref _termination, (int)termination, (int)StressTermination.None);
-            _ = Task.Run(Stop);
+            _ = StopRunAsync(run, requestedByUser: false);
         }
     }
 
     private void WatchdogWorker(
+        StressRun run,
         CancellationToken token,
         TimeSpan cap,
         Func<SensorSample>? cpuSampleReader,
@@ -363,9 +402,9 @@ public sealed class StressTester : IDisposable
                 if (TimeProvider.GetElapsedTime(startTicks) >= cap)
                 {
                     if (ThermalProtection && _requestedDuration <= cap)
-                        Fail($"Concluído: tempo máximo atingido ({cap.TotalMinutes:0.#} min).", StressTermination.Completed);
+                        Fail(run, $"Concluído: tempo máximo atingido ({cap.TotalMinutes:0.#} min).", StressTermination.Completed);
                     else
-                        Fail($"Limitado a {cap.TotalMinutes:0.#} min sem sensor de temperatura.", StressTermination.Limited);
+                        Fail(run, $"Limitado a {cap.TotalMinutes:0.#} min sem sensor de temperatura.", StressTermination.Limited);
                     return;
                 }
 
@@ -381,13 +420,13 @@ public sealed class StressTester : IDisposable
                         if (double.IsNaN(prev) || t > prev) Volatile.Write(ref _maxCpuTemp, t);
                         if (t >= DefaultCpuTempCutoffC)
                         {
-                            Fail($"Corte térmico: CPU atingiu {t:0.#} °C (limite {DefaultCpuTempCutoffC:0} °C).", StressTermination.Limited);
+                            Fail(run, $"Corte térmico: CPU atingiu {t:0.#} °C (limite {DefaultCpuTempCutoffC:0} °C).", StressTermination.Limited);
                             return;
                         }
                     }
                     if (_watchCpuTemp && TimeProvider.GetElapsedTime(lastValidCpuTicks) >= SensorLossGrace)
                     {
-                        Fail("Parado por segurança: a leitura de temperatura da CPU sumiu ou congelou durante o teste.", StressTermination.SensorLost);
+                        Fail(run, "Parado por segurança: a leitura de temperatura da CPU sumiu ou congelou durante o teste.", StressTermination.SensorLost);
                         return;
                     }
                 }
@@ -404,13 +443,13 @@ public sealed class StressTester : IDisposable
                         if (double.IsNaN(prev) || gt > prev) Volatile.Write(ref _maxGpuTemp, gt);
                         if (gt >= DefaultGpuTempCutoffC)
                         {
-                            Fail($"Corte térmico: GPU atingiu {gt:0.#} °C (limite {DefaultGpuTempCutoffC:0} °C).", StressTermination.Limited);
+                            Fail(run, $"Corte térmico: GPU atingiu {gt:0.#} °C (limite {DefaultGpuTempCutoffC:0} °C).", StressTermination.Limited);
                             return;
                         }
                     }
                     if (_watchGpuTemp && TimeProvider.GetElapsedTime(lastValidGpuTicks) >= SensorLossGrace)
                     {
-                        Fail("Parado por segurança: a leitura de temperatura da GPU sumiu ou congelou durante o teste.", StressTermination.SensorLost);
+                        Fail(run, "Parado por segurança: a leitura de temperatura da GPU sumiu ou congelou durante o teste.", StressTermination.SensorLost);
                         return;
                     }
                 }
@@ -418,7 +457,7 @@ public sealed class StressTester : IDisposable
                 if (Volatile.Read(ref _gpu) is { Failure: { } gpuFailure } load)
                 {
                     if (load.FailureIsError) Volatile.Write(ref _gpuErrors, 1);
-                    Fail(gpuFailure, load.FailureIsError ? StressTermination.Failed : StressTermination.Cancelled);
+                    Fail(run, gpuFailure, load.FailureIsError ? StressTermination.Failed : StressTermination.Cancelled);
                     return;
                 }
 
@@ -429,9 +468,9 @@ public sealed class StressTester : IDisposable
                 {
                     Volatile.Write(ref _hwErrors, hw);
                     if (hw == int.MaxValue)
-                        Fail("Parado: não foi possível vigiar os erros de hardware (WHEA) do Windows.", StressTermination.Limited);
+                        Fail(run, "Parado: não foi possível vigiar os erros de hardware (WHEA) do Windows.", StressTermination.Limited);
                     else
-                        Fail($"REPROVADO: o Windows registrou {hw} erro(s) de hardware (WHEA ou reinício do driver de vídeo) durante o teste.", StressTermination.Failed);
+                        Fail(run, $"REPROVADO: o Windows registrou {hw} erro(s) de hardware (WHEA ou reinício do driver de vídeo) durante o teste.", StressTermination.Failed);
                     return;
                 }
             }
@@ -444,26 +483,60 @@ public sealed class StressTester : IDisposable
 
     public void Dispose() => Stop();
 
-    public void Stop()
+    public Task<StressSnapshot> StopAsync()
     {
-        CancellationTokenSource? cts;
+        StressRun? run;
+        lock (_gate)
+        {
+            run = _activeRun;
+            if (run == null) return _lastCompletion;
+        }
+        return StopRunAsync(run, requestedByUser: true);
+    }
+
+    public void Stop() => StopAsync().GetAwaiter().GetResult();
+
+    private Task<StressSnapshot> StopRunAsync(StressRun run, bool requestedByUser)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_activeRun, run))
+                return run.Completion.Task;
+            if (run.StopTask == null)
+            {
+                run.State = StressRunState.Stopping;
+                if (requestedByUser)
+                    Interlocked.CompareExchange(ref _termination, (int)StressTermination.Cancelled, (int)StressTermination.None);
+                run.StopTask = Task.Run(() => ExecuteStop(run));
+            }
+            return run.Completion.Task;
+        }
+    }
+
+    private void ExecuteStop(StressRun run)
+    {
         Thread[] threads;
         lock (_gate)
         {
-            if (_cts == null) return;
-            cts = _cts;
-            _cts = null;
-            threads = _threads.ToArray();
-            _threads.Clear();
-            Interlocked.CompareExchange(ref _termination, (int)StressTermination.Cancelled, (int)StressTermination.None);
+            threads = run.Threads.ToArray();
         }
-        cts.Cancel();
-        try { Volatile.Read(ref _gpu)?.Stop(); }
+        try { run.Cts.Cancel(); }
         catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
+
+        try { run.Gpu?.Stop(); }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
+
         // O worker de RAM confere o cancelamento a cada 1 MB e o de CPU a cada lote (poucos ms): saem rápido.
+        bool allJoined = true;
         foreach (var t in threads)
-            if (t != Thread.CurrentThread) t.Join(10_000);
-        cts.Dispose();
+        {
+            if (t != Thread.CurrentThread && !t.Join(10_000))
+                allJoined = false;
+        }
+        if (allJoined)
+            run.Cts.Dispose();
+
+        StressSnapshot finalSnapshot;
         lock (_gate)
         {
             if (_clockRunning)
@@ -472,20 +545,28 @@ public sealed class StressTester : IDisposable
                 if (_stoppedElapsed < TimeSpan.Zero) _stoppedElapsed = TimeSpan.Zero;
                 _clockRunning = false;
             }
+            MemoryAllocatedBytes = 0;
+            Interlocked.CompareExchange(ref _termination, (int)StressTermination.Cancelled, (int)StressTermination.None);
+            finalSnapshot = SnapshotLocked(running: false);
+            _lastCompletion = Task.FromResult(finalSnapshot);
+            if (ReferenceEquals(_activeRun, run))
+                _activeRun = null;
         }
-        MemoryAllocatedBytes = 0;
+
         MemoryRelease.Trim();
+        run.Completion.TrySetResult(finalSnapshot);
+        RunCompleted?.Invoke(finalSnapshot);
     }
 
-    private void StartThread(ThreadStart body, string name)
+    private void StartThread(StressRun run, ThreadStart body, string name)
     {
         // BelowNormal mantém a interface responsiva sem reduzir a carga (núcleos continuam a 100%).
         var t = new Thread(body) { IsBackground = true, Name = name, Priority = ThreadPriority.BelowNormal };
-        _threads.Add(t);
+        run.Threads.Add(t);
         t.Start();
     }
 
-    private void CpuWorker(CancellationToken token, ulong expected)
+    private void CpuWorker(StressRun run, CancellationToken token, ulong expected)
     {
         var state = CpuKernel.NewState();
         while (!token.IsCancellationRequested)
@@ -497,7 +578,7 @@ public sealed class StressTester : IDisposable
             {
                 Interlocked.Increment(ref _cpuErrors);
                 int lp = Thread.GetCurrentProcessorId();
-                Fail($"REPROVADO: erro de cálculo na CPU (processador lógico {lp}). O ajuste atual (undervolt, Curve Optimizer, clock ou RAM) não está estável.", StressTermination.Failed);
+                Fail(run, $"REPROVADO: erro de cálculo na CPU (processador lógico {lp}). O ajuste atual (undervolt, Curve Optimizer, clock ou RAM) não está estável.", StressTermination.Failed);
                 return;
             }
         }
@@ -507,7 +588,7 @@ public sealed class StressTester : IDisposable
     /// Blocos de 128 MB pedidos direto ao Windows (fora do .NET): ao parar, cada bloco é devolvido na hora. Antes eram
     /// arrays do .NET, que ficavam presos no heap de objetos grandes e mantinham o processo com GBs depois do teste.
     /// </summary>
-    private unsafe void RamWorker(CancellationToken token, long totalBytes)
+    private unsafe void RamWorker(StressRun run, CancellationToken token, long totalBytes)
     {
         long chunkBytes = Math.Min(128L << 20, Math.Max(1L << 20, totalBytes));
         const long check = 128 * 1024; // confere o cancelamento a cada 1 MB
@@ -555,7 +636,7 @@ public sealed class StressTester : IDisposable
                 if (passErrors > 0)
                 {
                     Interlocked.Add(ref _memErrors, passErrors);
-                    Fail($"REPROVADO: {passErrors} erro(s) na memória RAM na passada {pass}. Perfil EXPO/XMP, timings ou tensão da RAM não estão estáveis.", StressTermination.Failed);
+                    Fail(run, $"REPROVADO: {passErrors} erro(s) na memória RAM na passada {pass}. Perfil EXPO/XMP, timings ou tensão da RAM não estão estáveis.", StressTermination.Failed);
                     return;
                 }
                 Interlocked.Increment(ref _memPasses);

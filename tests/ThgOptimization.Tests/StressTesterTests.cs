@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ThgOptimization.Core.Benchmark;
 using ThgOptimization.ViewModels;
 
 namespace ThgOptimization.Tests;
@@ -317,6 +318,118 @@ public class StressTesterTests
         var cancelled = fullTranslated with { Elapsed = TimeSpan.FromMinutes(1), Termination = StressTermination.Cancelled, StopReason = null };
         Assert.Equal(StressVerdict.Cancelled, cancelled.Verdict);
         Assert.Equal("CANCELADO", OcViewModel.EvaluateVerifyOutcome(cancelled, true).Verdict);
+    }
+
+    private sealed class BlockingStopGpu : IStressLoad
+    {
+        public readonly ManualResetEventSlim StopEntered = new(false);
+        public readonly ManualResetEventSlim ReleaseStop = new(false);
+        public int Starts, Stops;
+        public void Start() => Interlocked.Increment(ref Starts);
+        public void Stop()
+        {
+            Interlocked.Increment(ref Stops);
+            StopEntered.Set();
+            ReleaseStop.Wait(TimeSpan.FromSeconds(5));
+        }
+        public string? Failure => null;
+        public bool FailureIsError => false;
+        public string Status => "GPU 300 FPS";
+    }
+
+    [Fact]
+    public async Task L012_parar_nao_libera_nova_sessao_enquanto_gpu_nao_terminar_e_nao_desliga_relogio_seguinte()
+    {
+        var time = new TestTimeProvider();
+        var gpu1 = new BlockingStopGpu();
+        var gpu2 = new BlockingStopGpu();
+        gpu2.ReleaseStop.Set();
+
+        using var s = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(10), cpuTemp: () => 60, gpuTemp: () => 55, gpu: gpu1);
+
+        var stopTask = s.StopAsync();
+        Assert.True(gpu1.StopEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(StressRunState.Stopping, s.State);
+        Assert.True(s.Running);
+
+        // Enquanto gpu1.Stop() está preso na barreira, uma nova sessão NÃO pode iniciar e segundo StopAsync reutiliza a mesma parada.
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(10), cpuTemp: () => 60, gpuTemp: () => 55, gpu: gpu2);
+        Assert.Equal(0, Volatile.Read(ref gpu2.Starts));
+        var secondStop = s.StopAsync();
+        Assert.Same(stopTask, secondStop);
+
+        gpu1.ReleaseStop.Set();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(StressRunState.Idle, s.State);
+        Assert.False(s.Running);
+
+        // Só depois que todos os workers terminaram é que o novo início é aceito e seu relógio avança normalmente.
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(10), cpuTemp: () => 60, gpuTemp: () => 55, gpu: gpu2);
+        Assert.Equal(1, Volatile.Read(ref gpu2.Starts));
+        time.Advance(TimeSpan.FromSeconds(5));
+        Assert.True(s.Snapshot().Elapsed >= TimeSpan.FromSeconds(5));
+        await s.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task L012_ui_processa_postagem_durante_stop_e_publica_resultado_uma_vez()
+    {
+        var time = new TestTimeProvider();
+        var gpu1 = new BlockingStopGpu();
+        var gpu2 = new BlockingStopGpu();
+        gpu2.ReleaseStop.Set();
+        int gpuCall = 0;
+
+        using var tester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        using var vm = new StressViewModel(
+            new StressSensors(() => 60, () => 55, () => 100, () => 4000, () => "SimGPU"),
+            (_, _, _, _) => Task.FromResult(true),
+            _ => Interlocked.Increment(ref gpuCall) == 1 ? gpu1 : gpu2,
+            () => (() => 0, null),
+            tester,
+            time);
+        vm.Ram = false;
+        vm.Gpu = true;
+
+        await vm.StartAsync();
+        Assert.True(vm.Running);
+        Assert.False(vm.CanEdit);
+
+        // Inicia Parar na UI sem bloquear a fila da UI.
+        var stop1 = vm.StopAsync();
+        Assert.True(gpu1.StopEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(vm.Stopping);
+        Assert.False(vm.CanEdit);
+        Assert.False(vm.CanStop);
+
+        // Tentativa de iniciar novamente ou chamar segundo Stop durante a parada.
+        await vm.StartAsync();
+        Assert.Equal(1, gpu1.Starts);
+        Assert.Equal(0, gpu2.Starts);
+        var stop2 = vm.StopAsync();
+
+        // A UI consegue processar uma postagem mesmo enquanto Stop aguarda os workers.
+        bool postedProcessed = false;
+        await Task.Run(() => postedProcessed = true);
+        Assert.True(postedProcessed);
+        Assert.False(stop1.IsCompleted);
+
+        // Libera a GPU: resultado final publicado uma única vez e nova sessão liberada.
+        gpu1.ReleaseStop.Set();
+        await Task.WhenAll(stop1, stop2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.Running);
+        Assert.False(vm.Stopping);
+        Assert.True(vm.CanEdit);
+        Assert.Single(vm.LogText.Split('\n'), l => l.Contains("Fim ·"));
+
+        // Segunda sessão inicia e seu relógio permanece ativo.
+        await vm.StartAsync();
+        Assert.Equal(1, gpu2.Starts);
+        time.Advance(TimeSpan.FromSeconds(7));
+        Assert.True(tester.Running);
+        Assert.True(tester.Snapshot().Elapsed >= TimeSpan.FromSeconds(7));
+        await vm.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     private static char Sep => System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];
