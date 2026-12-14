@@ -43,6 +43,18 @@ public sealed class AppSessionContext
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     internal Func<AppSessionContext, GpuInfo?, ViewModels.StressSensors, ViewModels.OcServices>? OcServicesFactory { get; init; }
 
+    private int _activeStressCount;
+    public bool StressActive => Volatile.Read(ref _activeStressCount) > 0;
+    internal void SetStressActive(bool active)
+    {
+        if (active) Interlocked.Increment(ref _activeStressCount);
+        else
+        {
+            int after = Interlocked.Decrement(ref _activeStressCount);
+            if (after < 0) Interlocked.Exchange(ref _activeStressCount, 0);
+        }
+    }
+
     public required Func<string, string, string, string?, Task<bool>> ConfirmAsync { get; init; }
     public required Func<string, string, Task> InfoAsync { get; init; }
     public required Action<string, string> Toast { get; init; }

@@ -25,7 +25,8 @@ public sealed record OcServices(
     StressSensors Sensors,
     Func<StressTester> NewStress,
     Action<bool> SetGpuBeta,
-    TimeProvider? TimeProvider = null);
+    TimeProvider? TimeProvider = null,
+    Action<bool>? SetStressActive = null);
 
 /// <summary>
 /// Aba Overclock: limite de energia e teto de clock da GPU NVIDIA (NVML, tudo ou nada, volta ao padrão ao reiniciar), com aviso de
@@ -52,7 +53,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private uint? _currentCap;
     private StressTester? _stress;
     private IDisposable? _wheaHandle;
-    private bool _verifying, _verifyStoppedByUser;
+    private bool _verifying, _verifyStoppedByUser, _verifyReportedActive;
     private string _verifyLabel = "";
     private GpuWorkerClient? _vram;
     private DateTime _vramUntil;
@@ -478,9 +479,11 @@ public partial class OcViewModel : ObservableObject, IDisposable
         IStressLoad? load = gpu ? _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Burn, 1920, 1080, Msaa: 4, Shells: 128, Iterations: 48,
                                                                       Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName())) : null;
         _stress = _svc.NewStress();
-        _stress.Start(cpu, ram: cpu, 0.6, duration, _svc.Sensors.CpuTemp, gpu ? _svc.Sensors.GpuTemp : null, count, load);
+        _stress.Start(cpu, ram: cpu, 0.6, duration, _svc.Sensors.CpuTemp, gpu ? _svc.Sensors.GpuTemp : null, count, load,
+                      _svc.Sensors.CpuTempSample, gpu ? _svc.Sensors.GpuTempSample : null);
         _verifying = true;
         _verifyStoppedByUser = false;
+        SetVerifyReportedActive(true);
         VerifyRunning = true;
         VerdictText = "";
         VerifyStatus = $"Stress {TargetLabels[TargetIndex]} por {duration.TotalMinutes:0} min…";
@@ -531,6 +534,14 @@ public partial class OcViewModel : ObservableObject, IDisposable
             RefreshHistory();
         }
         VerifyRunning = false;
+        SetVerifyReportedActive(false);
+    }
+
+    private void SetVerifyReportedActive(bool active)
+    {
+        if (_verifyReportedActive == active) return;
+        _verifyReportedActive = active;
+        _svc.SetStressActive?.Invoke(active);
     }
 
     private void RefreshHistory()

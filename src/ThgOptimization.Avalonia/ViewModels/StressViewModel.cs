@@ -7,10 +7,18 @@ using ThgOptimization.Core.Performance;
 namespace ThgOptimization.ViewModels;
 
 /// <summary>Leitores dos sensores usados pelo stress. Cada um devolve null quando não há leitura.</summary>
-public sealed record StressSensors(Func<double?> CpuTemp, Func<double?> GpuTemp, Func<double?> CpuPower, Func<double?> CpuClock, Func<string> GpuName)
+public sealed record StressSensors(
+    Func<double?> CpuTemp,
+    Func<double?> GpuTemp,
+    Func<double?> CpuPower,
+    Func<double?> CpuClock,
+    Func<string> GpuName,
+    Func<SensorSample>? CpuTempSample = null,
+    Func<SensorSample>? GpuTempSample = null)
 {
     public static StressSensors From(SensorMonitor m, Func<string> gpuName) =>
-        new(() => m.CpuTemperature, () => m.GpuCoreTemperature, () => m.CpuPower, () => m.CpuClockMhz, gpuName);
+        new(() => m.CpuTemperature, () => m.GpuCoreTemperature, () => m.CpuPower, () => m.CpuClockMhz, gpuName,
+            () => m.CpuTempSample, () => m.GpuCoreTempSample);
 }
 
 /// <summary>
@@ -32,12 +40,14 @@ public partial class StressViewModel : ObservableObject, IDisposable
     private readonly Func<GpuWorkerRequest, IStressLoad> _gpuFactory;
     private readonly Func<(Func<int>? Count, IDisposable? Handle)> _whea;
     private readonly StressTester _stress;
+    private readonly TimeProvider _time;
+    private readonly Action<bool>? _onRunningChanged;
     private readonly List<StressSample> _samples = new();
     private readonly List<double> _cpuSeries = new(), _gpuSeries = new();
     private readonly List<string> _log = new();
-    private Timer? _sampler;
+    private ITimer? _sampler;
     private IDisposable? _wheaHandle;
-    private bool _awaitingSummary, _ramValidation;
+    private bool _awaitingSummary, _ramValidation, _reportedActive;
 
     [ObservableProperty] private bool _cpu = true;
     [ObservableProperty] private bool _ram = true;
@@ -62,13 +72,17 @@ public partial class StressViewModel : ObservableObject, IDisposable
     public StressViewModel(StressSensors sensors, Func<string, string, string, string?, Task<bool>> confirm,
                            Func<GpuWorkerRequest, IStressLoad>? gpuFactory = null,
                            Func<(Func<int>? Count, IDisposable? Handle)>? whea = null,
-                           StressTester? tester = null)
+                           StressTester? tester = null,
+                           TimeProvider? timeProvider = null,
+                           Action<bool>? onRunningChanged = null)
     {
         _sensors = sensors;
         _confirm = confirm;
         _gpuFactory = gpuFactory ?? (r => new GpuWorkerClient(r));
         _whea = whea ?? DefaultWhea;
         _stress = tester ?? new StressTester();
+        _time = timeProvider ?? _stress.TimeProvider;
+        _onRunningChanged = onRunningChanged;
     }
 
     private static (Func<int>?, IDisposable?) DefaultWhea()
@@ -104,7 +118,12 @@ public partial class StressViewModel : ObservableObject, IDisposable
         if (PerCoreRunning) { StatusText = "Espere o teste por núcleo terminar."; return; }
         if (!Cpu && !Ram && !Gpu) { StatusText = "Marque pelo menos um componente: CPU, RAM ou GPU."; return; }
 
-        bool cpuTempOk = StressTester.HasTemperature(_sensors.CpuTemp), gpuTempOk = StressTester.HasTemperature(_sensors.GpuTemp);
+        bool cpuTempOk = _sensors.CpuTempSample != null
+            ? StressTester.HasTemperature(_sensors.CpuTempSample, _time, _stress.SensorLossGrace)
+            : StressTester.HasTemperature(_sensors.CpuTemp);
+        bool gpuTempOk = _sensors.GpuTempSample != null
+            ? StressTester.HasTemperature(_sensors.GpuTempSample, _time, _stress.SensorLossGrace)
+            : StressTester.HasTemperature(_sensors.GpuTemp);
         var missing = new List<string>();
         if ((Cpu || Ram) && !cpuTempOk) missing.Add("da CPU");
         if (Gpu && !gpuTempOk) missing.Add("da GPU");
@@ -138,22 +157,45 @@ public partial class StressViewModel : ObservableObject, IDisposable
             gpuDesc = $"{GpuResolutionLabels[Math.Clamp(GpuResolutionIndex, 0, 2)]}, {GpuIntensityLabels[Math.Clamp(GpuIntensityIndex, 0, 2)].ToLowerInvariant()}";
         }
 
-        _stress.Start(Cpu, Ram, fraction, duration, _sensors.CpuTemp, Gpu ? _sensors.GpuTemp : null, count, gpu);
+        _stress.Start(Cpu, Ram, fraction, duration, _sensors.CpuTemp, Gpu ? _sensors.GpuTemp : null, count, gpu,
+                      _sensors.CpuTempSample, Gpu ? _sensors.GpuTempSample : null);
         Log((ramValidation ? "Validação EXPO/XMP iniciada · " : "Iniciado · ") +
             $"CPU {(Cpu ? "sim" : "não")} · RAM {(Ram ? $"{fraction:P0} da livre" : "não")} · GPU {gpuDesc} · " +
             $"até {_stress.MaxDuration.TotalMinutes:0} min" + (count == null ? " · WHEA não vigiado" : ""));
         if (!_stress.ThermalProtection) Log("Sem sensor de temperatura: limite de 5 min e sem corte térmico.");
         _awaitingSummary = true;
         Running = true;
-        _sampler = new Timer(_ => Sample(), null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        SetReportedActive(true);
+        _sampler = _time.CreateTimer(_ => Sample(), null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
         Tick();
+    }
+
+    private void SetReportedActive(bool active)
+    {
+        if (_reportedActive == active) return;
+        _reportedActive = active;
+        _onRunningChanged?.Invoke(active);
     }
 
     private void Sample()
     {
-        var s = new StressSample(_stress.Snapshot().Elapsed.TotalSeconds, Read(_sensors.CpuTemp), Read(_sensors.CpuPower), Read(_sensors.CpuClock),
-                                 Gpu ? Read(_sensors.GpuTemp) : null);
+        double? cpuTemp = ReadTemp(_sensors.CpuTempSample, _sensors.CpuTemp);
+        double? gpuTemp = Gpu ? ReadTemp(_sensors.GpuTempSample, _sensors.GpuTemp) : null;
+        var s = new StressSample(_stress.Snapshot().Elapsed.TotalSeconds, cpuTemp, Read(_sensors.CpuPower), Read(_sensors.CpuClock), gpuTemp);
         lock (_samples) _samples.Add(s);
+    }
+
+    private double? ReadTemp(Func<SensorSample>? sampleReader, Func<double?> fallback)
+    {
+        if (sampleReader == null) return Read(fallback);
+        try
+        {
+            var s = sampleReader();
+            if (s.Value is not double v || !double.IsFinite(v) || v <= 0) return null;
+            if (s.TimestampTicks > 0 && _time.GetElapsedTime(s.TimestampTicks) >= _stress.SensorLossGrace) return null;
+            return v;
+        }
+        catch { return null; }
     }
 
     private static double? Read(Func<double?> f) { try { return f(); } catch { return null; } }
@@ -210,6 +252,7 @@ public partial class StressViewModel : ObservableObject, IDisposable
         StatusText = snap.Failed ? "REPROVADO" : snap.StopReason?.StartsWith("Concluído", StringComparison.Ordinal) == true ? "APROVADO" : "Parado";
         Log($"Fim · {StatusText} · {snap.TotalErrors} erro(s)");
         Running = false;
+        SetReportedActive(false);
     }
 
     private void Log(string line)
@@ -283,5 +326,6 @@ public partial class StressViewModel : ObservableObject, IDisposable
         _sampler?.Dispose();
         _stress.Dispose();
         ReleaseWhea();
+        SetReportedActive(false);
     }
 }

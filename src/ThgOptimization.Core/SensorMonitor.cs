@@ -13,6 +13,18 @@ namespace ThgOptimization;
 /// <summary>Temperaturas lidas pelo motor de fans. Null = sem leitura, ou não foi pedida.</summary>
 public readonly record struct FanInputs(float? CpuC, float? GpuC);
 
+/// <summary>Amostra imutável de um sensor com instante monotônico da leitura (ticks de <see cref="TimeProvider"/>).</summary>
+public readonly record struct SensorSample(double? Value, long TimestampTicks);
+
+/// <summary>Retrato imutável dos principais sensores após uma rodada de leitura.</summary>
+public sealed record SensorSummarySnapshot(
+    SensorSample CpuTemp,
+    SensorSample GpuCoreTemp,
+    SensorSample GpuTemp,
+    SensorSample CpuPower,
+    SensorSample CpuClockMhz,
+    long CollectedAtTicks);
+
 /// <summary>Clock e carga da CPU pelo próprio Windows. Null = sem valor nesta rodada, sem ser falha (ou não foi pedido).</summary>
 internal readonly record struct NativeCpuReading(float? ClockAvgMhz, float? ClockMaxMhz, bool ClockFailed, float? LoadPercent, bool LoadFailed);
 
@@ -150,6 +162,7 @@ internal sealed class SensorRefreshGate
 public sealed class SensorMonitor : IDisposable
 {
     private readonly Computer _computer;
+    private readonly TimeProvider _time;
     private readonly Dictionary<string, SensorRow> _index = new();
     /// <summary>Mesmo índice pela instância do sensor: evita montar o Identifier em texto para cada sensor a cada leitura.</summary>
     private readonly Dictionary<ISensor, SensorRow> _bySensor = new(ReferenceEqualityComparer.Instance);
@@ -188,19 +201,19 @@ public sealed class SensorMonitor : IDisposable
     public FanInputs? ReadFanInputs(bool cpu, bool gpu, bool motherboard)
     {
         if (!_open) return null;
-        if (!motherboard)
-        {
-            lock (_fanCacheGate)
+            if (!motherboard)
             {
-                if (_lastFanPollAt != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_lastFanPollAt).TotalMilliseconds < 800)
+                lock (_fanCacheGate)
                 {
-                    bool haveCpu = !cpu || _cachedFanCpu != null;
-                    bool haveGpu = !gpu || _cachedFanGpu != null;
-                    if (haveCpu && haveGpu)
-                        return new FanInputs(cpu ? _cachedFanCpu : null, gpu ? _cachedFanGpu : null);
+                    if (_lastFanPollAt != 0 && _time.GetElapsedTime(_lastFanPollAt).TotalMilliseconds < 800)
+                    {
+                        bool haveCpu = !cpu || _cachedFanCpu != null;
+                        bool haveGpu = !gpu || _cachedFanGpu != null;
+                        if (haveCpu && haveGpu)
+                            return new FanInputs(cpu ? _cachedFanCpu : null, gpu ? _cachedFanGpu : null);
+                    }
                 }
             }
-        }
         float? cpuTemp = null, dGpuTemp = null, iGpuTemp = null;
         lock (_hw)
         {
@@ -231,7 +244,7 @@ public sealed class SensorMonitor : IDisposable
             if (cpu && cpuTemp != null) _cachedFanCpu = cpuTemp;
             if (gpu && gpuOut != null) _cachedFanGpu = gpuOut;
             if ((cpu && cpuTemp != null) || (gpu && gpuOut != null))
-                _lastFanPollAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                _lastFanPollAt = _time.GetTimestamp();
         }
         return new FanInputs(cpuTemp, gpuOut);
     }
@@ -286,11 +299,14 @@ public sealed class SensorMonitor : IDisposable
     public SensorRow[] RowsSnapshot() => Rows.ToArray();
     public bool IsOpen => _open;
 
-    public SensorMonitor() : this(enableStorage: true, enableMotherboard: true) { }
+    public SensorMonitor() : this(enableStorage: true, enableMotherboard: true, timeProvider: null) { }
 
     /// <summary>Permite inicialização preguiçosa de domínios pesados (armazenamento/Super I/O).</summary>
-    public SensorMonitor(bool enableStorage, bool enableMotherboard)
+    public SensorMonitor(bool enableStorage, bool enableMotherboard) : this(enableStorage, enableMotherboard, null) { }
+
+    internal SensorMonitor(bool enableStorage, bool enableMotherboard, TimeProvider? timeProvider)
     {
+        _time = timeProvider ?? TimeProvider.System;
         _computer = new Computer
         {
             IsCpuEnabled = true,
@@ -435,10 +451,11 @@ public sealed class SensorMonitor : IDisposable
     /// <summary>Cada chamada isolada: um chip que falha no Update ou um sensor que lança não derrubam o resto da árvore.</summary>
     private static void Collect(IHardware hw, List<Reading> list, ref int failures)
     {
+        bool updateFailed = false;
         try { hw.Update(); }
-        catch (Exception ex) { failures++; Infrastructure.AppLog.Debug("sensores", ex); }
+        catch (Exception ex) { failures++; updateFailed = true; Infrastructure.AppLog.Debug("sensores", ex); }
 
-        try { foreach (var s in hw.Sensors) list.Add(Read(hw, s, ref failures)); }
+        try { foreach (var s in hw.Sensors) list.Add(updateFailed ? new Reading(hw, s, s.SensorType, null, null, null, true) : Read(hw, s, ref failures)); }
         catch (Exception ex) { failures++; Infrastructure.AppLog.Debug("sensores", ex); }
 
         try { foreach (var sub in hw.SubHardware) Collect(sub, list, ref failures); }
@@ -640,6 +657,7 @@ public sealed class SensorMonitor : IDisposable
                 }
             }
         }
+        long nowTicks = _time.GetTimestamp();
         CpuTemperature = cpuTemp ?? cpuTempMax;
         CpuLoad = cpuLoad ?? _nativeCpuLoad;
         CpuPower = cpuPower;
@@ -657,13 +675,46 @@ public sealed class SensorMonitor : IDisposable
         {
             _cachedFanCpu = CpuTemperature;
             _cachedFanGpu = GpuCoreTemperature;
-            _lastFanPollAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            _lastFanPollAt = nowTicks;
         }
+        Volatile.Write(ref _summary, new SensorSummarySnapshot(
+            new SensorSample(CpuTemperature, nowTicks),
+            new SensorSample(GpuCoreTemperature, nowTicks),
+            new SensorSample(GpuTemperature, nowTicks),
+            new SensorSample(CpuPower, nowTicks),
+            new SensorSample(CpuClockMhz, nowTicks),
+            nowTicks));
         DiagnosticBanner = BuildBanner(IsPawnIoAvailable, _readFailures, DiagnoseCpuSensors() == CpuSensorProblem.ReadFailed, _cpuName, _gpuName, HvciOn.Value);
-        Volatile.Write(ref _lastSample, System.Diagnostics.Stopwatch.GetTimestamp());
+        Volatile.Write(ref _lastSample, nowTicks);
     }
 
     private long _lastSample;
+    private SensorSummarySnapshot _summary = new(default, default, default, default, default, 0);
+
+    public SensorSummarySnapshot Summary => Volatile.Read(ref _summary);
+    public SensorSample CpuTempSample => Summary.CpuTemp;
+    public SensorSample GpuCoreTempSample => Summary.GpuCoreTemp;
+    public SensorSample CpuPowerSample => Summary.CpuPower;
+    public SensorSample CpuClockSample => Summary.CpuClockMhz;
+
+    /// <summary>Só nos testes: publica um resumo sintético com o instante monotônico atual.</summary>
+    internal void RecordSyntheticSummaryForTests(float? cpuTemp, float? gpuCoreTemp, float? cpuPower = null, float? cpuClock = null)
+    {
+        long nowTicks = _time.GetTimestamp();
+        CpuTemperature = cpuTemp;
+        GpuTemperature = gpuCoreTemp;
+        GpuCoreTemperature = gpuCoreTemp;
+        CpuPower = cpuPower;
+        CpuClockMhz = cpuClock;
+        Volatile.Write(ref _summary, new SensorSummarySnapshot(
+            new SensorSample(cpuTemp, nowTicks),
+            new SensorSample(gpuCoreTemp, nowTicks),
+            new SensorSample(gpuCoreTemp, nowTicks),
+            new SensorSample(cpuPower, nowTicks),
+            new SensorSample(cpuClock, nowTicks),
+            nowTicks));
+        Volatile.Write(ref _lastSample, nowTicks);
+    }
 
     /// <summary>Há quanto tempo os valores de CPU e GPU foram lidos. Nunca lidos = TimeSpan.MaxValue: o overclock recusa amostra antiga.</summary>
     public TimeSpan SampleAge
@@ -671,7 +722,7 @@ public sealed class SensorMonitor : IDisposable
         get
         {
             long at = Volatile.Read(ref _lastSample);
-            return at == 0 ? TimeSpan.MaxValue : System.Diagnostics.Stopwatch.GetElapsedTime(at);
+            return at == 0 ? TimeSpan.MaxValue : _time.GetElapsedTime(at);
         }
     }
 

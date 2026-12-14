@@ -680,7 +680,7 @@ public partial class MainWindow : Window
     private async Task MainTickAsync()
     {
         bool hidden = !IsVisible || WindowState == WindowState.Minimized;
-        bool busy = _ctx.GameMode?.Active == true;
+        bool busy = _ctx.GameMode?.Active == true || _ctx.StressActive;
         var interval = UiThrottle.MainTimerInterval(hidden && !_ctx.OverlayActive && !busy);
         if (_tickTimer.Interval != interval) _tickTimer.Interval = interval;
 
@@ -699,7 +699,8 @@ public partial class MainWindow : Window
         CheckAlerts();
         if (_tray != null)
         {
-            string tip = TrayMenu.Tooltip(_monitor.CpuTemperature, _monitor.GpuTemperature, _ctx.GameMode?.Active == true);
+            bool stale = _monitor.IsOpen && _monitor.SampleAge > TimeSpan.FromSeconds(15);
+            string tip = TrayMenu.Tooltip(stale ? null : _monitor.CpuTemperature, stale ? null : _monitor.GpuTemperature, _ctx.GameMode?.Active == true);
             if (_tray.ToolTipText != tip) _tray.ToolTipText = tip;
         }
 
@@ -711,9 +712,12 @@ public partial class MainWindow : Window
                 _overlay.UpdateMetrics(_frames.GetForegroundStats(), _monitor, _settings.OverlayLayout);
         }
 
-        TxtSideStatus.Text =
-            $"CPU {_monitor.CpuTemperature?.ToString("0") ?? "—"}°C · {_monitor.CpuLoad?.ToString("0") ?? "—"}%\n" +
-            $"GPU {_monitor.GpuTemperature?.ToString("0") ?? "—"}°C · {_monitor.GpuCoreLoad?.ToString("0") ?? "—"}%";
+        if (!hidden)
+        {
+            TxtSideStatus.Text =
+                $"CPU {_monitor.CpuTemperature?.ToString("0") ?? "—"}°C · {_monitor.CpuLoad?.ToString("0") ?? "—"}%\n" +
+                $"GPU {_monitor.GpuTemperature?.ToString("0") ?? "—"}°C · {_monitor.GpuCoreLoad?.ToString("0") ?? "—"}%";
+        }
 
         RefreshTopBoostPill();
         if (!hidden && PageHost.Content is ILazyPage page)

@@ -25,7 +25,8 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         InitializeComponent();
         // A página fica guardada entre as trocas de aba: o stress continua ao sair dela. Quem encerra é o botão Parar,
         // os limites do teste ou o fechamento do app (MainWindow descarta as páginas).
-        _stressVm = new StressViewModel(StressSensors.From(ctx.Monitor, MainGpuName), ctx.ConfirmAsync);
+        _stressVm = new StressViewModel(StressSensors.From(ctx.Monitor, MainGpuName), ctx.ConfirmAsync,
+            timeProvider: ctx.TimeProvider, onRunningChanged: ctx.SetStressActive);
         _benchVm = new BenchViewModel(ctx.Settings, ctx.Settings.Save, () => ctx.CpuName, MainGpuName);
         _diagVm = new DiagnosticsViewModel(ctx.Settings, ctx.Settings.Save, DiagnosticsFor(ctx));
         PanelStress.DataContext = _stressVm;
@@ -77,7 +78,8 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         Sensors: sensors,
         NewStress: () => new StressTester(),
         SetGpuBeta: on => Core.Oc.OcGate.GpuBetaOptIn = on,
-        TimeProvider: ctx.TimeProvider);
+        TimeProvider: ctx.TimeProvider,
+        SetStressActive: ctx.SetStressActive);
 #pragma warning restore THGOC001
     internal StressViewModel? Stress => _stressVm;
     internal BenchViewModel? Bench => _benchVm;

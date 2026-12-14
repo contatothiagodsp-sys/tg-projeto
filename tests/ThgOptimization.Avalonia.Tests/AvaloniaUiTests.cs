@@ -886,4 +886,55 @@ public sealed class AvaloniaUiTests
             win.ExitApp();
         }
     }
+
+    [AvaloniaFact]
+    public async Task L003_temperatura_congelada_interrompe_no_orcamento_mesmo_na_bandeja()
+    {
+        var time = new TestTimeProvider();
+        using var monitor = new SensorMonitor(enableStorage: false, enableMotherboard: false, timeProvider: time);
+        monitor.RecordSyntheticSummaryForTests(65f, 55f);
+        using var tester = new StressTester
+        {
+            CpuThreadsOverride = 1,
+            RamBytesOverride = 4L << 20,
+            TimeProvider = time,
+            SensorLossGrace = TimeSpan.FromSeconds(10),
+        };
+        bool stressActiveInCtx = false;
+        using var vm = new StressViewModel(
+            StressSensors.From(monitor, () => ""),
+            (_, _, _, _) => Task.FromResult(true),
+            tester: tester,
+            timeProvider: time,
+            onRunningChanged: active => stressActiveInCtx = active);
+        vm.Cpu = true;
+        vm.Ram = false;
+        vm.Gpu = false;
+
+        await vm.StartAsync();
+        Assert.True(vm.Running);
+        Assert.True(stressActiveInCtx);
+        // Mesmo em bandeja (janela oculta, sem chamar Tick()), o intervalo do timer principal não cai para 5 s durante o stress.
+        Assert.Equal(TimeSpan.FromSeconds(1), UiThrottle.MainTimerInterval(idle: false));
+
+        // Avança 5 s com leitura renovada (sem chamar vm.Tick(), simulando bandeja): continua ativo.
+        for (int i = 0; i < 5; i++)
+        {
+            long prev = tester.WatchdogTicks;
+            time.Advance(TimeSpan.FromSeconds(1));
+            monitor.RecordSyntheticSummaryForTests(65f, 55f);
+            for (int w = 0; w < 100 && tester.WatchdogTicks == prev; w++) await Task.Delay(10);
+            Assert.True(tester.Running);
+        }
+
+        // Congela o sensor e avança exatamente 10 s sem chamar vm.Tick(): interrompe no orçamento.
+        time.Advance(TimeSpan.FromSeconds(10));
+        for (int w = 0; w < 200 && tester.Running; w++) await Task.Delay(20);
+        Assert.False(tester.Running);
+        Assert.Contains("temperatura da CPU sumiu", tester.AutoStoppedReason);
+
+        vm.Tick();
+        Assert.False(vm.Running);
+        Assert.False(stressActiveInCtx);
+    }
 }

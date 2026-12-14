@@ -181,5 +181,48 @@ public class StressTesterTests
         Assert.Contains("0 erros", line);
     }
 
+    [Fact]
+    public void L003_temperatura_constante_com_timestamp_avancando_nao_para_e_congelada_interrompe_no_orcamento()
+    {
+        var time = new TestTimeProvider();
+        using var monitor = new SensorMonitor(enableStorage: false, enableMotherboard: false, timeProvider: time);
+        monitor.RecordSyntheticSummaryForTests(65f, 55f);
+
+        using var s = new StressTester
+        {
+            CpuThreadsOverride = 1,
+            RamBytesOverride = 4L << 20,
+            TimeProvider = time,
+            SensorLossGrace = TimeSpan.FromSeconds(10),
+        };
+        s.Start(cpu: true, ram: false, maxDuration: TimeSpan.FromMinutes(10),
+            cpuTempSample: () => monitor.CpuTempSample);
+        Assert.True(s.ThermalProtection);
+
+        // 15 s com temperatura constante (65 °C) mas timestamp avançando a cada segundo: continua rodando.
+        for (int i = 0; i < 15; i++)
+        {
+            long prevTicks = s.WatchdogTicks;
+            time.Advance(TimeSpan.FromSeconds(1));
+            monitor.RecordSyntheticSummaryForTests(65f, 55f);
+            Assert.True(WaitUntil(() => s.WatchdogTicks > prevTicks));
+            Assert.True(s.Running);
+        }
+
+        // Congela o sensor (mantém 65 °C sem atualizar o timestamp).
+        for (int i = 1; i <= 9; i++)
+        {
+            long prevTicks = s.WatchdogTicks;
+            time.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(WaitUntil(() => s.WatchdogTicks > prevTicks));
+            Assert.True(s.Running, $"Não devia interromper antes de 10 s (segundo {i}).");
+        }
+
+        // No 10º segundo (orçamento único de perda = 10 s desde a última leitura válida), deve interromper.
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(WaitUntil(() => !s.Running));
+        Assert.Contains("temperatura da CPU sumiu", s.AutoStoppedReason);
+    }
+
     private static char Sep => System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];
 }

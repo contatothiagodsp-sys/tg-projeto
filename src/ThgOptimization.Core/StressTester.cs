@@ -77,7 +77,9 @@ public sealed class StressTester : IDisposable
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
     private readonly List<Thread> _threads = new();
-    private readonly Stopwatch _clock = new();
+    private long _startedAtTicks;
+    private TimeSpan _stoppedElapsed;
+    private bool _clockRunning;
     private long _memErrors, _memPasses, _cpuErrors, _cpuBatches;
     private int _hwErrors;
     private double _maxCpuTemp = double.NaN, _maxGpuTemp = double.NaN;
@@ -86,6 +88,12 @@ public sealed class StressTester : IDisposable
     private string? _autoStoppedReason;
     private TimeSpan _maxDuration;
     private bool _wheaWatched;
+    private long _watchdogTicks;
+
+    /// <summary>Relógio monotônico usado para duração e orçamento de perda de sensor.</summary>
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+    internal TimeSpan WatchdogInterval { get; init; } = TimeSpan.FromMilliseconds(500);
+    internal long WatchdogTicks => Interlocked.Read(ref _watchdogTicks);
 
     /// <summary>Quanto tempo a leitura de temperatura pode sumir no meio do teste antes de ele parar.</summary>
     internal TimeSpan SensorLossGrace { get; init; } = TimeSpan.FromSeconds(10);
@@ -106,11 +114,21 @@ public sealed class StressTester : IDisposable
     public bool ThermalProtection { get; private set; }
     public TimeSpan MaxDuration => _maxDuration;
 
+    private TimeSpan CurrentElapsed()
+    {
+        lock (_gate)
+        {
+            if (!_clockRunning) return _stoppedElapsed;
+            var elapsed = TimeProvider.GetElapsedTime(_startedAtTicks);
+            return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
+        }
+    }
+
     public StressSnapshot Snapshot()
     {
         double max = Volatile.Read(ref _maxCpuTemp), gmax = Volatile.Read(ref _maxGpuTemp);
         var gpu = Volatile.Read(ref _gpu);
-        return new StressSnapshot(Running, _clock.Elapsed, _maxDuration, ThermalProtection, CpuBatches, CpuErrors, MemoryPasses,
+        return new StressSnapshot(Running, CurrentElapsed(), _maxDuration, ThermalProtection, CpuBatches, CpuErrors, MemoryPasses,
             MemoryErrors, MemoryAllocatedBytes, Volatile.Read(ref _hwErrors), _wheaWatched, double.IsNaN(max) ? null : max, AutoStoppedReason,
             gpu?.Status, Volatile.Read(ref _gpuErrors), double.IsNaN(gmax) ? null : gmax);
     }
@@ -118,8 +136,50 @@ public sealed class StressTester : IDisposable
     /// <summary>A temperatura da CPU pode ser lida agora? Sem ela, a tela pede confirmação antes de começar.</summary>
     public static bool HasTemperature(Func<double?>? cpuTemp)
     {
-        try { return cpuTemp?.Invoke() is double t && t > 0 && t < 150; }
+        try { return cpuTemp?.Invoke() is double t && double.IsFinite(t) && t > 0 && t < 150; }
         catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); return false; }
+    }
+
+    public static bool HasTemperature(Func<SensorSample>? sampleReader, TimeProvider? timeProvider = null, TimeSpan? maxAge = null)
+    {
+        if (sampleReader == null) return false;
+        try
+        {
+            var s = sampleReader();
+            if (s.Value is not double t || !double.IsFinite(t) || t <= 0 || t >= 150) return false;
+            if (s.TimestampTicks == 0) return true;
+            var tp = timeProvider ?? TimeProvider.System;
+            var age = tp.GetElapsedTime(s.TimestampTicks);
+            return age < (maxAge ?? TimeSpan.FromSeconds(10));
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); return false; }
+    }
+
+    private static SensorSample ReadLiveSample(Func<double?> reader, TimeProvider time)
+    {
+        long now = time.GetTimestamp();
+        try
+        {
+            double? v = reader();
+            return v is double t && double.IsFinite(t) && t > 0 && t < 150
+                ? new SensorSample(t, now)
+                : new SensorSample(null, now);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Debug("stresstester", ex);
+            return new SensorSample(null, now);
+        }
+    }
+
+    private static SensorSample SafeReadSample(Func<SensorSample> reader)
+    {
+        try { return reader(); }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Debug("stresstester", ex);
+            return default;
+        }
     }
 
     /// <param name="cpu">Carga em todos os processadores lógicos, com o resultado conferido.</param>
@@ -130,9 +190,12 @@ public sealed class StressTester : IDisposable
     /// <param name="gpuTemp">Leitor opcional da temperatura da GPU (°C) para o corte a 88 °C.</param>
     /// <param name="hardwareErrors">Erros WHEA desde o início (HardwareErrorMonitor.Count). Qualquer erro para o teste.</param>
     /// <param name="gpu">Carga de GPU (processo separado). A queda dela reprova o teste; sem temperatura da GPU, vale o limite de 5 min.</param>
+    /// <param name="cpuTempSample">Leitor opcional com instante monotônico da amostra de CPU.</param>
+    /// <param name="gpuTempSample">Leitor opcional com instante monotônico da amostra de GPU.</param>
     public void Start(bool cpu, bool ram, double ramFraction = 0.6, TimeSpan? maxDuration = null,
                       Func<double?>? cpuTemp = null, Func<double?>? gpuTemp = null, Func<int>? hardwareErrors = null,
-                      Core.Benchmark.IStressLoad? gpu = null)
+                      Core.Benchmark.IStressLoad? gpu = null,
+                      Func<SensorSample>? cpuTempSample = null, Func<SensorSample>? gpuTempSample = null)
     {
         lock (_gate)
         {
@@ -143,6 +206,7 @@ public sealed class StressTester : IDisposable
             Interlocked.Exchange(ref _memPasses, 0);
             Interlocked.Exchange(ref _cpuErrors, 0);
             Interlocked.Exchange(ref _cpuBatches, 0);
+            Interlocked.Exchange(ref _watchdogTicks, 0);
             Volatile.Write(ref _hwErrors, 0);
             Volatile.Write(ref _maxCpuTemp, double.NaN);
             Volatile.Write(ref _maxGpuTemp, double.NaN);
@@ -152,14 +216,26 @@ public sealed class StressTester : IDisposable
             MemoryAllocatedBytes = 0;
             _wheaWatched = hardwareErrors != null;
 
+            Func<SensorSample>? cpuSampleReader = cpuTempSample ?? (cpuTemp != null ? () => ReadLiveSample(cpuTemp, TimeProvider) : null);
+            Func<SensorSample>? gpuSampleReader = gpuTempSample ?? (gpuTemp != null ? () => ReadLiveSample(gpuTemp, TimeProvider) : null);
+
             bool needCpuTemp = cpu || ram;
-            _watchCpuTemp = needCpuTemp && HasTemperature(cpuTemp);
-            _watchGpuTemp = gpu != null && HasTemperature(gpuTemp);
+            _watchCpuTemp = needCpuTemp && HasTemperature(cpuSampleReader, TimeProvider, SensorLossGrace);
+            _watchGpuTemp = gpu != null && HasTemperature(gpuSampleReader, TimeProvider, SensorLossGrace);
             ThermalProtection = (!needCpuTemp || _watchCpuTemp) && (gpu == null || _watchGpuTemp);
             var cap = maxDuration ?? DefaultMaxDuration;
             if (!ThermalProtection && cap > NoSensorMaxDuration) cap = NoSensorMaxDuration;
             _maxDuration = cap;
-            _clock.Restart();
+            _startedAtTicks = TimeProvider.GetTimestamp();
+            _stoppedElapsed = TimeSpan.Zero;
+            _clockRunning = true;
+
+            long initialCpuTicks = _watchCpuTemp && cpuSampleReader != null
+                ? InitialValidSampleTicks(cpuSampleReader, _startedAtTicks)
+                : _startedAtTicks;
+            long initialGpuTicks = _watchGpuTemp && gpuSampleReader != null
+                ? InitialValidSampleTicks(gpuSampleReader, _startedAtTicks)
+                : _startedAtTicks;
 
             int cpuThreads = CpuThreadsOverride ?? Environment.ProcessorCount;
             // Com RAM ativa, reserva um thread para o worker de memória.
@@ -189,8 +265,16 @@ public sealed class StressTester : IDisposable
                 catch (Exception ex) { Infrastructure.AppLog.Warn("stresstester", ex); }
             }
 
-            StartThread(() => WatchdogWorker(token, cap, cpuTemp, gpuTemp, hardwareErrors), "Stress Watchdog");
+            using var watchdogReady = new ManualResetEventSlim(false);
+            StartThread(() => WatchdogWorker(token, cap, cpuSampleReader, gpuSampleReader, initialCpuTicks, initialGpuTicks, hardwareErrors, watchdogReady), "Stress Watchdog");
+            watchdogReady.Wait(token);
         }
+    }
+
+    private static long InitialValidSampleTicks(Func<SensorSample> reader, long fallbackTicks)
+    {
+        var s = SafeReadSample(reader);
+        return s.TimestampTicks > 0 ? s.TimestampTicks : fallbackTicks;
     }
 
     private bool _watchCpuTemp, _watchGpuTemp;
@@ -202,81 +286,107 @@ public sealed class StressTester : IDisposable
             _ = Task.Run(Stop);
     }
 
-    private void WatchdogWorker(CancellationToken token, TimeSpan cap, Func<double?>? cpuTemp, Func<double?>? gpuTemp, Func<int>? hardwareErrors)
+    private void WatchdogWorker(
+        CancellationToken token,
+        TimeSpan cap,
+        Func<SensorSample>? cpuSampleReader,
+        Func<SensorSample>? gpuSampleReader,
+        long lastValidCpuTicks,
+        long lastValidGpuTicks,
+        Func<int>? hardwareErrors,
+        ManualResetEventSlim watchdogReady)
     {
-        var sw = Stopwatch.StartNew();
-        TimeSpan? sensorLostAt = null, gpuLostAt = null;
-        while (!token.WaitHandle.WaitOne(500))
+        long startTicks = _startedAtTicks;
+        using var tickEvent = new AutoResetEvent(false);
+        using var timer = TimeProvider.CreateTimer(
+            _ => { try { tickEvent.Set(); } catch (ObjectDisposedException) { } },
+            null,
+            WatchdogInterval,
+            WatchdogInterval);
+        watchdogReady.Set();
+        var handles = new WaitHandle[] { token.WaitHandle, tickEvent };
+
+        while (WaitHandle.WaitAny(handles) == 1)
         {
-            if (sw.Elapsed >= cap)
+            if (token.IsCancellationRequested) return;
+            try
             {
-                Fail(ThermalProtection
-                    ? $"Concluído: tempo máximo atingido ({cap.TotalMinutes:0.#} min)."
-                    : $"Concluído: {cap.TotalMinutes:0.#} min, o limite sem sensor de temperatura.");
-                return;
-            }
-            double? ct = null;
-            try { ct = cpuTemp?.Invoke(); }
-            catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
-            if (ct is double t && t > 0)
-            {
-                sensorLostAt = null;
-                double prev = Volatile.Read(ref _maxCpuTemp);
-                if (double.IsNaN(prev) || t > prev) Volatile.Write(ref _maxCpuTemp, t);
-                if (t >= DefaultCpuTempCutoffC)
+                if (TimeProvider.GetElapsedTime(startTicks) >= cap)
                 {
-                    Fail($"Corte térmico: CPU atingiu {t:0.#} °C (limite {DefaultCpuTempCutoffC:0} °C).");
+                    Fail(ThermalProtection
+                        ? $"Concluído: tempo máximo atingido ({cap.TotalMinutes:0.#} min)."
+                        : $"Concluído: {cap.TotalMinutes:0.#} min, o limite sem sensor de temperatura.");
+                    return;
+                }
+
+                if (cpuSampleReader != null)
+                {
+                    var cs = SafeReadSample(cpuSampleReader);
+                    if (cs.Value is double t && double.IsFinite(t) && t > 0 && t < 150)
+                    {
+                        if (cs.TimestampTicks > lastValidCpuTicks)
+                            lastValidCpuTicks = cs.TimestampTicks;
+
+                        double prev = Volatile.Read(ref _maxCpuTemp);
+                        if (double.IsNaN(prev) || t > prev) Volatile.Write(ref _maxCpuTemp, t);
+                        if (t >= DefaultCpuTempCutoffC)
+                        {
+                            Fail($"Corte térmico: CPU atingiu {t:0.#} °C (limite {DefaultCpuTempCutoffC:0} °C).");
+                            return;
+                        }
+                    }
+                    if (_watchCpuTemp && TimeProvider.GetElapsedTime(lastValidCpuTicks) >= SensorLossGrace)
+                    {
+                        Fail("Parado por segurança: a leitura de temperatura da CPU sumiu ou congelou durante o teste.");
+                        return;
+                    }
+                }
+
+                if (gpuSampleReader != null)
+                {
+                    var gs = SafeReadSample(gpuSampleReader);
+                    if (gs.Value is double gt && double.IsFinite(gt) && gt > 0 && gt < 150)
+                    {
+                        if (gs.TimestampTicks > lastValidGpuTicks)
+                            lastValidGpuTicks = gs.TimestampTicks;
+
+                        double prev = Volatile.Read(ref _maxGpuTemp);
+                        if (double.IsNaN(prev) || gt > prev) Volatile.Write(ref _maxGpuTemp, gt);
+                        if (gt >= DefaultGpuTempCutoffC)
+                        {
+                            Fail($"Corte térmico: GPU atingiu {gt:0.#} °C (limite {DefaultGpuTempCutoffC:0} °C).");
+                            return;
+                        }
+                    }
+                    if (_watchGpuTemp && TimeProvider.GetElapsedTime(lastValidGpuTicks) >= SensorLossGrace)
+                    {
+                        Fail("Parado por segurança: a leitura de temperatura da GPU sumiu ou congelou durante o teste.");
+                        return;
+                    }
+                }
+
+                if (Volatile.Read(ref _gpu) is { Failure: { } gpuFailure } load)
+                {
+                    if (load.FailureIsError) Volatile.Write(ref _gpuErrors, 1);
+                    Fail(gpuFailure);
+                    return;
+                }
+
+                int hw = 0;
+                try { hw = hardwareErrors?.Invoke() ?? 0; }
+                catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
+                if (hw > 0)
+                {
+                    Volatile.Write(ref _hwErrors, hw);
+                    Fail(hw == int.MaxValue
+                        ? "Parado: não foi possível vigiar os erros de hardware (WHEA) do Windows."
+                        : $"REPROVADO: o Windows registrou {hw} erro(s) de hardware (WHEA ou reinício do driver de vídeo) durante o teste.");
                     return;
                 }
             }
-            else if (_watchCpuTemp)
+            finally
             {
-                sensorLostAt ??= sw.Elapsed;
-                if (sw.Elapsed - sensorLostAt.Value >= SensorLossGrace)
-                {
-                    Fail("Parado por segurança: a leitura de temperatura da CPU sumiu durante o teste.");
-                    return;
-                }
-            }
-            double? gtemp = null;
-            try { gtemp = gpuTemp?.Invoke(); }
-            catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
-            if (gtemp is double gt && gt > 0)
-            {
-                gpuLostAt = null;
-                double prev = Volatile.Read(ref _maxGpuTemp);
-                if (double.IsNaN(prev) || gt > prev) Volatile.Write(ref _maxGpuTemp, gt);
-                if (gt >= DefaultGpuTempCutoffC)
-                {
-                    Fail($"Corte térmico: GPU atingiu {gt:0.#} °C (limite {DefaultGpuTempCutoffC:0} °C).");
-                    return;
-                }
-            }
-            else if (_watchGpuTemp)
-            {
-                gpuLostAt ??= sw.Elapsed;
-                if (sw.Elapsed - gpuLostAt.Value >= SensorLossGrace)
-                {
-                    Fail("Parado por segurança: a leitura de temperatura da GPU sumiu durante o teste.");
-                    return;
-                }
-            }
-            if (Volatile.Read(ref _gpu) is { Failure: { } gpuFailure } load)
-            {
-                if (load.FailureIsError) Volatile.Write(ref _gpuErrors, 1);
-                Fail(gpuFailure);
-                return;
-            }
-            int hw = 0;
-            try { hw = hardwareErrors?.Invoke() ?? 0; }
-            catch (Exception ex) { Infrastructure.AppLog.Debug("stresstester", ex); }
-            if (hw > 0)
-            {
-                Volatile.Write(ref _hwErrors, hw);
-                Fail(hw == int.MaxValue
-                    ? "Parado: não foi possível vigiar os erros de hardware (WHEA) do Windows."
-                    : $"REPROVADO: o Windows registrou {hw} erro(s) de hardware (WHEA ou reinício do driver de vídeo) durante o teste.");
-                return;
+                Interlocked.Increment(ref _watchdogTicks);
             }
         }
     }
@@ -302,7 +412,15 @@ public sealed class StressTester : IDisposable
         foreach (var t in threads)
             if (t != Thread.CurrentThread) t.Join(10_000);
         cts.Dispose();
-        _clock.Stop();
+        lock (_gate)
+        {
+            if (_clockRunning)
+            {
+                _stoppedElapsed = TimeProvider.GetElapsedTime(_startedAtTicks);
+                if (_stoppedElapsed < TimeSpan.Zero) _stoppedElapsed = TimeSpan.Zero;
+                _clockRunning = false;
+            }
+        }
         MemoryAllocatedBytes = 0;
         MemoryRelease.Trim();
     }
