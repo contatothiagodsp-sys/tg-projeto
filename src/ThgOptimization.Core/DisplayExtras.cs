@@ -73,14 +73,59 @@ public static unsafe class DisplayExtras
     [StructLayout(LayoutKind.Sequential)]
     private struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage, uEdge; public int l, t, r, b; public IntPtr lParam; }
 
-    public static bool TaskbarAutoHide
+    internal interface IOledPowerStore
     {
-        get
+        string? ActiveScheme();
+        int? ReadScreenOffSeconds(string schemeGuid);
+        bool WriteScreenOffSeconds(string schemeGuid, uint seconds);
+        bool ReadTaskbarAutoHide();
+        void WriteTaskbarAutoHide(bool on);
+    }
+
+    private sealed class RealOledPowerStore : IOledPowerStore
+    {
+        public static readonly RealOledPowerStore Instance = new();
+
+        public string? ActiveScheme() => PowerPlan.Active();
+
+        public int? ReadScreenOffSeconds(string schemeGuid)
+        {
+            if (!Guid.TryParse(schemeGuid, out var g)) return null;
+            string guid = g.ToString("D");
+            if (Infrastructure.PowerApi.ReadAc(guid, SubVideo, VideoIdle) is int seconds && seconds >= 0) return seconds;
+            var (_, o) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("powercfg.exe"), $"/qh {guid} {SubVideo} {VideoIdle}", 10_000);
+            var hex = System.Text.RegularExpressions.Regex.Matches(o, @"0x([0-9a-fA-F]{8})");
+            return hex.Count >= 2 ? Convert.ToInt32(hex[^2].Groups[1].Value, 16) : null;
+        }
+
+        public bool WriteScreenOffSeconds(string schemeGuid, uint seconds)
+        {
+            if (!Guid.TryParse(schemeGuid, out var g)) return false;
+            string guid = g.ToString("D");
+            if (Infrastructure.PowerApi.WriteAc(guid, SubVideo, VideoIdle, seconds))
+                return true;
+            string pcfg = Infrastructure.ProcessRunner.SystemTool("powercfg.exe");
+            var (c, _) = SecurityAudit.Run(pcfg, $"/setacvalueindex {guid} {SubVideo} {VideoIdle} {seconds}", 10_000);
+            if (c != 0) return false;
+            if (string.Equals(guid, ActiveScheme(), StringComparison.OrdinalIgnoreCase))
+                SecurityAudit.Run(pcfg, "/setactive scheme_current", 10_000);
+            return true;
+        }
+
+        public bool ReadTaskbarAutoHide()
         {
             var d = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = (nint)PInvoke.FindWindow("Shell_TrayWnd", null).Value };
             return ((long)SHAppBarMessage(4 /* GETSTATE */, ref d) & 1) != 0;
         }
+
+        public void WriteTaskbarAutoHide(bool on)
+        {
+            var d = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = (nint)PInvoke.FindWindow("Shell_TrayWnd", null).Value, lParam = (IntPtr)(on ? 1 /* ABS_AUTOHIDE */ : 0) };
+            SHAppBarMessage(10 /* SETSTATE */, ref d);
+        }
     }
+
+    public static bool TaskbarAutoHide => RealOledPowerStore.Instance.ReadTaskbarAutoHide();
 
     public static void SetTaskbarAutoHide(bool on, AppSettings s)
     {
@@ -89,8 +134,7 @@ public static unsafe class DisplayExtras
             s.TweakBackup["oled.autohide"] = TaskbarAutoHide ? "1" : "0";
             s.Save(); // a cópia vai para o disco antes de mudar
         }
-        var d = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = (nint)PInvoke.FindWindow("Shell_TrayWnd", null).Value, lParam = (IntPtr)(on ? 1 /* ABS_AUTOHIDE */ : 0) };
-        SHAppBarMessage(10 /* SETSTATE */, ref d);
+        RealOledPowerStore.Instance.WriteTaskbarAutoHide(on);
     }
 
     // ------------------------------------------------------------------ OLED: desligar a tela sem uso
@@ -100,61 +144,144 @@ public static unsafe class DisplayExtras
     /// <summary>Minutos até desligar a tela (na tomada), ou 0 = nunca.</summary>
     public static int ScreenOffMinutes()
     {
-        if (Infrastructure.PowerApi.ReadAc(null, SubVideo, VideoIdle) is int seconds) return seconds / 60;
-        var (_, o) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("powercfg.exe"), $"/qh scheme_current {SubVideo} {VideoIdle}", 10_000);
-        var hex = System.Text.RegularExpressions.Regex.Matches(o, @"0x([0-9a-fA-F]{8})");
-        return hex.Count >= 2 ? Convert.ToInt32(hex[^2].Groups[1].Value, 16) / 60 : -1;
+        if (RealOledPowerStore.Instance.ActiveScheme() is string scheme
+            && RealOledPowerStore.Instance.ReadScreenOffSeconds(scheme) is int seconds
+            && seconds >= 0)
+            return seconds / 60;
+        return -1;
     }
 
-    public static void SetScreenOff(int minutes, AppSettings s)
+    public static void SetScreenOff(int minutes, AppSettings s) =>
+        _ = SetScreenOffCore(minutes, s, RealOledPowerStore.Instance);
+
+    internal static bool IsLegacyScreenOffBackup(string? value) =>
+        value != null && int.TryParse(value, out int min) && min >= 0;
+
+    internal static string? DescribeOledScreenOffBackup(string? value)
     {
-        if (!s.TweakBackup.ContainsKey("oled.screenoff") && ScreenOffMinutes() is int cur && cur >= 0)
+        if (TryParseV2ScreenOff(value, out string schemeGuid, out uint seconds))
+            return $"Plano {schemeGuid} · {seconds} s";
+        if (IsLegacyScreenOffBackup(value))
+            return $"Precisão limitada (registro legado em minutos: {value} min, sem GUID do plano original)";
+        return null;
+    }
+
+    private static bool TryParseV2ScreenOff(string? value, out string schemeGuid, out uint seconds)
+    {
+        schemeGuid = "";
+        seconds = 0;
+        if (value == null) return false;
+        var parts = value.Split('|');
+        if (parts.Length != 3 || !string.Equals(parts[0], "v2", StringComparison.Ordinal)) return false;
+        if (!Guid.TryParse(parts[1], out var g)) return false;
+        if (!uint.TryParse(parts[2], out seconds)) return false;
+        schemeGuid = g.ToString("D");
+        return true;
+    }
+
+    internal static string SetScreenOffCore(int minutes, AppSettings s, IOledPowerStore store, Action? save = null)
+    {
+        string? schemeRaw = store.ActiveScheme();
+        if (!Guid.TryParse(schemeRaw, out var schemeGuid))
+            return "Não foi possível identificar o plano de energia ativo antes da alteração.";
+        string scheme = schemeGuid.ToString("D");
+
+        if (!s.Read(x => x.TweakBackup.ContainsKey("oled.screenoff")))
         {
-            s.TweakBackup["oled.screenoff"] = cur.ToString();
-            s.Save(); // a cópia vai para o disco antes de mudar
+            int? curSec = store.ReadScreenOffSeconds(scheme);
+            if (curSec is not int sec || sec < 0)
+                return "Não foi possível ler o tempo atual de desligamento da tela antes da alteração.";
+
+            string backupVal = $"v2|{scheme}|{sec}";
+            lock (AppSettings.SaveLock)
+                s.TweakBackup["oled.screenoff"] = backupVal;
+
+            try
+            {
+                (save ?? s.Save)();
+            }
+            catch (Exception ex)
+            {
+                lock (AppSettings.SaveLock)
+                    s.TweakBackup.Remove("oled.screenoff");
+                return "Não foi possível salvar a cópia antes da alteração: " + ex.Message;
+            }
         }
-        WriteScreenOffSeconds((uint)(Math.Clamp(minutes, 0, 600) * 60));
+
+        uint targetSeconds = (uint)(Math.Clamp(minutes, 0, 600) * 60);
+        if (!store.WriteScreenOffSeconds(scheme, targetSeconds))
+            return "O Windows recusou o novo tempo de desligamento da tela.";
+        return "";
     }
 
     public static void RestoreOled(AppSettings s) => _ = RestoreOledConfirmed(s);
 
-    internal static IReadOnlyList<string> RestoreOledConfirmed(AppSettings s)
+    internal static IReadOnlyList<string> RestoreOledConfirmed(AppSettings s) =>
+        RestoreOledCore(s, RealOledPowerStore.Instance);
+
+    internal static IReadOnlyList<string> RestoreOledCore(AppSettings s, IOledPowerStore store, Action? save = null)
     {
         var failed = new List<string>();
         bool changed = false;
-        if (s.TweakBackup.GetValueOrDefault("oled.autohide") is string a)
+        if (s.Read(x => x.TweakBackup.GetValueOrDefault("oled.autohide")) is string a)
         {
             bool target = a == "1";
-            var d = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = (nint)PInvoke.FindWindow("Shell_TrayWnd", null).Value, lParam = (IntPtr)(target ? 1 /* ABS_AUTOHIDE */ : 0) };
-            SHAppBarMessage(10, ref d);
-            if (TaskbarAutoHide == target)
+            store.WriteTaskbarAutoHide(target);
+            if (store.ReadTaskbarAutoHide() == target)
             {
-                s.TweakBackup.Remove("oled.autohide");
+                lock (AppSettings.SaveLock)
+                    s.TweakBackup.Remove("oled.autohide");
                 changed = true;
             }
             else
                 failed.Add("Ocultar barra de tarefas (OLED)");
         }
-        if (s.TweakBackup.GetValueOrDefault("oled.screenoff") is string m)
+        if (s.Read(x => x.TweakBackup.GetValueOrDefault("oled.screenoff")) is string m)
         {
-            if (int.TryParse(m, out int min))
+            if (TryParseV2ScreenOff(m, out string schemeGuid, out uint expectedSeconds))
             {
-                int clamped = Math.Clamp(min, 0, 600);
-                WriteScreenOffSeconds((uint)(clamped * 60));
-                if (ScreenOffMinutes() == clamped)
+                bool wrote = store.WriteScreenOffSeconds(schemeGuid, expectedSeconds);
+                int? reread = store.ReadScreenOffSeconds(schemeGuid);
+                if (wrote && reread is int actual && actual >= 0 && (uint)actual == expectedSeconds)
                 {
-                    s.TweakBackup.Remove("oled.screenoff");
+                    lock (AppSettings.SaveLock)
+                        s.TweakBackup.Remove("oled.screenoff");
                     changed = true;
                 }
                 else
                     failed.Add("Desligamento da tela (OLED)");
             }
+            else if (int.TryParse(m, out int min) && min >= 0)
+            {
+                Infrastructure.AppLog.Info("oled", $"Restaurando registro legado de oled.screenoff ({min} min): precisão limitada em minutos e sem GUID do plano original.");
+                string? activeRaw = store.ActiveScheme();
+                if (!Guid.TryParse(activeRaw, out var activeGuid))
+                {
+                    failed.Add("Desligamento da tela (OLED) (registro legado com precisão limitada; plano ativo indisponível)");
+                }
+                else
+                {
+                    string active = activeGuid.ToString("D");
+                    int clamped = Math.Clamp(min, 0, 600);
+                    uint targetSeconds = (uint)(clamped * 60);
+                    bool wrote = store.WriteScreenOffSeconds(active, targetSeconds);
+                    int? reread = store.ReadScreenOffSeconds(active);
+                    if (wrote && reread is int actual && actual >= 0 && (uint)actual == targetSeconds)
+                    {
+                        lock (AppSettings.SaveLock)
+                            s.TweakBackup.Remove("oled.screenoff");
+                        changed = true;
+                    }
+                    else
+                        failed.Add("Desligamento da tela (OLED) (registro legado com precisão limitada)");
+                }
+            }
             else
                 failed.Add("Desligamento da tela (OLED): cópia inválida");
         }
-        foreach (var unknown in s.TweakBackup.Keys.Where(k => k.StartsWith("oled.", StringComparison.Ordinal) && k is not ("oled.autohide" or "oled.screenoff")).ToList())
+        foreach (var unknown in s.Read(x => x.TweakBackup.Keys.Where(k => k.StartsWith("oled.", StringComparison.Ordinal) && k is not ("oled.autohide" or "oled.screenoff")).ToList()))
             failed.Add($"Sem restaurador disponível para: {unknown}");
-        if (changed) s.Save();
+        if (changed) (save ?? s.Save)();
         return failed;
     }
 
@@ -187,15 +314,6 @@ public static unsafe class DisplayExtras
                 if (PInvoke.DisplayConfigSetDeviceInfo((DISPLAYCONFIG_DEVICE_INFO_HEADER*)pSet) == 0) changed++;
         }
         return changed > 0;
-    }
-
-    private static void WriteScreenOffSeconds(uint seconds)
-    {
-        if (Infrastructure.PowerApi.WriteAc(null, SubVideo, VideoIdle, seconds))
-            return;
-        string pcfg = Infrastructure.ProcessRunner.SystemTool("powercfg.exe");
-        SecurityAudit.Run(pcfg, $"/setacvalueindex scheme_current {SubVideo} {VideoIdle} {seconds}", 10_000);
-        SecurityAudit.Run(pcfg, "/setactive scheme_current", 10_000);
     }
 
     // APPBARDATA tem empacotamento diferente entre x86 e x64 (PInvoke005 em AnyCPU): SHAppBarMessage segue declarada à mão.

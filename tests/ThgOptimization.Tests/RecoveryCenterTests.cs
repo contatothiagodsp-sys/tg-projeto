@@ -882,4 +882,122 @@ public class RecoveryCenterTests
             try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
         }
     }
+
+    private sealed class FakeOledPowerStore : DisplayExtras.IOledPowerStore
+    {
+        public string? Active = PowerPlan.Balanced;
+        public readonly Dictionary<string, int?> SecondsByScheme = new(StringComparer.OrdinalIgnoreCase);
+        public bool AutoHide;
+        public bool FailWrite;
+        public bool SkipActualWriteOnRestore;
+        public Action? BeforeWrite;
+
+        public string? ActiveScheme() => Active;
+
+        public int? ReadScreenOffSeconds(string schemeGuid) =>
+            SecondsByScheme.TryGetValue(schemeGuid, out var v) ? v : null;
+
+        public bool WriteScreenOffSeconds(string schemeGuid, uint seconds)
+        {
+            BeforeWrite?.Invoke();
+            if (FailWrite) return false;
+            if (!SkipActualWriteOnRestore)
+                SecondsByScheme[schemeGuid] = checked((int)seconds);
+            return true;
+        }
+
+        public bool ReadTaskbarAutoHide() => AutoHide;
+        public void WriteTaskbarAutoHide(bool on) => AutoHide = on;
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(90)]
+    [InlineData(40000)]
+    public void L022_oled_guarda_segundos_exatos_e_guid_do_plano_e_restaura_mesmo_com_plano_trocado(int originalSeconds)
+    {
+        var store = new FakeOledPowerStore();
+        store.Active = PowerPlan.Balanced;
+        store.SecondsByScheme[PowerPlan.Balanced] = originalSeconds;
+        store.SecondsByScheme[PowerPlan.HighPerformance] = 600;
+        var s = new AppSettings();
+
+        string err = DisplayExtras.SetScreenOffCore(3, s, store);
+        Assert.Equal("", err);
+        Assert.Equal(180, store.SecondsByScheme[PowerPlan.Balanced]);
+        Assert.Equal($"v2|{PowerPlan.Balanced}|{originalSeconds}", s.TweakBackup["oled.screenoff"]);
+
+        // Usuário troca de plano antes de restaurar na Central.
+        store.Active = PowerPlan.HighPerformance;
+        var failed = DisplayExtras.RestoreOledCore(s, store);
+        Assert.Empty(failed);
+        Assert.Equal(originalSeconds, store.SecondsByScheme[PowerPlan.Balanced]);
+        Assert.Equal(600, store.SecondsByScheme[PowerPlan.HighPerformance]); // outro plano intacto!
+        Assert.False(s.TweakBackup.ContainsKey("oled.screenoff"));
+    }
+
+    [Fact]
+    public void L022_oled_falha_sem_original_identifica_legado_e_recupera_apos_morte_no_meio()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l022-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l022");
+            var store = new FakeOledPowerStore();
+            store.Active = PowerPlan.Balanced;
+            store.SecondsByScheme[PowerPlan.Balanced] = null; // leitura ausente!
+
+            var s = new AppSettings();
+            string errMissing = DisplayExtras.SetScreenOffCore(3, s, store);
+            Assert.NotEmpty(errMissing);
+            Assert.Null(store.SecondsByScheme[PowerPlan.Balanced]); // NÃO alterou o plano!
+            Assert.False(s.TweakBackup.ContainsKey("oled.screenoff"));
+
+            // Cópia legada ("2" minutos): restaura para 120 s no plano ativo e identifica precisão limitada.
+            store.SecondsByScheme[PowerPlan.Balanced] = 180;
+            s.TweakBackup["oled.screenoff"] = "2";
+            Assert.True(DisplayExtras.IsLegacyScreenOffBackup(s.TweakBackup["oled.screenoff"]));
+            Assert.Contains("limitada", DisplayExtras.DescribeOledScreenOffBackup(s.TweakBackup["oled.screenoff"]) ?? "");
+            var legacyFailed = DisplayExtras.RestoreOledCore(s, store);
+            Assert.Empty(legacyFailed);
+            Assert.Equal(120, store.SecondsByScheme[PowerPlan.Balanced]);
+            Assert.False(s.TweakBackup.ContainsKey("oled.screenoff"));
+
+            // Processo morre no meio: salva original 90 s antes de mudar, cai no meio da restauração e retoma após recarga.
+            store.SecondsByScheme[PowerPlan.Balanced] = 90;
+            bool savedBeforeWrite = false;
+            store.BeforeWrite = () => savedBeforeWrite = s.TweakBackup.GetValueOrDefault("oled.screenoff") == $"v2|{PowerPlan.Balanced}|90";
+            Assert.Equal("", DisplayExtras.SetScreenOffCore(5, s, store, () => s.SaveTo(dir, vault)));
+            store.BeforeWrite = null;
+            Assert.True(savedBeforeWrite);
+            Assert.Equal(300, store.SecondsByScheme[PowerPlan.Balanced]);
+
+            // Falha de escrita e falha na releitura durante restauração mantêm a chave no disco.
+            store.FailWrite = true;
+            Assert.NotEmpty(DisplayExtras.RestoreOledCore(s, store, () => s.SaveTo(dir, vault)));
+            store.FailWrite = false;
+
+            store.SkipActualWriteOnRestore = true;
+            var failRev = DisplayExtras.RestoreOledCore(s, store, () => s.SaveTo(dir, vault));
+            Assert.NotEmpty(failRev);
+            s.SaveTo(dir, vault);
+
+            var reloaded = AppSettings.LoadFrom(dir, vault);
+            Assert.Equal($"v2|{PowerPlan.Balanced}|90", reloaded.TweakBackup["oled.screenoff"]);
+
+            store.SkipActualWriteOnRestore = false;
+            store.Active = PowerPlan.HighPerformance;
+            var okRev = DisplayExtras.RestoreOledCore(reloaded, store, () => reloaded.SaveTo(dir, vault));
+            Assert.Empty(okRev);
+
+            var finalReload = AppSettings.LoadFrom(dir, vault);
+            Assert.False(finalReload.TweakBackup.ContainsKey("oled.screenoff"));
+            Assert.Equal(90, store.SecondsByScheme[PowerPlan.Balanced]);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }
