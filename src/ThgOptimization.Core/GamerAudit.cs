@@ -60,6 +60,18 @@ public sealed class GamerCheck : INotifyPropertyChanged
 
 public sealed record AuditScore(int Total, string Verdict, IReadOnlyDictionary<string, int> ByArea, int Problems, int AutoFixable);
 
+public enum AuditFixStatus { Applied, RecoverableError, PersistenceError, NotExecuted }
+
+public sealed record AuditFixItemResult(string Id, string Title, AuditFixStatus Status, string Message);
+
+public sealed record AuditBatchResult(IReadOnlyList<AuditFixItemResult> Items, bool InterruptedByPersistence, string Summary);
+
+/// <summary>Falha ao gravar backup/configurações durante um lote de correções: interrompe o lote para evitar escrita sem cópia.</summary>
+public sealed class AuditPersistenceException : Exception
+{
+    public AuditPersistenceException(string message, Exception? inner = null) : base(message, inner) { }
+}
+
 /// <summary>
 /// TURBO: diagnóstico de PC gamer. Olha hardware (RAM no perfil XMP/EXPO, dual channel, monitor na taxa máxima,
 /// cabo na placa de vídeo, PCIe, Resizable BAR, SSD), Windows (ajustes do OTIMIZA, arquivo de paginação, VBS) e rede,
@@ -699,8 +711,23 @@ public static class GamerAudit
                 bool? current = SafeRead(t);
                 if (current == null) return "Estado indisponível: não foi possível confirmar antes de aplicar.";
                 if (current == true) return "";
-                t.Write(true, s);
-                s.Save();
+                try
+                {
+                    t.Write(true, s);
+                }
+                catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException
+                                           && ex.StackTrace?.Contains("AppSettings", StringComparison.Ordinal) == true)
+                {
+                    throw new AuditPersistenceException("Falha ao gravar backup das configurações: " + FriendlyError.Of(ex), ex);
+                }
+                try
+                {
+                    s.Save();
+                }
+                catch (Exception ex)
+                {
+                    throw new AuditPersistenceException("Falha ao gravar backup das configurações: " + FriendlyError.Of(ex), ex);
+                }
                 return SafeRead(t) == true ? "" : "O Windows não aceitou a mudança (precisa do app como administrador).";
             };
             if (!elig.Eligible) c.TurboSkip = elig.Reason;

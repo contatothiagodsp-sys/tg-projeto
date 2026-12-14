@@ -69,6 +69,7 @@ public sealed partial class AuditViewModel : ObservableObject
     private readonly string _runningText;
     public bool CanFix { get; }
     public ObservableCollection<CheckRow> Rows { get; } = new();
+    internal AuditBatchResult? LastBatchResult { get; private set; }
 
     [ObservableProperty] private string _score;
     [ObservableProperty] private bool _running;
@@ -116,20 +117,35 @@ public sealed partial class AuditViewModel : ObservableObject
     {
         if (row.Check.AutoFix is not { } fix) return;
         row.FixEnabled = false;
-        string err = await Task.Run(() =>
+        bool succeeded = false;
+        string err = "";
+        try
         {
-            string e = fix(_svc.Settings);
-            _svc.Save();
-            return e;
-        });
-        row.FixText = string.IsNullOrEmpty(err) ? "Aplicado" : "Erro";
-        if (!string.IsNullOrEmpty(err)) _svc.Toast(row.Check.Title, err);
+            err = await Task.Run(() =>
+            {
+                string e = fix(_svc.Settings);
+                _svc.Save();
+                return e;
+            });
+            succeeded = string.IsNullOrEmpty(err);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Warn(_name.ToLowerInvariant(), ex);
+            err = Infrastructure.FriendlyError.Of(ex);
+        }
+        finally
+        {
+            row.FixText = succeeded ? "Aplicado" : "Erro";
+            row.FixEnabled = !succeeded;
+        }
+        if (!succeeded) _svc.Toast(row.Check.Title, err);
     }
 
     [RelayCommand]
     private async Task FixAll()
     {
-        if (_last.Count == 0) return;
+        if (_last.Count == 0 || Running) return;
         var fixable = _last.Where(c => c.InTurbo && c.AutoFix != null).ToList();
         if (fixable.Count == 0)
         {
@@ -138,15 +154,78 @@ public sealed partial class AuditViewModel : ObservableObject
         }
         if (!await _svc.Confirm($"Aplicar correções {_name}?", $"Aplicar {fixable.Count} melhoria(s) segura(s) com backup automático?", "Aplicar", "Cancelar"))
             return;
-        int ok = await Task.Run(() =>
+
+        Running = true;
+        try
         {
-            int n = 0;
-            foreach (var c in fixable)
-                if (string.IsNullOrEmpty(c.AutoFix!(_svc.Settings))) n++;
-            _svc.Save();
-            return n;
-        });
-        _svc.Toast(_name, $"{ok} de {fixable.Count} correções aplicadas.");
+            var batch = await Task.Run(() =>
+            {
+                var items = new List<AuditFixItemResult>(fixable.Count);
+                bool interrupted = false;
+                for (int i = 0; i < fixable.Count; i++)
+                {
+                    var c = fixable[i];
+                    try
+                    {
+                        string e = c.AutoFix!(_svc.Settings);
+                        if (string.IsNullOrEmpty(e))
+                            items.Add(new(c.Id, c.Title, AuditFixStatus.Applied, ""));
+                        else
+                            items.Add(new(c.Id, c.Title, AuditFixStatus.RecoverableError, e));
+                    }
+                    catch (AuditPersistenceException pex)
+                    {
+                        Infrastructure.AppLog.Error(_name.ToLowerInvariant(), pex);
+                        items.Add(new(c.Id, c.Title, AuditFixStatus.PersistenceError, pex.Message));
+                        interrupted = true;
+                        for (int j = i + 1; j < fixable.Count; j++)
+                            items.Add(new(fixable[j].Id, fixable[j].Title, AuditFixStatus.NotExecuted, "Não executado após falha de persistência."));
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        Infrastructure.AppLog.Warn(_name.ToLowerInvariant(), ex);
+                        items.Add(new(c.Id, c.Title, AuditFixStatus.RecoverableError, Infrastructure.FriendlyError.Of(ex)));
+                    }
+                }
+
+                if (!interrupted)
+                {
+                    try { _svc.Save(); }
+                    catch (Exception ex)
+                    {
+                        Infrastructure.AppLog.Error(_name.ToLowerInvariant(), ex);
+                        interrupted = true;
+                        items.Add(new("settings.save", "Salvar configurações", AuditFixStatus.PersistenceError, Infrastructure.FriendlyError.Of(ex)));
+                    }
+                }
+
+                int ok = items.Count(x => x.Status == AuditFixStatus.Applied);
+                var failed = items.Where(x => x.Status is AuditFixStatus.RecoverableError or AuditFixStatus.PersistenceError).ToList();
+                int notExec = items.Count(x => x.Status == AuditFixStatus.NotExecuted);
+                string summary;
+                if (failed.Count == 0 && notExec == 0 && !interrupted)
+                {
+                    summary = $"{ok} de {fixable.Count} correções aplicadas.";
+                }
+                else
+                {
+                    var parts = new List<string> { $"{ok} de {fixable.Count} correções aplicadas" };
+                    if (failed.Count > 0)
+                        parts.Add("falharam: " + string.Join("; ", failed.Select(x => $"{x.Title} ({x.Message})")));
+                    if (notExec > 0)
+                        parts.Add($"{notExec} não executado(s) após falha ao salvar");
+                    summary = string.Join(" · ", parts) + ".";
+                }
+                return new AuditBatchResult(items, interrupted, summary);
+            });
+            LastBatchResult = batch;
+            _svc.Toast(_name, batch.Summary);
+        }
+        finally
+        {
+            Running = false;
+        }
         await Run();
     }
 }

@@ -106,4 +106,104 @@ public class AuditViewModelTests
         Assert.StartsWith("Não deu para auditar", vm.Score);
         Assert.False(vm.Running);
     }
+
+    [Fact]
+    public async Task L044_excecao_em_item_nao_desabilita_linha_nem_interrompe_lote()
+    {
+        var f = new Fake();
+        bool throwOnSecond = true;
+        var a = f.Check("a", CheckLevel.Warn, autoFix: true);
+        var b = new GamerCheck
+        {
+            Id = "b", Title = "T b", Found = "achado b", Advice = "faça b", Level = CheckLevel.Warn,
+            Fix = FixKind.Auto,
+            AutoFix = _ =>
+            {
+                if (throwOnSecond) throw new InvalidOperationException("falha transitória");
+                f.Fixed.Add("b");
+                return "";
+            },
+        };
+        var c = f.Check("c", CheckLevel.Warn, autoFix: true);
+
+        var vm = f.Vm(() => [a, b, c]);
+        await vm.Run();
+
+        // 1. FixOneAsync com exceção: restaura FixEnabled = true para permitir nova tentativa.
+        var rowB = vm.Rows.Single(r => r.Check.Id == "b");
+        await rowB.FixCommand.ExecuteAsync(null);
+        Assert.Equal("Erro", rowB.FixText);
+        Assert.True(rowB.FixEnabled);
+        Assert.Contains(f.Toasts, t => t.Contains("T b") && t.Contains("falha transitória"));
+
+        // 2. FixAll com exceção recuperável no item 2: item 3 ainda executa, salva e comando segue utilizável.
+        await vm.FixAllCommand.ExecuteAsync(null);
+        Assert.Contains("a", f.Fixed);
+        Assert.Contains("c", f.Fixed);
+        Assert.DoesNotContain("b", f.Fixed);
+        Assert.False(vm.Running);
+        Assert.Contains(f.Toasts, t => t.Contains("2 de 3") && t.Contains("T b"));
+
+        // Comando continua utilizável depois da correção do erro no item 2.
+        throwOnSecond = false;
+        await vm.FixAllCommand.ExecuteAsync(null);
+        Assert.Contains("b", f.Fixed);
+        Assert.NotNull(vm.LastBatchResult);
+        Assert.False(vm.LastBatchResult!.InterruptedByPersistence);
+    }
+
+    [Fact]
+    public async Task L044_falha_de_persistencia_interrompe_lote_e_consolida_nao_executados()
+    {
+        var executed = new List<string>();
+        var toasts = new List<string>();
+        bool failPersistence = true;
+        int saves = 0;
+
+        GamerCheck Make(string id, Func<AppSettings, string> fix) => new()
+        {
+            Id = id, Title = "Item " + id, Found = "pendente", Advice = "corrigir", Level = CheckLevel.Warn,
+            Fix = FixKind.Auto, AutoFix = fix,
+        };
+
+        var vm = new AuditViewModel(
+            new AuditServices(
+                () =>
+                [
+                    Make("1", _ => { executed.Add("1"); return ""; }),
+                    Make("2", _ =>
+                    {
+                        executed.Add("2");
+                        if (failPersistence) throw new AuditPersistenceException("cofre inacessível");
+                        return "";
+                    }),
+                    Make("3", _ => { executed.Add("3"); return ""; }),
+                ],
+                new AppSettings(),
+                () => saves++,
+                (_, _, _, _) => Task.FromResult(true),
+                (t, m) => toasts.Add(t + ": " + m)),
+            "TURBO", "Auditoria TURBO", "Auditando…", security: false, canFix: true);
+
+        await vm.Run();
+        await vm.FixAllCommand.ExecuteAsync(null);
+
+        Assert.Equal(new[] { "1", "2" }, executed); // item 3 não executou após falha de persistência
+        Assert.Equal(0, saves);
+        Assert.False(vm.Running);
+        Assert.NotNull(vm.LastBatchResult);
+        Assert.True(vm.LastBatchResult!.InterruptedByPersistence);
+        Assert.Equal(AuditFixStatus.Applied, vm.LastBatchResult.Items[0].Status);
+        Assert.Equal(AuditFixStatus.PersistenceError, vm.LastBatchResult.Items[1].Status);
+        Assert.Equal(AuditFixStatus.NotExecuted, vm.LastBatchResult.Items[2].Status);
+        Assert.Contains(toasts, t => t.Contains("1 não executado") && t.Contains("Item 2"));
+
+        // Quando a persistência volta, o lote executa todos os 3 itens normalmente.
+        executed.Clear();
+        failPersistence = false;
+        await vm.FixAllCommand.ExecuteAsync(null);
+        Assert.Equal(new[] { "1", "2", "3" }, executed);
+        Assert.Equal(1, saves);
+        Assert.False(vm.LastBatchResult.InterruptedByPersistence);
+    }
 }
