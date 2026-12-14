@@ -51,6 +51,8 @@ public sealed class CryptoVault : IDisposable
     internal static CryptoVault ForDirectory(string directory, string? userSid = null) =>
         new(directory, string.IsNullOrEmpty(userSid) ? GetUserSid() : userSid);
 
+    internal string UserSid => _userSid;
+
     private CryptoVault(string directory, string userSid)
     {
         _directory = directory;

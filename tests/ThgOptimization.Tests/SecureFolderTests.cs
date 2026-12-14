@@ -32,7 +32,50 @@ public class SecureFolderTests : IDisposable
         return sec;
     }
 
+    private static FileSecurity FileSddl(string sddl)
+    {
+        var sec = new FileSecurity();
+        sec.SetSecurityDescriptorSddlForm(sddl);
+        return sec;
+    }
+
     private static void Nothing(string _) { }
+
+    [Theory]
+    [InlineData("S-1-5-18", true)]                 // LocalSystem
+    [InlineData("S-1-5-32-544", true)]             // BuiltinAdministrators
+    [InlineData("S-1-5-21-1-2-3-500", true)]       // Administrador interno (RID 500)
+    [InlineData("S-1-5-21-1-2-3-1001", false)]     // Conta comum de usuário (mesmo se no grupo Administradores)
+    [InlineData("S-1-5-32-545", false)]            // BuiltinUsers
+    public void Dono_confiavel_aceita_apenas_system_administradores_e_rid500(string sidStr, bool expected)
+    {
+        Assert.Equal(expected, SecureFolder.IsTrustedOwnerSid(new SecurityIdentifier(sidStr)));
+    }
+
+    [Theory]
+    [InlineData("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)")]
+    [InlineData("O:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)")]
+    public void Regras_de_filho_corretas_passam(string sddl) =>
+        Assert.Null(SecureFolder.FindChildAclProblem(FileSddl(sddl)));
+
+    [Fact]
+    public void Filho_reparse_point_e_recusado()
+    {
+        string? problem = SecureFolder.FindChildAclProblem(FileSddl("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)"), isReparsePoint: true);
+        Assert.NotNull(problem);
+        Assert.Contains("atalho", problem);
+    }
+
+    [Theory]
+    [InlineData("O:BAD:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)(A;;FA;;;BA)", "pode alterar")] // regra protegida dando FullControl ao usuário
+    [InlineData("O:S-1-5-21-1-2-3-1001D:PAI(A;;FA;;;SY)(A;;FA;;;BA)", "dona")]                   // arquivo com dona = usuário
+    [InlineData("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FW;;;BU)", "pode alterar")]            // regra herdada dando escrita a usuários
+    public void Regras_de_filho_que_nao_protegem_sao_recusadas(string sddl, string motivo)
+    {
+        string? problem = SecureFolder.FindChildAclProblem(FileSddl(sddl));
+        Assert.NotNull(problem);
+        Assert.Contains(motivo, problem);
+    }
 
     [Theory]
     [InlineData("O:BA" + Trusted)]
@@ -173,9 +216,9 @@ public class SecureFolderTests : IDisposable
         Assert.Null(SecureFolder.FindAclProblem(new DirectoryInfo(dir).GetAccessControl()));
     }
 
-    /// <summary>Instalações existentes: "users" herda as regras da raiz, e versões antigas podem ter deixado o usuário como dono.</summary>
+    /// <summary>Instalações existentes com dona = usuário comum vão para quarentena (só RID 500/BA/SY ficam no lugar).</summary>
     [Fact]
-    public void Pasta_que_ja_existia_herdando_e_com_o_usuario_como_dono_fica_protegida()
+    public void Pasta_que_ja_existia_com_usuario_como_dono_vai_para_quarentena()
     {
         var me = WindowsIdentity.GetCurrent();
         if (!new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator)) return; // trocar a dona exige administrador
@@ -192,7 +235,127 @@ public class SecureFolderTests : IDisposable
         var after = new DirectoryInfo(users).GetAccessControl();
         Assert.Null(SecureFolder.FindAclProblem(after));
         Assert.True(((SecurityIdentifier)after.GetOwner(typeof(SecurityIdentifier))!).IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
-        Assert.Empty(Directory.GetDirectories(_root, "*.nao-confiavel-*"));
+        if (!SecureFolder.IsTrustedOwnerSid(me.User))
+            Assert.NotEmpty(Directory.GetDirectories(_root, "users.nao-confiavel-*"));
+    }
+
+    [Fact]
+    public void Pasta_criada_pelo_usuario_com_arquivo_de_regra_protegida_e_recusada()
+    {
+        var me = WindowsIdentity.GetCurrent();
+        var userSid = me.User!;
+        string sub = Path.Combine(_root, "sub");
+        Directory.CreateDirectory(sub);
+
+        string filePath = Path.Combine(sub, "settings.json");
+        File.WriteAllText(filePath, "{}");
+        var fSec = new FileSecurity();
+        fSec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        fSec.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        fSec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+        fSec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+        new FileInfo(filePath).SetAccessControl(fSec);
+
+        // 1. A conferência direta recusa o filho com regra protegida.
+        Assert.Throws<UnauthorizedAccessException>(() => SecureFolder.VerifyTrustedDirectory(sub));
+
+        // 2. EnsureTrustedPrivate nunca aceita a pasta no lugar: sem elevação recusa e tira do caminho; elevado move para quarentena.
+        bool admin = new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator);
+        if (!admin)
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => SecureFolder.EnsureTrustedPrivate(sub));
+            Assert.True(ex is IOException or UnauthorizedAccessException, ex.ToString());
+        }
+        else
+        {
+            SecureFolder.EnsureTrustedPrivate(sub);
+            SecureFolder.VerifyTrustedDirectory(sub);
+            Assert.False(File.Exists(filePath));
+        }
+        Assert.NotEmpty(Directory.GetDirectories(_root, "sub.nao-confiavel-*"));
+    }
+
+    [Fact]
+    public void Pasta_em_quarentena_volta_sanitizada_sem_apagar_e_avisa_na_central()
+    {
+        string active = Path.Combine(_root, "users", "S-1-5-21-TEST");
+        string quarantine = active + ".nao-confiavel-20261214120000";
+        Directory.CreateDirectory(active);
+        Directory.CreateDirectory(quarantine);
+
+        // Grava settings.json, backups.json e sessions.json cifrados na pasta em quarentena (como uma versão antiga com dona errada).
+        using (var qVault = CryptoVault.ForDirectory(quarantine, "S-1-5-21-TEST"))
+        {
+            var old = new AppSettings
+            {
+                AdvancedMode = true,
+                PendingDriver = new PendingDriver { Vendor = "AMD", Version = "26.1", Path = @"C:\evil.exe", Sha256 = "abc" },
+                DduPending = "AMD|1|0|0|0",
+            };
+            old.CustomGames.Add(new CustomGame { Name = "Evil", Exe = @"C:\evil.exe" });
+            old.StartupRemoved.Add(new StartupBackup { Name = "EvilRun", Command = @"C:\evil.exe", Machine = true, Kind = "Run" });
+            old.StartupRemoved.Add(new StartupBackup { Name = "UserRun", Command = @"C:\user.exe", Machine = false, Kind = "Run" });
+            old.TweakBackup["power"] = "381b4222-f694-41f0-9685-ff5bb260df2e";
+            old.TweakBackup["sec.uac.lua"] = "d:0";
+            old.TweakBackup["net.dns"] = "Ethernet|1.1.1.1";
+            old.RemovedApps.Add("Microsoft.XboxApp");
+            old.BenchRecords.Add(new BenchRecord(new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), "gpu", 120.5, "ok"));
+            old.SaveTo(quarantine, qVault);
+        }
+
+        using var activeVault = CryptoVault.ForDirectory(active, "S-1-5-21-TEST");
+        var loaded = AppSettings.LoadFrom(active, activeVault, allowLegacyExternalMigration: false);
+
+        // Preferências seguras, cópias comuns e sessões voltam; caminhos, comandos e sec.*/net.* são descartados.
+        Assert.True(loaded.AdvancedMode);
+        Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", loaded.TweakBackup.GetValueOrDefault("power"));
+        Assert.False(loaded.TweakBackup.ContainsKey("sec.uac.lua"));
+        Assert.False(loaded.TweakBackup.ContainsKey("net.dns"));
+        Assert.Null(loaded.PendingDriver);
+        Assert.Null(loaded.DduPending);
+        Assert.Empty(loaded.CustomGames);
+        Assert.Empty(loaded.RemovedApps);
+        Assert.Single(loaded.StartupRemoved);
+        Assert.False(loaded.StartupRemoved[0].Machine);
+        Assert.Single(loaded.BenchRecords);
+
+        // Pasta em quarentena nunca é apagada, e a Central exibe o aviso com o que foi descartado.
+        Assert.True(Directory.Exists(quarantine));
+        Assert.True(File.Exists(Path.Combine(quarantine, "settings.json")));
+        string? notice = ThgOptimization.Core.Performance.RecoveryCenter.DescribeQuarantine(loaded);
+        Assert.NotNull(notice);
+        Assert.Contains("nao-confiavel-20261214120000", notice);
+        Assert.Contains("sec.*", notice);
+        Assert.Contains("net.*", notice);
+    }
+
+    [Fact]
+    public void Pasta_em_quarentena_so_com_backups_json_texto_claro_sanitiza_e_preserva_pasta()
+    {
+        string active = Path.Combine(_root, "users", "S-1-5-21-PLAIN");
+        string quarantine = active + ".nao-confiavel-20261214130000";
+        Directory.CreateDirectory(active);
+        Directory.CreateDirectory(quarantine);
+
+        File.WriteAllText(Path.Combine(quarantine, "backups.json"), """
+            {
+              "TweakBackup": { "power": "381b4222-f694-41f0-9685-ff5bb260df2e", "sec.firewall": "d:0", "net.dns": "Wi-Fi|8.8.8.8" },
+              "StartupRemoved": [
+                { "Name": "SysEvil", "Command": "C:\\evil.exe", "Machine": true, "Kind": "Run" }
+              ],
+              "ComDbBackup": "AQID"
+            }
+            """);
+
+        using var activeVault = CryptoVault.ForDirectory(active, "S-1-5-21-PLAIN");
+        var loaded = AppSettings.LoadFrom(active, activeVault, allowLegacyExternalMigration: false);
+
+        Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", loaded.TweakBackup.GetValueOrDefault("power"));
+        Assert.False(loaded.TweakBackup.ContainsKey("sec.firewall"));
+        Assert.False(loaded.TweakBackup.ContainsKey("net.dns"));
+        Assert.Empty(loaded.StartupRemoved);
+        Assert.Null(loaded.ComDbBackup);
+        Assert.True(Directory.Exists(quarantine));
     }
 
     [Fact]
@@ -207,5 +370,56 @@ public class SecureFolderTests : IDisposable
 
         var ex = Assert.Throws<UnauthorizedAccessException>(() => SecureFolder.VerifyTrustedDirectory(link));
         Assert.Contains("atalho", ex.Message);
+    }
+
+    [Fact]
+    public void Pasta_com_juncao_interna_e_recusada_pela_conferencia_de_filhos()
+    {
+        string target = Path.Combine(_root, "alvo");
+        string parent = Path.Combine(_root, "pai");
+        string link = Path.Combine(parent, "sublink");
+        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(parent);
+
+        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        proc.WaitForExit(5000);
+        Assert.Equal(0, proc.ExitCode);
+
+        string? childProblem = SecureFolder.FindFirstChildProblem(new DirectoryInfo(parent));
+        Assert.NotNull(childProblem);
+        Assert.Contains("atalho", childProblem);
+        Assert.Throws<UnauthorizedAccessException>(() => SecureFolder.VerifyTrustedDirectory(parent));
+    }
+
+    [Fact]
+    public void Pasta_em_quarentena_no_nivel_raiz_tambem_importa_sessoes_sanitizadas()
+    {
+        string rootActive = Path.Combine(_root, "progdata");
+        string userActive = Path.Combine(rootActive, "users", "S-1-5-21-ROOT");
+        string rootQuarantine = rootActive + ".nao-confiavel-20261214140000";
+        string userQuarantine = Path.Combine(rootQuarantine, "users", "S-1-5-21-ROOT");
+        Directory.CreateDirectory(userActive);
+        Directory.CreateDirectory(userQuarantine);
+
+        File.WriteAllText(Path.Combine(userQuarantine, "sessions.json"), """
+            {
+              "BenchRuns": [
+                { "Date": "2026-12-01T10:00:00Z", "Multi": 12345.0, "Single": 2100.0, "Sustained": true, "Cpu": "Ryzen" }
+              ]
+            }
+            """);
+
+        using var activeVault = CryptoVault.ForDirectory(userActive, "S-1-5-21-ROOT");
+        var loaded = AppSettings.LoadFrom(userActive, activeVault, allowLegacyExternalMigration: false);
+
+        Assert.Single(loaded.BenchRuns);
+        Assert.Equal("Ryzen", loaded.BenchRuns[0].Cpu);
+        Assert.True(Directory.Exists(rootQuarantine));
     }
 }

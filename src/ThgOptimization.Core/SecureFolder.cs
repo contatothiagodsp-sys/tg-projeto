@@ -124,10 +124,10 @@ public static class SecureFolder
     private static void EnsureTrustedCore(string dir, bool allowUsersRead)
     {
         var info = new DirectoryInfo(dir);
-        if (info.Exists && (!IsTrustedOwner(info) || info.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+        if (info.Exists && (!IsTrustedOwner(info) || info.Attributes.HasFlag(FileAttributes.ReparsePoint) || FindFirstChildProblem(info) != null))
         {
-            // Criada por outro usuário (ou é um atalho de pasta): tira do caminho e cria uma nova, nossa.
-            string quarantine = dir + ".nao-confiavel-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+            // Criada por outro usuário, contém item não confiável ou é um atalho de pasta: tira do caminho e cria uma nova, nossa.
+            string quarantine = UniqueQuarantinePath(dir);
             Directory.Move(dir, quarantine);
             info = new DirectoryInfo(dir);
         }
@@ -139,6 +139,26 @@ public static class SecureFolder
         try { info.SetAccessControl(sec); }
         // O Windows recusou a dona: aplica só as regras. Se a dona atual não servir, VerifyTrustedDirectory recusa a pasta.
         catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException) { info.SetAccessControl(TrustedRules(allowUsersRead)); }
+    }
+
+    private static string UniqueQuarantinePath(string dir)
+    {
+        string basePath = dir + ".nao-confiavel-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+        if (!Directory.Exists(basePath) && !File.Exists(basePath)) return basePath;
+        for (int i = 1; i < 1000; i++)
+        {
+            string candidate = $"{basePath}-{i}";
+            if (!Directory.Exists(candidate) && !File.Exists(candidate)) return candidate;
+        }
+        return $"{basePath}-{Guid.NewGuid():N}";
+    }
+
+    internal static bool IsQuarantineDirectoryName(string name)
+    {
+        int idx = name.IndexOf(".nao-confiavel-", StringComparison.OrdinalIgnoreCase);
+        if (idx <= 0) return false;
+        string suffix = name[(idx + ".nao-confiavel-".Length)..];
+        return suffix.Length >= 14 && suffix[..14].All(char.IsAsciiDigit);
     }
 
     private static DirectorySecurity TrustedRules(bool allowUsersRead = true)
@@ -161,6 +181,54 @@ public static class SecureFolder
         if (info.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new UnauthorizedAccessException($"A pasta {dir} é um atalho.");
         if (FindAclProblem(info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)) is string problem)
             throw new UnauthorizedAccessException($"{dir}: {problem}");
+        if (FindFirstChildProblem(info) is string childProblem)
+            throw new UnauthorizedAccessException($"{dir}: {childProblem}");
+    }
+
+    internal static string? FindFirstChildProblem(DirectoryInfo dir)
+    {
+        try
+        {
+            foreach (var entry in dir.EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0, RecurseSubdirectories = false }))
+            {
+                if (entry is DirectoryInfo && IsQuarantineDirectoryName(entry.Name))
+                    continue;
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    return $"{entry.Name}: é um atalho/reparse point";
+
+                FileSystemSecurity sec = entry switch
+                {
+                    DirectoryInfo subDir => subDir.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
+                    FileInfo file => file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
+                    _ => throw new UnauthorizedAccessException($"{entry.Name}: item inesperado."),
+                };
+                if (FindChildAclProblem(sec, isReparsePoint: false) is string problem)
+                    return $"{entry.Name}: {problem}";
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>O que impede um arquivo ou subpasta imediato de ser confiável; null se está certo.</summary>
+    internal static string? FindChildAclProblem(FileSystemSecurity sec, bool isReparsePoint = false)
+    {
+        if (isReparsePoint) return "é um atalho/reparse point";
+        var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner == null || !IsPrivileged(owner))
+            return $"a dona não é confiável ({owner?.Value ?? "desconhecida"})";
+
+        foreach (FileSystemAccessRule rule in sec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType != AccessControlType.Allow) continue;
+            var sid = (SecurityIdentifier)rule.IdentityReference;
+            if (!IsPrivileged(sid) && ((int)rule.FileSystemRights & WriteLikeRights) != 0)
+                return $"{sid.Value} pode alterar o item";
+        }
+        return null;
     }
 
     /// <summary>O que impede estas regras de proteger a pasta; null se estão certas.</summary>
@@ -197,22 +265,18 @@ public static class SecureFolder
     private static bool IsPrivileged(SecurityIdentifier sid) =>
         sid.IsWellKnown(WellKnownSidType.LocalSystemSid) || sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid);
 
+    internal static bool IsTrustedOwnerSid(SecurityIdentifier? owner) =>
+        owner != null && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+                          || owner.IsWellKnown(WellKnownSidType.LocalSystemSid)
+                          || owner.IsWellKnown(WellKnownSidType.AccountAdministratorSid));
+
     private static bool IsTrustedOwner(DirectoryInfo d)
     {
         try
         {
-            var owner = d.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            return owner != null && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid)
-                                     || owner.IsWellKnown(WellKnownSidType.AccountAdministratorSid)
-                                     || IsAdminAccount(owner));
+            var owner = d.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            return IsTrustedOwnerSid(owner);
         }
-        catch { return false; }
-    }
-
-    /// <summary>Pasta criada antes desta versão pelo próprio tHg (já elevado): a dona é a conta do usuário administrador atual.</summary>
-    private static bool IsAdminAccount(SecurityIdentifier sid)
-    {
-        try { return sid == WindowsIdentity.GetCurrent().User && new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
         catch { return false; }
     }
 }

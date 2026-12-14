@@ -8,7 +8,7 @@ namespace ThgOptimization.Views.Pages;
 public partial class OptimizePage
 {
     internal static RecoveryServices RecoveryFor(AppSessionContext ctx, Action afterUndo) => new(
-        () => RecoveryGroups(ctx), ctx.ConfirmAsync, ctx.Toast, afterUndo);
+        () => RecoveryGroups(ctx), ctx.ConfirmAsync, ctx.Toast, afterUndo, () => RecoveryCenter.DescribeQuarantine(ctx.Settings));
 
     private static List<RecoveryGroup> RecoveryGroups(AppSessionContext ctx)
     {

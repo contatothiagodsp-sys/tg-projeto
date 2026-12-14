@@ -68,6 +68,9 @@ public sealed class CustomGame
     public string Args { get; set; } = "";
 }
 
+/// <summary>Registro de uma pasta anterior movida para quarentena (.nao-confiavel-*) e do que foi descartado na importação.</summary>
+public sealed record QuarantineNotice(string QuarantineFolder, List<string> Discarded);
+
 /// <summary>Configurações em %AppData%\tHgOptimization. A chave da API é cifrada com DPAPI (só este usuário do Windows a lê).</summary>
 public sealed class AppSettings
 {
@@ -330,22 +333,30 @@ public sealed class AppSettings
     /// <summary>Itens escolhidos para o overlay (chaves de OverlayMetrics); null = padrão.</summary>
     public List<string>? OverlayItems { get; set; }
 
+    /// <summary>Aviso de pasta movida para quarentena (.nao-confiavel-*) e itens descartados na migração segura.</summary>
+    public QuarantineNotice? QuarantineNotice { get; set; }
+
     public static AppSettings Load() => LoadFrom(Folder, Infrastructure.CryptoVault.Default, allowLegacyExternalMigration: true);
 
     internal static AppSettings LoadFrom(string folder, Infrastructure.CryptoVault vault, bool allowLegacyExternalMigration = false)
     {
-        if (allowLegacyExternalMigration)
-        {
-            string mainPath = Path.Combine(folder, "settings.json");
-            MigrateLegacy(LegacyFolder, mainPath);
-            MigrateLegacy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ResetExplode"), mainPath);
-        }
-
         using var settingsLock = AcquireSettingsMutex(folder);
         bool strict = File.Exists(Path.Combine(folder, VaultStrictMarker));
         SweepStaleTemps(folder);
 
-        AppSettings? s = ReadPrimaryOrBackup<AppSettings>(vault, Path.Combine(folder, "settings.json"), "settings.json", strict, out bool legacySettings);
+        string mainPath = Path.Combine(folder, "settings.json");
+        bool hadSettingsInFolder = File.Exists(mainPath) || File.Exists(mainPath + ".bak");
+
+        if (!hadSettingsInFolder && TryRecoverFromQuarantine(folder, vault) is { } recovered)
+            return recovered;
+
+        if (allowLegacyExternalMigration && !hadSettingsInFolder)
+        {
+            MigrateLegacy(LegacyFolder, mainPath);
+            MigrateLegacy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ResetExplode"), mainPath);
+        }
+
+        AppSettings? s = ReadPrimaryOrBackup<AppSettings>(vault, mainPath, "settings.json", strict, out bool legacySettings);
         if (s is null)
             return Infrastructure.SettingsMigration.NewInstall(AppUpdater.Current.ToString());
 
@@ -546,6 +557,9 @@ public sealed class AppSettings
         c.Fans = Fans?.Copy()!;
         c.LcdScreens = LcdScreens?.ToDictionary(kv => kv.Key, kv => kv.Value?.Copy()!)!;
         c.OverlayItems = Copy(OverlayItems);
+        c.QuarantineNotice = QuarantineNotice is null
+            ? null
+            : new QuarantineNotice(QuarantineNotice.QuarantineFolder, new List<string>(QuarantineNotice.Discarded ?? new()));
         return c;
     }
 
@@ -606,6 +620,124 @@ public sealed class AppSettings
             {
                 try { File.WriteAllText(marker, "v3"); } catch (IOException) { }
             }
+        }
+    }
+
+    private const long MaxQuarantineBytes = 16L << 20;
+
+    private static AppSettings? TryRecoverFromQuarantine(string folder, Infrastructure.CryptoVault vault)
+    {
+        var match = FindQuarantinedUserFolder(folder);
+        if (match is null) return null;
+        var (qRootDir, qUserDir) = match.Value;
+
+        string settingsFile = Path.Combine(qUserDir, "settings.json");
+        string backupsFile = Path.Combine(qUserDir, "backups.json");
+        string sessionsFile = Path.Combine(qUserDir, "sessions.json");
+        if (!File.Exists(settingsFile) && !File.Exists(backupsFile) && !File.Exists(sessionsFile))
+            return null;
+
+        Infrastructure.CryptoVault? qVault = null;
+        try
+        {
+            string keyFile = Path.Combine(qUserDir, "vault.key");
+            if (File.Exists(keyFile) && !new FileInfo(keyFile).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                qVault = Infrastructure.CryptoVault.ForDirectory(qUserDir, vault.UserSid);
+
+            var loadedSettings = ReadQuarantinedDoc<AppSettings>(qVault, settingsFile, "settings.json");
+            var loadedBackups = ReadQuarantinedDoc<AppBackupsDoc>(qVault, backupsFile, "backups.json");
+            var loadedSessions = ReadQuarantinedDoc<AppSessionsDoc>(qVault, sessionsFile, "sessions.json");
+
+            if (loadedSettings is null && loadedBackups is null && loadedSessions is null)
+            {
+                var empty = Infrastructure.SettingsMigration.NewInstall(AppUpdater.Current.ToString());
+                empty.QuarantineNotice = new QuarantineNotice(qRootDir, new List<string> { "conteúdo ilegível na pasta em quarentena" });
+                try { empty.SaveTo(folder, vault); }
+                catch (Exception ex) { Infrastructure.AppLog.Warn("seguranca", ex); }
+                return empty;
+            }
+
+            var s = loadedSettings ?? new AppSettings();
+            if (loadedBackups != null) ApplyBackups(s, loadedBackups);
+            if (loadedSessions != null) ApplySessions(s, loadedSessions);
+
+            var discarded = LegacySettingsMigration.DescribeAndSanitize(s);
+            if (s.ThemeMode == "") s.ThemeMode = s.LightTheme ? ThemeModes.Light : ThemeModes.System;
+            Infrastructure.SettingsMigration.Apply(s);
+            s.QuarantineNotice = new QuarantineNotice(qRootDir, discarded);
+
+            try { s.SaveTo(folder, vault); }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("seguranca", ex); }
+            return s;
+        }
+        finally
+        {
+            qVault?.Dispose();
+        }
+    }
+
+    private static (string QuarantineRoot, string UserFolder)? FindQuarantinedUserFolder(string folder)
+    {
+        try
+        {
+            string full = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
+            var candidates = new List<(string? SearchParent, string Prefix, string RelativeTail)>
+            {
+                (Path.GetDirectoryName(full), Path.GetFileName(full) + ".nao-confiavel-", ""),
+            };
+            string? parent1 = Path.GetDirectoryName(full);
+            string leaf1 = Path.GetFileName(full);
+            if (!string.IsNullOrEmpty(parent1))
+            {
+                candidates.Add((Path.GetDirectoryName(parent1), Path.GetFileName(parent1) + ".nao-confiavel-", leaf1));
+                string? parent2 = Path.GetDirectoryName(parent1);
+                string leaf2 = Path.GetFileName(parent1);
+                if (!string.IsNullOrEmpty(parent2))
+                    candidates.Add((Path.GetDirectoryName(parent2), Path.GetFileName(parent2) + ".nao-confiavel-", Path.Combine(leaf2, leaf1)));
+            }
+
+            foreach (var (searchParent, prefix, tail) in candidates)
+            {
+                if (string.IsNullOrEmpty(searchParent) || !Directory.Exists(searchParent)) continue;
+                var dirs = Directory.EnumerateDirectories(searchParent, prefix + "*")
+                    .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase);
+                foreach (string qRoot in dirs)
+                {
+                    if (new DirectoryInfo(qRoot).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                    string userDir = string.IsNullOrEmpty(tail) ? qRoot : Path.Combine(qRoot, tail);
+                    if (!Directory.Exists(userDir) || DduCleaner.PassesThroughReparse(userDir)) continue;
+                    if (File.Exists(Path.Combine(userDir, "settings.json"))
+                        || File.Exists(Path.Combine(userDir, "backups.json"))
+                        || File.Exists(Path.Combine(userDir, "sessions.json")))
+                        return (qRoot, userDir);
+                }
+            }
+        }
+        catch (Exception ex) { Infrastructure.AppLog.Warn("seguranca", $"Busca de quarentena: {ex.Message}"); }
+        return null;
+    }
+
+    private static T? ReadQuarantinedDoc<T>(Infrastructure.CryptoVault? qVault, string path, string logicalContext) where T : class
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Attributes.HasFlag(FileAttributes.ReparsePoint) || fi.Length >= MaxQuarantineBytes)
+                return null;
+            byte[] raw = File.ReadAllBytes(path);
+            if (Infrastructure.CryptoVault.IsVaultBlob(raw))
+            {
+                if (qVault is null) return null;
+                byte[] plain = qVault.DecryptBytes(raw, Infrastructure.VaultPurpose.Settings, logicalContext);
+                try { return JsonSerializer.Deserialize<T>(plain, SaveOptions); }
+                finally { CryptographicOperations.ZeroMemory(plain); }
+            }
+            return JsonSerializer.Deserialize<T>(raw, SaveOptions);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Warn("seguranca", $"Leitura em quarentena ({Path.GetFileName(path)}): {ex.Message}");
+            return null;
         }
     }
 
@@ -805,10 +937,52 @@ internal static class LegacySettingsMigration
         return true;
     }
 
+    /// <summary>Descreve o que será descartado por <see cref="Sanitize"/> e aplica a sanitização.</summary>
+    internal static List<string> DescribeAndSanitize(AppSettings s)
+    {
+        Infrastructure.SettingsMigration.EnsureCollections(s);
+        var discarded = new List<string>();
+
+        int secCount = s.TweakBackup.Keys.Count(k => k.StartsWith("sec.", StringComparison.Ordinal));
+        if (secCount > 0) discarded.Add($"{secCount} cópia(s) do SHIELD (sec.*)");
+
+        int netCount = s.TweakBackup.Keys.Count(k => k.StartsWith("net.", StringComparison.Ordinal));
+        if (netCount > 0) discarded.Add($"{netCount} cópia(s) de rede/DNS (net.*)");
+
+        int otherRejected = s.TweakBackup.Count(kv => !kv.Key.StartsWith("sec.", StringComparison.Ordinal)
+                                                      && !kv.Key.StartsWith("net.", StringComparison.Ordinal)
+                                                      && !KeepBackup(kv.Key, kv.Value));
+        if (otherRejected > 0) discarded.Add($"{otherRejected} cópia(s) de ajuste com formato não aceito");
+
+        int startupRejected = s.StartupRemoved.Count(b => b == null || b.Machine || b.Kind == "Folder");
+        if (startupRejected > 0) discarded.Add($"{startupRejected} item(ns) de inicialização (máquina/pasta)");
+
+        if (s.ComDbBackup != null) discarded.Add("cópia de portas COM");
+        if (s.RemovedApps.Count > 0) discarded.Add($"{s.RemovedApps.Count} app(s) removido(s)");
+        if (s.PendingDriver != null) discarded.Add("instalador de driver pendente");
+        if (!string.IsNullOrEmpty(s.DduPending)) discarded.Add("limpeza DDU agendada");
+        if (s.CustomGames.Count > 0) discarded.Add($"{s.CustomGames.Count} jogo(s) manual(is)");
+        if (s.GameProfiles.Values.Any(p => p != null && (p.Helpers.Count > 0 || !string.IsNullOrEmpty(p.ExePath) || !string.IsNullOrEmpty(p.Extra))))
+            discarded.Add("caminhos/programas auxiliares de jogos");
+        if (s.OcProfiles.Any(p => p != null) || s.OcRiskAccepted || s.OcGpuOffsetBeta || !string.IsNullOrEmpty(s.OcRiskHardwareId))
+            discarded.Add("perfis/aceite de overclock");
+        if (!string.IsNullOrEmpty(s.LcdImage) || s.LcdScreens.Count > 0) discarded.Add("caminhos/telas LCD");
+        if (s.PendingMeasurement != null || s.PendingTimerMeasurement != null) discarded.Add("medições pendentes");
+        if (s.StoppedServices.Count > 0 || s.SuspendedPids.Count > 0 || s.BgCorePids.Count > 0 || s.ClientDemotedPids.Count > 0
+            || !string.IsNullOrEmpty(s.GameModePrevScheme) || !string.IsNullOrEmpty(s.GameModePrevOverlay) || s.QuietRestore != null
+            || s.BoostSessionTweaks.Count > 0 || s.BoostGpuPrefExes.Count > 0)
+            discarded.Add("estado de sessão/serviços anterior");
+        if (s.PinnedSensors.Count > 0) discarded.Add("sensores fixados");
+
+        Sanitize(s);
+        return discarded;
+    }
+
     /// <summary>Tira o que veio de um lugar em que qualquer programa escreve e o tHg executaria ou restauraria como administrador.</summary>
     internal static void Sanitize(AppSettings s)
     {
         Infrastructure.SettingsMigration.EnsureCollections(s); // um arquivo antigo com "lista": null não pode travar a migração inteira
+        s.QuarantineNotice = null;
 
         // O que o tHg executa ou agenda
         s.PendingDriver = null;

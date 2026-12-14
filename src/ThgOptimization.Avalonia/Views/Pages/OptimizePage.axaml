@@ -366,6 +366,9 @@
                         <Button Grid.Column="1" x:Name="BtnRecoveryAll" Classes="Primary" Content="Desfazer tudo" VerticalAlignment="Top"
                                 Command="{Binding UndoAllCommand}" IsEnabled="{Binding CanUndoAll}" />
                     </Grid>
+                    <Border x:Name="BannerRecoveryQuarantine" Classes="TweakCard" Padding="14,10" IsVisible="{Binding HasQuarantineWarning}">
+                        <TextBlock x:Name="TxtRecoveryQuarantine" Text="{Binding QuarantineWarning}" Classes="ToneText Warn" TextWrapping="Wrap" />
+                    </Border>
                     <TextBlock x:Name="TxtRecoveryStatus" Text="{Binding Status}" Classes="Muted" TextWrapping="Wrap" />
                     <ItemsControl x:Name="RecoveryList" ItemsSource="{Binding Rows}">
                         <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="8" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>

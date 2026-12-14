@@ -51,6 +51,18 @@ public static class RecoveryCenter
 
     public static List<RecoveryItem> Items(AppSettings s) => Items(s.Read(x => x.TweakBackup.Keys.ToList()));
 
+    /// <summary>Resumo da cópia em quarentena (.nao-confiavel-*) e do que foi descartado na importação; null se não houver.</summary>
+    public static string? DescribeQuarantine(AppSettings s)
+    {
+        var notice = s.Read(x => x.QuarantineNotice);
+        if (notice == null || string.IsNullOrWhiteSpace(notice.QuarantineFolder) || !System.IO.Directory.Exists(notice.QuarantineFolder))
+            return null;
+        string folderName = System.IO.Path.GetFileName(notice.QuarantineFolder.TrimEnd(System.IO.Path.DirectorySeparatorChar));
+        if (notice.Discarded is { Count: > 0 })
+            return $"Cópia anterior movida para quarentena ({folderName}) e preservada no disco. Descartado na importação por segurança: {string.Join("; ", notice.Discarded)}.";
+        return $"Cópia anterior movida para quarentena ({folderName}) e preservada no disco. Nenhum item sensível precisou ser descartado.";
+    }
+
     /// <summary>Desfaz um grupo. Devolve o que não voltou (vazio = tudo voltou). Roda fora da thread da janela.</summary>
     public static IReadOnlyList<string> Restore(string id, AppSettings s, IReadOnlyList<Tweak> tweaks)
     {

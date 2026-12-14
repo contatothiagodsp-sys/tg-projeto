@@ -74,4 +74,18 @@ public class RecoveryViewModelTests
         Assert.Equal(1, vm.Pending);
         Assert.False(vm.Busy);
     }
+
+    [Fact]
+    public void Exibe_aviso_de_quarentena_quando_informado()
+    {
+        var vm = new RecoveryViewModel(new RecoveryServices(
+            () => new(),
+            (_, _, _, _) => Task.FromResult(false),
+            (_, _) => { },
+            () => { },
+            () => "Cópia anterior movida para quarentena (nao-confiavel-1). Descartado: sec.*."));
+        vm.Refresh();
+        Assert.True(vm.HasQuarantineWarning);
+        Assert.Contains("quarentena", vm.QuarantineWarning);
+    }
 }

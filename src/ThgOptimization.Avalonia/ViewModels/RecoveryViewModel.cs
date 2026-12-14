@@ -12,7 +12,8 @@ public sealed record RecoveryServices(
     Func<List<RecoveryGroup>> Groups,
     Func<string, string, string, string, Task<bool>> Confirm,
     Action<string, string> Toast,
-    Action AfterUndo);
+    Action AfterUndo,
+    Func<string?>? QuarantineWarning = null);
 
 public sealed partial class RecoveryRowItem : ObservableObject
 {
@@ -51,12 +52,16 @@ public sealed partial class RecoveryViewModel : ObservableObject
 
     [ObservableProperty] private string _status = "";
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQuarantineWarning))]
+    private string _quarantineWarning = "";
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanUndoAll))]
     private bool _busy;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanUndoAll))]
     private int _pending;
 
+    public bool HasQuarantineWarning => !string.IsNullOrEmpty(QuarantineWarning);
     public bool CanUndoAll => Pending > 0 && !Busy;
 
     partial void OnBusyChanged(bool value)
@@ -67,6 +72,7 @@ public sealed partial class RecoveryViewModel : ObservableObject
     /// <summary>Relê os grupos e redesenha. Alterados primeiro.</summary>
     public void Refresh()
     {
+        QuarantineWarning = _svc.QuarantineWarning?.Invoke() ?? "";
         var groups = _svc.Groups();
         Pending = groups.Count(g => g.Count > 0);
         Status = Pending == 0 ? "Nada alterado pelo tHg neste PC no momento." : $"{Pending} grupo(s) com alterações do tHg.";
