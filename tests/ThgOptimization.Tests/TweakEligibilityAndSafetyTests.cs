@@ -92,4 +92,38 @@ public class TweakEligibilityAndSafetyTests
         Assert.Contains("gamedvr", s.BoostSessionTweaks);
         Assert.Equal("1", s.TweakBackup["gamedvr.a"]);
     }
+
+    [Fact]
+    public void L041_and_sec52_policy_weights_cautions_and_conditional_descriptions()
+    {
+        var defs = WindowsTweaks.Definitions();
+        var byId = defs.ToDictionary(t => t.Id, StringComparer.Ordinal);
+
+        var threadDirector = byId["thread.director"];
+        Assert.Equal(0, threadDirector.Weight);
+        Assert.Equal(TweakImpact.Situational, threadDirector.Impact);
+        Assert.Contains("HETEROPOLICY", threadDirector.Description + " " + threadDirector.Effect, StringComparison.OrdinalIgnoreCase);
+
+        // RestoreCatalog preserva thread.director com a identidade original para restaurar backups antigos.
+        var catalog = WindowsTweaks.RestoreCatalog(new AppSettings());
+        var catalogThreadDirector = Assert.Single(catalog, t => t.Id == "thread.director");
+        Assert.True(WindowsTweaks.BackupMatchesTweak("thread.director.381b4222-f694-41f0-9685-ff5bb260df2e", catalogThreadDirector.Id));
+
+        Assert.True(byId["usbsuspend"].LaptopCaution);
+        Assert.Equal(0, byId["gpumsi"].Weight);
+        Assert.Equal(0, byId["iomsi"].Weight);
+        Assert.Equal(0, byId["autohdr"].Weight);
+        Assert.Equal(TweakImpact.Situational, byId["autohdr"].Impact);
+
+        // Linguagem condicional em MMCSS, NVMe e timer (sem prometer ganho).
+        foreach (var id in new[] { "mmcss", "nvmepm", "nvmeapst", "timerres" })
+        {
+            string text = $"{byId[id].Description} {byId[id].Effect}";
+            Assert.DoesNotContain("Evita engasgos", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Frametime mais estável", text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var compTimer = WindowsTweaks.CompetitiveDefinitions(defs, new AppSettings()).Single(t => t.Id == "comp.timer");
+        Assert.DoesNotContain("Melhora a consistência", compTimer.Effect, StringComparison.OrdinalIgnoreCase);
+    }
 }

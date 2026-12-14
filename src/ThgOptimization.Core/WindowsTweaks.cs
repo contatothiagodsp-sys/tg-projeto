@@ -213,26 +213,26 @@ public static partial class WindowsTweaks
 
         PowerSettingTweak("usbsuspend", "Desligar suspensão seletiva de USB",
             "Impede o Windows de pôr portas USB para dormir para economizar energia (vale para o plano de energia ativo).",
-            "Evita mouse, teclado ou headset sem fio \"travando\" ou sumindo por um instante no meio da partida.",
-            SubUsb, UsbSelectiveSuspend, on: 0, weight: 3),
+            "Pode evitar que mouse, teclado ou headset sem fio desconectem ou engasguem ao sair da suspensão USB. Em notebook, aumenta o consumo na bateria; sem ganho de FPS demonstrado.",
+            SubUsb, UsbSelectiveSuspend, on: 0, weight: 3, laptopCaution: true),
         PowerSettingTweak("nvmepm", "Disco / NVMe sem hibernação ociosa e APST reduzido",
-            "Define o tempo para desligar o disco (NVMe/SSD) na tomada como \"Nunca\" (0) no plano de energia ativo.",
-            "Evita engasgos de carregamento e streaming de texturas quando o SSD/NVMe acorda de estados APST de baixo consumo.",
+            "Define o tempo limite para desligar o disco (Disk Idle Timeout) na tomada como \"Nunca\" (0) no plano de energia ativo.",
+            "Pode evitar atrasos ao reativar discos ociosos em alguns cenários; não desativa por si só o APST do controlador NVMe e não garante melhora em streaming ou FPS.",
             SubDisk, DiskIdle, on: 0, weight: 2, laptopCaution: true),
         PowerSettingTweak("nvmeapst", "Latência mínima no NVMe (APST Primary Timeout = 0)",
             "Reduz os timers ocultos de transição de energia autônoma (APST) do controlador NVMe enquanto na tomada.",
-            "Mantém SSDs PCIe 4.0/5.0 responsivos em DirectStorage e streaming de mapas abertos sem espera de wake-up.",
+            "Pode reduzir a espera de saída de estados ociosos primários (APST) em alguns SSDs; o impacto em carregamento ou FPS depende do hardware e não é garantido.",
             SubDisk, NvmePrimaryIdleTimeout, on: 0, weight: 2, laptopCaution: true),
-        PowerSettingTweak("thread.director", "Intel Hybrid: preferência para P-Cores em cargas curtas",
-            "Configura a política heterogênea (Thread Director) do plano de energia para favorecer núcleos P quando a janela do jogo está ativa.",
-            "Só em CPUs Intel híbridas (12ª+ / Core Ultra): evita threads críticos de áudio/renderização caírem em E-Cores.",
-            SubProcessor, ThreadDirectorHeteroPolicy, on: 0, weight: 2, laptopCaution: true,
-            available: () => CpuTopology.IsHybrid),
+        PowerSettingTweak("thread.director", "Intel Hybrid: política heterogênea (HETEROPOLICY)",
+            "Ajusta o índice AC da política heterogênea (HETEROPOLICY) no plano de energia ativo (mantido como ajuste manual/legado).",
+            "Só aparece em CPUs híbridas: este parâmetro altera HETEROPOLICY e não comprova preferência de tarefas curtas por P-cores nem ganho em jogos. Fica fora da seleção automática.",
+            SubProcessor, ThreadDirectorHeteroPolicy, on: 0, weight: 0, laptopCaution: true,
+            available: () => CpuTopology.IsHybrid, impact: TweakImpact.Situational),
         new Tweak
         {
-            Id = "autohdr", Weight = 0, Available = () => IsWindows11, Title = "Desligar Auto HDR no Windows",
+            Id = "autohdr", Weight = 0, Impact = TweakImpact.Situational, Available = () => IsWindows11, Title = "Desligar Auto HDR no Windows",
             Description = "Desativa o Auto HDR do Windows em jogos DirectX (equivalente a AutoHDREnable=0 em Configurações gráficas).",
-            Effect = "Evita conversão de gama/contraste indesejada em jogos SDR competitivos e mantém latência mínima no desktop WDDM.",
+            Effect = "Pode evitar conversão de gama/contraste indesejada em jogos SDR quando o Auto HDR está ativo no sistema.",
             Read = () => DxSettings().GetValueOrDefault("AutoHDREnable") == "0",
             Write = (on, s) => SetDxFlag(s, "autohdr", "AutoHDREnable", !on),
             Restore = s => RestoreDxFlag(s, "autohdr", "AutoHDREnable"),
@@ -250,8 +250,8 @@ public static partial class WindowsTweaks
                 : CpuTopology.IsHybrid ? "CPU com núcleos P e E: o Windows e o Thread Director usam o core parking para mandar o jogo aos núcleos P. Deixe no padrão." : null,
             impact: TweakImpact.Situational, safety: TweakSafety.Moderate),
         MultiRegTweak("mmcss", "Prioridade multimídia para jogos (MMCSS)",
-            "Diz ao agendador multimídia do Windows para dar mais tempo de CPU e prioridade de E/S às tarefas marcadas como jogo.",
-            "Só vale para threads registradas no MMCSS como \"Games\": na maioria dos jogos atuais não muda nada. Fica opcional e fora do TURBO.",
+            "Ajusta parâmetros da categoria MMCSS \"Games\" no registro (SystemResponsiveness, Priority, Scheduling Category e campos legados).",
+            "Só pode atuar sobre threads registradas no MMCSS como \"Games\"; GPU Priority e SFIO Priority não têm uso efetivo documentado e o ganho em jogos atuais não é comprovado. Fica opcional e fora do TURBO.",
             weight: 0, needsRestart: true, values: new[] // só vale para threads registradas no MMCSS como "Games": fora do TURBO
             {
                 new RegValue(Registry.LocalMachine, MmcssPath, "SystemResponsiveness", 10, 20),
@@ -268,8 +268,8 @@ public static partial class WindowsTweaks
                 new RegValue(Registry.LocalMachine, MmcssPath, "NetworkThrottlingIndex", unchecked((int)0xFFFFFFFF), 10),
             }),
         MultiRegTweak("timerres", "Resolução de timer pedida pelo jogo vale sempre",
-            "No Windows 11, um jogo minimizado ou atrás de outra janela perde a resolução de timer que pediu. Isso mantém o pedido.",
-            "Frametime mais estável com o jogo em segundo monitor ou com o overlay/Discord por cima. Só Windows 11.",
+            "No Windows 11, um processo minimizado ou oculto pode perder a resolução de timer solicitada; esta chave (GlobalTimerResolutionRequests) tenta manter o pedido globalmente.",
+            "Pode influenciar processos em segundo monitor ou com overlay por cima, mas o efeito em frametime ou FPS não é demonstrado e depende do jogo e do sistema. Só Windows 11.",
             weight: 2, needsRestart: true, available: () => IsWindows11, values: new[]
             {
                 new RegValue(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Session Manager\kernel",
@@ -1172,9 +1172,9 @@ public static partial class WindowsTweaks
     };
 
     private static Tweak GpuMsiTweak() => MsiTweak("gpumsi", "Placa de vídeo em modo MSI (interrupções por mensagem)",
-        "Faz a placa de vídeo usar interrupções por mensagem (MSI) em vez de linha compartilhada, como o MSI Utility.",
-        "Menos latência do sistema e menos microengasgos. Muitos drivers já vêm assim: nesse caso aparece como aplicado.",
-        GpuMsiKeys, weight: 3);
+        "Configura a placa de vídeo para usar interrupções por mensagem (MSI) em vez de linha compartilhada no registro do dispositivo.",
+        "Muitos drivers já vêm com MSI ativo (nesse caso aparece como aplicado). O ganho em latência DPC ou FPS não é demonstrado sem medição neste PC; fica opcional até validação.",
+        GpuMsiKeys, weight: 0);
 
     private static Tweak IoMsiTweak() => MsiTweak("iomsi", "Rede e USB em modo MSI",
         "Liga o modo MSI nas placas de rede (cabo e Wi-Fi) e nas controladoras USB, onde ficam mouse, teclado e headset.",

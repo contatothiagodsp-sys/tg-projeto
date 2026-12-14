@@ -132,7 +132,7 @@ public static partial class WindowsTweaks
         Description = "Quando um jogo abre, o tHg pede ao Windows o timer de 0,5 ms (o padrão é 15,6 ms; é o que o programa TimerResolution faz) " +
                       "e devolve o valor normal assim que o jogo fecha. Liga o Modo Jogo automático do tHg" +
                       (IsWindows11 ? " e o ajuste logo abaixo, sem o qual o Windows 11 ignora o pedido." : "."),
-        Effect = "Melhora a consistência dos frames (1% low) e reduz atrasos de jogos que usam Sleep para limitar o FPS. Sem custo fora do jogo.",
+        Effect = "Pode ajudar na consistência dos frames (1% low) e reduzir atrasos em jogos que usam Sleep para limitar o FPS; o ganho depende do jogo e do sistema. Sem custo fora do jogo.",
         Read = () => settings.AutoGameMode && settings.GameModeTimer && (!IsWindows11 || timerres?.Read() != false),
         Write = (on, s) =>
         {
