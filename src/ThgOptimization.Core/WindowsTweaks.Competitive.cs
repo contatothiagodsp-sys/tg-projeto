@@ -24,16 +24,24 @@ public static partial class WindowsTweaks
     private const string Layers = @"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
 
     /// <summary>Os quatro módulos da página, na ordem da tela. <paramref name="main"/> é a lista da página Ajustes.</summary>
-    public static Dictionary<string, List<Tweak>> CompetitiveGroups(IReadOnlyList<Tweak> main, AppSettings s)
+    public static Dictionary<string, List<Tweak>> CompetitiveGroups(IReadOnlyList<Tweak> main, AppSettings s) =>
+        CompetitiveGroupsCore(main, s, onlyAvailable: true);
+
+    /// <summary>Lista completa dos ajustes competitivos (inclui os condicionais por hardware, para contrato e inspeção).</summary>
+    internal static List<Tweak> CompetitiveDefinitions(IReadOnlyList<Tweak> main, AppSettings s) =>
+        CompetitiveGroupsCore(main, s, onlyAvailable: false).Values.SelectMany(g => g).ToList();
+
+    private static Dictionary<string, List<Tweak>> CompetitiveGroupsCore(IReadOnlyList<Tweak> main, AppSettings s, bool onlyAvailable)
     {
         Tweak? M(string id) => main.FirstOrDefault(t => t.Id == id);
+        Tweak? Opt(Tweak t) => onlyAvailable ? Avail(t) : t;
         var timerres = M("timerres");
         return new()
         {
             ["latency"] = new[] { GameTimerTweak(s, timerres), timerres, M("mpo"), M("windowed"), M("mmcss"), HidPowerTweak() }.OfType<Tweak>().ToList(),
             ["net"] = new List<Tweak> { NagleTweak() },
             ["games"] = new[] { ValorantTweak(), Cs2FsoTweak(), GtaTweak(M("gamemode"), M("hags")), LolTweak() }.ToList(),
-            ["system"] = new[] { HpetTweak(), MemoryTweak(), M("gpumsi"), M("iomsi"), Avail(AmdUlpsTweak()), Avail(AmdShaderCacheTweak()) }.OfType<Tweak>().ToList(),
+            ["system"] = new[] { HpetTweak(), MemoryTweak(), M("gpumsi"), M("iomsi"), Opt(AmdUlpsTweak()), Opt(AmdShaderCacheTweak()) }.OfType<Tweak>().ToList(),
         };
     }
 
