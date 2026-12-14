@@ -54,6 +54,7 @@ public partial class NetViewModel : ObservableObject
 
     public async Task LoadAsync()
     {
+        CanRestoreDns = Safe(_svc.HasDnsBackup);
         bool on = await Task.Run(() => Safe(_svc.QosEnabled));
         QosOn = on;
         QosText = on ? $"Ativo: {NetExtra.QosGames.Length} jogos marcados com prioridade (DSCP 46)."

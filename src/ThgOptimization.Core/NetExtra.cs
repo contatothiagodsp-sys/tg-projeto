@@ -158,56 +158,128 @@ public static class NetExtra
         ?? new List<string>();
 
     /// <summary>Usa o DNS escolhido no adaptador ativo. Guarda como estava (automático ou os endereços fixos) para voltar.</summary>
-    public static string SetDns(string primary, string secondary, AppSettings st)
+    public static string SetDns(string primary, string secondary, AppSettings st) =>
+        SetDnsCore(primary, secondary, st, RegistryDnsStore.Instance);
+
+    internal static string SetDnsCore(string primary, string secondary, AppSettings st, IDnsStore store, Action? save = null)
     {
-        var nic = ActiveNic();
+        if (!IPAddress.TryParse(primary, out var pIp) || !IPAddress.TryParse(secondary, out var sIp))
+            return "Endereço inválido.";
+        if (pIp.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+            || sIp.AddressFamily != pIp.AddressFamily)
+            return "DNS primário e secundário precisam ser IPv4 válidos ou ambos IPv6 válidos.";
+
+        DnsFamily family = pIp.AddressFamily == AddressFamily.InterNetworkV6 ? DnsFamily.Ipv6 : DnsFamily.Ipv4;
+        var nic = store.GetActiveAdapter();
         if (nic == null) return "Nenhuma conexão ativa encontrada.";
-        if (!IPAddress.TryParse(primary, out var pIp) || !IPAddress.TryParse(secondary, out var sIp) || !IsSafeNicName(nic.Name)) return "Endereço inválido.";
-        string pStr = pIp.ToString(), sStr = sIp.ToString();
-        if (!st.TweakBackup.ContainsKey("net.dns"))
+        if (!IsSafeNicId(nic.Id) || !IsSafeNicName(nic.Name)) return "Adaptador de rede inválido.";
+        if (!store.SupportsFamily(nic.Id, family))
+            return $"Família {(family == DnsFamily.Ipv6 ? "IPv6" : "IPv4")} sem garantia de ida e volta neste adaptador.";
+
+        Action persist = save ?? st.Save;
+        try { MigrateLegacyDnsBackup(st, store, persist); }
+        catch (Exception ex) { return "Não foi possível migrar a cópia anterior do DNS: " + ex.Message; }
+
+        string key = DnsBackupKey(nic.Id, family);
+        if (!st.Read(x => x.TweakBackup.ContainsKey(key)))
         {
-            bool dhcpDns = IsDnsAutomatic(nic);
-            var v4Dns = nic.GetIPProperties().DnsAddresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Select(a => a.ToString()).ToList();
-            st.TweakBackup["net.dns"] = $"{nic.Name}|" + (dhcpDns ? "dhcp" : string.Join(",", v4Dns));
+            var before = store.ReadDns(nic.Id, family);
+            if (!before.Found)
+                return $"Não foi possível ler o DNS original de {nic.Name} antes da alteração.";
+
+            string backupValue;
+            if (before.Automatic)
+            {
+                backupValue = "dhcp";
+            }
+            else
+            {
+                if (!TryNormalizeDnsList(before.Addresses, pIp.AddressFamily, out var originalList))
+                    return $"Lista de DNS original de {nic.Name} não é válida para ida e volta.";
+                backupValue = string.Join(",", originalList);
+            }
+
+            lock (AppSettings.SaveLock)
+                st.TweakBackup[key] = backupValue;
+            try
+            {
+                persist();
+            }
+            catch (Exception ex)
+            {
+                lock (AppSettings.SaveLock)
+                    st.TweakBackup.Remove(key);
+                return "Não foi possível salvar o DNS original antes da alteração: " + ex.Message;
+            }
         }
-        string family = pIp.AddressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ipv4";
-        string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
-        var (c1, o1) = SecurityAudit.Run(netsh, $"interface {family} set dnsservers name=\"{nic.Name}\" source=static address={pStr} register=primary validate=no", 20_000);
-        if (c1 != 0) return o1.Trim();
-        SecurityAudit.Run(netsh, $"interface {family} add dnsservers name=\"{nic.Name}\" address={sStr} index=2 validate=no", 20_000);
-        if (!Infrastructure.NetworkUtil.FlushDns())
-            SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
-        st.Save();
+
+        string pStr = pIp.ToString(), sStr = sIp.ToString();
+        string[] target = string.Equals(pStr, sStr, StringComparison.Ordinal) ? [pStr] : [pStr, sStr];
+        string? applyErr = store.SetStatic(nic.Name, family, target);
+        store.Flush();
+        if (applyErr != null) return applyErr;
+
+        var reread = store.ReadDns(nic.Id, family);
+        if (!reread.Found || reread.Automatic || !DnsListsEqual(reread.Addresses, target))
+            return $"Releitura não confirmou os servidores DNS aplicados em {nic.Name}.";
+
         return "";
     }
 
+    internal enum DnsFamily { Ipv4, Ipv6 }
+
+    internal sealed record DnsAdapter(string Id, string Name);
+
     internal interface IDnsStore
     {
-        string? SetDhcp(string nicName);
-        string? SetStatic(string nicName, IReadOnlyList<string> addresses);
+        DnsAdapter? GetActiveAdapter();
+        IReadOnlyList<DnsAdapter> ListAdapters();
+        bool SupportsFamily(string nicId, DnsFamily family);
+        (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicId, DnsFamily family);
+        string? SetDhcp(string nicName, DnsFamily family);
+        string? SetStatic(string nicName, DnsFamily family, IReadOnlyList<string> addresses);
         void Flush();
-        (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName);
     }
 
     private sealed class RegistryDnsStore : IDnsStore
     {
         public static readonly RegistryDnsStore Instance = new();
 
-        public string? SetDhcp(string nicName)
+        public DnsAdapter? GetActiveAdapter() =>
+            ActiveNic() is { } nic ? new DnsAdapter(nic.Id, nic.Name) : null;
+
+        public IReadOnlyList<DnsAdapter> ListAdapters() =>
+            NetworkInterface.GetAllNetworkInterfaces()
+                .Select(n => new DnsAdapter(n.Id, n.Name))
+                .ToList();
+
+        public bool SupportsFamily(string nicId, DnsFamily family)
         {
+            var nic = FindNicById(nicId);
+            if (nic == null) return false;
+            var component = family == DnsFamily.Ipv6 ? NetworkInterfaceComponent.IPv6 : NetworkInterfaceComponent.IPv4;
+            if (!nic.Supports(component)) return false;
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(InterfaceRegPath(nic.Id, family));
+            return k != null;
+        }
+
+        public string? SetDhcp(string nicName, DnsFamily family)
+        {
+            string fam = family == DnsFamily.Ipv6 ? "ipv6" : "ipv4";
             string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
-            var (c, o) = SecurityAudit.Run(netsh, $"interface ipv4 set dnsservers name=\"{nicName}\" source=dhcp", 20_000);
+            var (c, o) = SecurityAudit.Run(netsh, $"interface {fam} set dnsservers name=\"{nicName}\" source=dhcp", 20_000);
             return c == 0 ? null : (string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim());
         }
 
-        public string? SetStatic(string nicName, IReadOnlyList<string> addresses)
+        public string? SetStatic(string nicName, DnsFamily family, IReadOnlyList<string> addresses)
         {
+            string fam = family == DnsFamily.Ipv6 ? "ipv6" : "ipv4";
             string netsh = Infrastructure.ProcessRunner.SystemTool("netsh.exe");
             for (int i = 0; i < addresses.Count; i++)
             {
                 var (c, o) = SecurityAudit.Run(netsh, i == 0
-                    ? $"interface ipv4 set dnsservers name=\"{nicName}\" source=static address={addresses[0]} register=primary validate=no"
-                    : $"interface ipv4 add dnsservers name=\"{nicName}\" address={addresses[i]} index={i + 1} validate=no", 20_000);
+                    ? $"interface {fam} set dnsservers name=\"{nicName}\" source=static address={addresses[0]} register=primary validate=no"
+                    : $"interface {fam} add dnsservers name=\"{nicName}\" address={addresses[i]} index={i + 1} validate=no", 20_000);
                 if (c != 0) return string.IsNullOrWhiteSpace(o) ? $"netsh falhou (código {c})." : o.Trim();
             }
             return null;
@@ -219,13 +291,13 @@ public static class NetExtra
                 SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("ipconfig.exe"), "/flushdns", 10_000);
         }
 
-        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName)
+        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicId, DnsFamily family)
         {
-            var nic = NetworkInterface.GetAllNetworkInterfaces()
-                .FirstOrDefault(n => string.Equals(n.Name, nicName, StringComparison.OrdinalIgnoreCase));
+            var nic = FindNicById(nicId);
             if (nic == null) return (false, false, Array.Empty<string>());
-            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{nic.Id}");
-            string ns = (k?.GetValue("NameServer") as string ?? "").Trim();
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(InterfaceRegPath(nic.Id, family));
+            if (k == null) return (false, false, Array.Empty<string>());
+            string ns = (k.GetValue("NameServer") as string ?? "").Trim();
             if (string.IsNullOrWhiteSpace(ns))
                 return (true, true, Array.Empty<string>());
             var addrs = ns.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
@@ -233,44 +305,240 @@ public static class NetExtra
                 .ToList();
             return (true, false, addrs);
         }
+
+        private static NetworkInterface? FindNicById(string nicId) =>
+            NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => string.Equals(n.Id, nicId, StringComparison.OrdinalIgnoreCase));
+
+        private static string InterfaceRegPath(string nicId, DnsFamily family) =>
+            family == DnsFamily.Ipv6
+                ? $@"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\{nicId}"
+                : $@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{nicId}";
+    }
+
+    internal const string LegacyDnsBackupKey = "net.dns";
+
+    internal static string DnsBackupKey(string nicId, DnsFamily family) =>
+        $"net.dns.{nicId}.{(family == DnsFamily.Ipv6 ? "ipv6" : "ipv4")}";
+
+    internal static bool TryParseDnsBackupKey(string key, out string nicId, out DnsFamily family)
+    {
+        nicId = "";
+        family = DnsFamily.Ipv4;
+        if (!key.StartsWith("net.dns.", StringComparison.Ordinal)) return false;
+        const string v4 = ".ipv4", v6 = ".ipv6";
+        if (key.EndsWith(v4, StringComparison.Ordinal))
+        {
+            family = DnsFamily.Ipv4;
+            nicId = key["net.dns.".Length..^v4.Length];
+            return IsSafeNicId(nicId);
+        }
+        if (key.EndsWith(v6, StringComparison.Ordinal))
+        {
+            family = DnsFamily.Ipv6;
+            nicId = key["net.dns.".Length..^v6.Length];
+            return IsSafeNicId(nicId);
+        }
+        return false;
+    }
+
+    internal static bool IsKnownDnsBackupKey(string key) => TryParseDnsBackupKey(key, out _, out _);
+
+    public static bool HasDnsBackup(AppSettings st) =>
+        st.Read(x => x.TweakBackup.ContainsKey(LegacyDnsBackupKey)
+                     || x.TweakBackup.Keys.Any(k => k.StartsWith("net.dns.", StringComparison.Ordinal)));
+
+    internal static bool MigrateLegacyDnsBackup(AppSettings st, IDnsStore store, Action? save = null)
+    {
+        string? legacy = st.Read(x => x.TweakBackup.GetValueOrDefault(LegacyDnsBackupKey));
+        if (legacy == null) return false;
+
+        if (!TryParseLegacyDnsValue(legacy, out string oldName, out DnsFamily family, out string normalizedHow))
+            return false;
+
+        var matches = store.ListAdapters()
+            .Where(a => string.Equals(a.Name, oldName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (matches.Count != 1) return false;
+
+        var target = matches[0];
+        if (!IsSafeNicId(target.Id) || !store.SupportsFamily(target.Id, family)) return false;
+
+        string newKey = DnsBackupKey(target.Id, family);
+        bool hadNewKey = false;
+        string? prevNewVal = null;
+        lock (AppSettings.SaveLock)
+        {
+            if (st.TweakBackup.TryGetValue(newKey, out prevNewVal))
+            {
+                hadNewKey = true;
+                if (!string.Equals(prevNewVal, normalizedHow, StringComparison.Ordinal))
+                    return false; // conflito: não sobrescreve nem apaga cópia antiga
+            }
+            st.TweakBackup[newKey] = normalizedHow;
+            st.TweakBackup.Remove(LegacyDnsBackupKey);
+        }
+
+        try
+        {
+            (save ?? st.Save)();
+            return true;
+        }
+        catch
+        {
+            lock (AppSettings.SaveLock)
+            {
+                st.TweakBackup[LegacyDnsBackupKey] = legacy;
+                if (hadNewKey) st.TweakBackup[newKey] = prevNewVal;
+                else st.TweakBackup.Remove(newKey);
+            }
+            throw;
+        }
+    }
+
+    private static bool TryParseLegacyDnsValue(string raw, out string nicName, out DnsFamily family, out string normalizedHow)
+    {
+        nicName = "";
+        family = DnsFamily.Ipv4;
+        normalizedHow = "";
+        var parts = raw.Split('|', 2);
+        nicName = parts[0];
+        string how = parts.Length > 1 ? parts[1] : "dhcp";
+        if (!IsSafeNicName(nicName)) return false;
+        if (how == "dhcp")
+        {
+            family = DnsFamily.Ipv4;
+            normalizedHow = "dhcp";
+            return true;
+        }
+        var rawAddrs = how.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        if (rawAddrs.Length == 0) return false;
+        var parsed = new List<IPAddress>(rawAddrs.Length);
+        foreach (var a in rawAddrs)
+        {
+            if (!IPAddress.TryParse(a, out var ip)) return false;
+            if (ip.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)) return false;
+            parsed.Add(ip);
+        }
+        var firstFam = parsed[0].AddressFamily;
+        if (parsed.Any(p => p.AddressFamily != firstFam)) return false;
+        family = firstFam == AddressFamily.InterNetworkV6 ? DnsFamily.Ipv6 : DnsFamily.Ipv4;
+        normalizedHow = string.Join(",", parsed.Select(p => p.ToString()));
+        return true;
     }
 
     public static string RestoreDns(AppSettings st) => RestoreDnsCore(st, RegistryDnsStore.Instance);
 
-    internal static string RestoreDnsCore(AppSettings st, IDnsStore store)
+    internal static string RestoreDnsCore(AppSettings st, IDnsStore store, Action? save = null)
     {
-        if (st.TweakBackup.GetValueOrDefault("net.dns") is not string prev) return "O DNS não foi alterado pelo tHg.";
-        var parts = prev.Split('|', 2);
-        string name = parts[0], how = parts.Length > 1 ? parts[1] : "dhcp";
-        // Valores vindos do settings.json: nome de adaptador seguro e só endereços IP de verdade.
-        if (!IsSafeNicName(name)) return "Cópia do DNS inválida.";
-        if (how != "dhcp" && how.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(a => !IPAddress.TryParse(a, out _)))
-            return "Cópia do DNS inválida.";
+        Action persist = save ?? st.Save;
+        try { MigrateLegacyDnsBackup(st, store, persist); }
+        catch (Exception ex) { return "Não foi possível migrar a cópia do DNS: " + ex.Message; }
 
-        if (how == "dhcp")
+        var keys = st.Read(x => x.TweakBackup.Keys
+            .Where(k => k == LegacyDnsBackupKey || k.StartsWith("net.dns.", StringComparison.Ordinal))
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList());
+        if (keys.Count == 0) return "O DNS não foi alterado pelo tHg.";
+
+        var adapters = store.ListAdapters();
+        var errors = new List<string>();
+        bool removedAny = false;
+
+        foreach (string key in keys)
         {
-            if (store.SetDhcp(name) is string err) return err;
-            store.Flush();
-            var reread = store.ReadDns(name);
-            if (!reread.Found || !reread.Automatic)
-                return $"Releitura não confirmou DNS automático em {name}.";
-        }
-        else
-        {
-            var list = how.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Select(a => IPAddress.Parse(a).ToString())
-                .ToArray();
-            if (list.Length == 0) return "Cópia do DNS inválida.";
-            if (store.SetStatic(name, list) is string err) return err;
-            store.Flush();
-            var reread = store.ReadDns(name);
-            if (!reread.Found || reread.Automatic || !DnsListsEqual(reread.Addresses, list))
-                return $"Releitura não confirmou DNS restaurado em {name}.";
+            string? val = st.Read(x => x.TweakBackup.GetValueOrDefault(key));
+            if (val == null) continue;
+
+            if (key == LegacyDnsBackupKey)
+            {
+                if (!TryParseLegacyDnsValue(val, out string oldName, out _, out _))
+                    errors.Add("Cópia do DNS inválida.");
+                else
+                {
+                    int matches = adapters.Count(a => string.Equals(a.Name, oldName, StringComparison.OrdinalIgnoreCase));
+                    errors.Add(matches > 1
+                        ? $"Cópia antiga do DNS é ambígua (mais de um adaptador chamado '{oldName}'); mantida pendente."
+                        : $"Adaptador '{oldName}' da cópia antiga do DNS não foi encontrado para migração.");
+                }
+                continue;
+            }
+
+            if (!TryParseDnsBackupKey(key, out string nicId, out DnsFamily family))
+            {
+                errors.Add($"Chave de DNS desconhecida mantida pendente: {key}.");
+                continue;
+            }
+
+            var adapter = adapters.FirstOrDefault(a => string.Equals(a.Id, nicId, StringComparison.OrdinalIgnoreCase));
+            if (adapter == null)
+            {
+                errors.Add($"Adaptador '{nicId}' não encontrado para restaurar o DNS.");
+                continue;
+            }
+            if (!IsSafeNicName(adapter.Name))
+            {
+                errors.Add($"Nome de adaptador inválido para '{nicId}'.");
+                continue;
+            }
+            if (!store.SupportsFamily(adapter.Id, family))
+            {
+                errors.Add($"Família {(family == DnsFamily.Ipv6 ? "IPv6" : "IPv4")} sem garantia de ida e volta em {adapter.Name}.");
+                continue;
+            }
+
+            if (val == "dhcp")
+            {
+                if (store.SetDhcp(adapter.Name, family) is string err) { errors.Add(err); continue; }
+                store.Flush();
+                var reread = store.ReadDns(adapter.Id, family);
+                if (!reread.Found || !reread.Automatic)
+                {
+                    errors.Add($"Releitura não confirmou DNS automático em {adapter.Name}.");
+                    continue;
+                }
+            }
+            else
+            {
+                var expectedFamily = family == DnsFamily.Ipv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
+                var rawList = val.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                if (!TryNormalizeDnsList(rawList, expectedFamily, out var list))
+                {
+                    errors.Add($"Cópia do DNS inválida para {adapter.Name}.");
+                    continue;
+                }
+                if (store.SetStatic(adapter.Name, family, list) is string err) { errors.Add(err); continue; }
+                store.Flush();
+                var reread = store.ReadDns(adapter.Id, family);
+                if (!reread.Found || reread.Automatic || !DnsListsEqual(reread.Addresses, list))
+                {
+                    errors.Add($"Releitura não confirmou DNS restaurado em {adapter.Name}.");
+                    continue;
+                }
+            }
+
+            lock (AppSettings.SaveLock)
+                st.TweakBackup.Remove(key);
+            removedAny = true;
         }
 
-        st.TweakBackup.Remove("net.dns");
-        st.Save();
-        return "";
+        if (removedAny) persist();
+        return errors.Count == 0 ? "" : string.Join(" ", errors);
+    }
+
+    private static bool TryNormalizeDnsList(IReadOnlyList<string> raw, AddressFamily expectedFamily, out string[] normalized)
+    {
+        normalized = Array.Empty<string>();
+        if (raw.Count == 0) return false;
+        var list = new string[raw.Count];
+        for (int i = 0; i < raw.Count; i++)
+        {
+            if (!IPAddress.TryParse(raw[i], out var ip) || ip.AddressFamily != expectedFamily)
+                return false;
+            list[i] = ip.ToString();
+        }
+        normalized = list;
+        return true;
     }
 
     private static bool DnsListsEqual(IReadOnlyList<string> actual, IReadOnlyList<string> expected)
@@ -285,18 +553,16 @@ public static class NetExtra
         return true;
     }
 
+    private static bool IsSafeNicId(string? id) =>
+        !string.IsNullOrWhiteSpace(id)
+        && id.Length <= 128
+        && id.IndexOfAny(['"', '\r', '\n', '\0', '|']) < 0;
+
     private static bool IsSafeNicName(string? name) =>
         !string.IsNullOrWhiteSpace(name)
         && name.Length <= 256
         && name.IndexOfAny(['"', '\r', '\n', '\0']) < 0
         && !name.EndsWith('\\');
-
-    /// <summary>DNS automático (do roteador) ou fixo, pelo registro do adaptador (NameServer vazio = automático).</summary>
-    private static bool IsDnsAutomatic(NetworkInterface nic)
-    {
-        using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{nic.Id}");
-        return string.IsNullOrWhiteSpace(k?.GetValue("NameServer") as string);
-    }
 
     // ------------------------------------------------------------------ QoS (DSCP 46) para jogos
 

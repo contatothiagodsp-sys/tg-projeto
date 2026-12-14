@@ -78,7 +78,7 @@ public partial class HardwarePage : UserControl, ILazyPage
         NetExtra.BenchmarkDnsAsync,
         (p, sec) => NetExtra.SetDns(p, sec, s),
         () => NetExtra.RestoreDns(s),
-        () => s.Read(x => x.TweakBackup.ContainsKey("net.dns")),
+        () => NetExtra.HasDnsBackup(s),
         NetExtra.QosEnabled,
         on => NetExtra.SetQos(on, s),
         () => SensorMonitor.IsElevated);

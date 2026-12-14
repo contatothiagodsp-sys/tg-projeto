@@ -568,37 +568,42 @@ public class RecoveryCenterTests
         s.TweakBackup["net.dns"] = "Ethernet|1.1.1.1,1.0.0.1";
 
         // Caso 1: netsh retorna sucesso, mas releitura só mostra o primário (secundário não aplicou).
+        // A cópia legada inequívoca é migrada para a chave por ID/família e preservada enquanto a releitura falhar.
         store.ReadResult = (true, false, new[] { "1.1.1.1" });
         string err1 = NetExtra.RestoreDnsCore(s, store);
         Assert.NotEmpty(err1);
-        Assert.Equal("Ethernet|1.1.1.1,1.0.0.1", s.TweakBackup["net.dns"]);
+        Assert.False(s.TweakBackup.ContainsKey("net.dns"));
+        Assert.Equal("1.1.1.1,1.0.0.1", s.TweakBackup["net.dns.eth0.ipv4"]);
 
-        // Caso 2: releitura confirma lista completa -> remove net.dns.
+        // Caso 2: releitura confirma lista completa -> remove a chave.
         store.ReadResult = (true, false, new[] { "1.1.1.1", "1.0.0.1" });
         string err2 = NetExtra.RestoreDnsCore(s, store);
         Assert.Equal("", err2);
-        Assert.False(s.TweakBackup.ContainsKey("net.dns"));
+        Assert.False(s.TweakBackup.ContainsKey("net.dns.eth0.ipv4"));
 
-        // Caso 3: DHCP não confirmado (ainda estático ou adaptador ausente) -> conserva net.dns.
+        // Caso 3: DHCP não confirmado (ainda estático ou adaptador ausente) -> conserva a chave.
         s.TweakBackup["net.dns"] = "Ethernet|dhcp";
         store.ReadResult = (true, false, new[] { "8.8.8.8" });
         string err3 = NetExtra.RestoreDnsCore(s, store);
         Assert.NotEmpty(err3);
-        Assert.Equal("Ethernet|dhcp", s.TweakBackup["net.dns"]);
+        Assert.Equal("dhcp", s.TweakBackup["net.dns.eth0.ipv4"]);
 
         store.ReadResult = (true, true, Array.Empty<string>());
         string err4 = NetExtra.RestoreDnsCore(s, store);
         Assert.Equal("", err4);
-        Assert.False(s.TweakBackup.ContainsKey("net.dns"));
+        Assert.False(s.TweakBackup.ContainsKey("net.dns.eth0.ipv4"));
     }
 
     private sealed class FakeDnsStore : NetExtra.IDnsStore
     {
         public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadResult;
-        public string? SetDhcp(string nicName) => null;
-        public string? SetStatic(string nicName, IReadOnlyList<string> addresses) => null;
+        public NetExtra.DnsAdapter? GetActiveAdapter() => new("eth0", "Ethernet");
+        public IReadOnlyList<NetExtra.DnsAdapter> ListAdapters() => new[] { new NetExtra.DnsAdapter("eth0", "Ethernet") };
+        public bool SupportsFamily(string nicId, NetExtra.DnsFamily family) => family == NetExtra.DnsFamily.Ipv4;
+        public string? SetDhcp(string nicName, NetExtra.DnsFamily family) => null;
+        public string? SetStatic(string nicName, NetExtra.DnsFamily family, IReadOnlyList<string> addresses) => null;
         public void Flush() { }
-        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName) => ReadResult;
+        public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicId, NetExtra.DnsFamily family) => ReadResult;
     }
 
     [Fact]

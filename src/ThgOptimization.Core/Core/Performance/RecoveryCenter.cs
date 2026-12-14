@@ -35,7 +35,7 @@ public static class RecoveryCenter
         if (key.StartsWith("sec.sched.")) return null; // medição do agendador (TURBO): tem desfazer próprio na medição
         if (key.StartsWith("sec.") || key.StartsWith("guardian.")) return Shield;
         if (key.StartsWith("nv.")) return Nvidia;
-        if (key == "net.dns") return Dns;
+        if (key == NetExtra.LegacyDnsBackupKey || key.StartsWith("net.dns.", StringComparison.Ordinal)) return Dns;
         if (key.StartsWith("net.qos.", StringComparison.Ordinal)) return Qos;
         if (key.StartsWith("comp.")) return Competitive;
         if (key.StartsWith("clean.")) return Cleanup;
@@ -170,7 +170,7 @@ public static class RecoveryCenter
                 Displays => k.StartsWith("display.", StringComparison.Ordinal),
                 Shield => SecurityAudit.IsKnownBackupKey(k),
                 Nvidia => k.StartsWith("nv.", StringComparison.Ordinal),
-                Dns => k == "net.dns",
+                Dns => k == NetExtra.LegacyDnsBackupKey || NetExtra.IsKnownDnsBackupKey(k),
                 Qos => NetExtra.IsKnownQosBackupKey(k),
                 Oled => k is "oled.autohide" or "oled.screenoff",
                 _ => false,
