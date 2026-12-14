@@ -665,7 +665,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void Vram()
     {
-        if (VramRunning) { _vram?.Stop(); FinishVram("Parado pelo usuário."); return; }
+        if (VramRunning) { FinishVram("Parado pelo usuário."); return; }
         if (!Idle) return;
         var duration = VramDurations[Math.Clamp(VramDurationIndex, 0, VramDurations.Length - 1)];
         var vram = _svc.GpuWorker(new GpuWorkerRequest(GpuWorkerRequest.Vram, Seconds: (int)duration.TotalSeconds, Adapter: _svc.Sensors.GpuName(), VramPercent: 70));
@@ -679,10 +679,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
                 GpuWorkerClient? cur;
                 lock (_vramGate) cur = _vram;
                 if (cur != null && Now() > _vramUntil)
-                {
-                    cur.Stop();
                     FinishVram("O teste passou do tempo sem responder.");
-                }
             }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         }
         vram.Start();
@@ -715,6 +712,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
             _vramTimer = null;
         }
         timer?.Dispose();
+        if (stopped != null) v?.Stop();
         VramRunning = false;
         if (v == null) return;
         double checkedGb = v.VerifiedGb > 0 ? v.VerifiedGb : v.TestedGb;
