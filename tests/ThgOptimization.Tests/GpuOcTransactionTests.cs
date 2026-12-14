@@ -306,8 +306,7 @@ public class GpuOcTransactionTests
         vm.TargetIndex = 0; // CPU + RAM apenas
         vm.VerifyCommand.Execute(null);
         tester.InjectCpuError = true;
-        for (int i = 0; i < 200 && tester.Running; i++) await Task.Delay(20);
-        vm.Tick();
+        for (int i = 0; i < 200 && vm.VerifyRunning; i++) await Task.Delay(20);
 
         Assert.Equal(310_000u, gpu.Power);
         Assert.Equal(0, gpu.PowerWrites);
@@ -329,8 +328,7 @@ public class GpuOcTransactionTests
         vm.TargetIndex = 0; // CPU + RAM
         vm.VerifyCommand.Execute(null);
         tester.InjectCpuError = true;
-        for (int i = 0; i < 200 && tester.Running; i++) await Task.Delay(20);
-        vm.Tick();
+        for (int i = 0; i < 200 && vm.VerifyRunning; i++) await Task.Delay(20);
 
         Assert.Equal(310_000u, gpu.Power);
         Assert.Equal(0, gpu.PowerWrites);
@@ -363,8 +361,7 @@ public class GpuOcTransactionTests
         vm.TargetIndex = 2;
         vm.VerifyCommand.Execute(null);
         tester.InjectCpuError = true;
-        for (int i = 0; i < 200 && tester.Running; i++) await Task.Delay(20);
-        vm.Tick();
+        for (int i = 0; i < 200 && vm.VerifyRunning; i++) await Task.Delay(20);
 
         Assert.Contains("Falha ao reverter ajuste da GPU", vm.VerdictText);
         Assert.Equal(2300u, settings.OcAppliedCapMhz);
@@ -376,8 +373,7 @@ public class GpuOcTransactionTests
         vm2.TargetIndex = 2;
         vm2.VerifyCommand.Execute(null);
         tester2.InjectCpuError = true;
-        for (int i = 0; i < 200 && tester2.Running; i++) await Task.Delay(20);
-        vm2.Tick();
+        for (int i = 0; i < 200 && vm2.VerifyRunning; i++) await Task.Delay(20);
 
         Assert.Equal(250_000u, gpu.Power);
         Assert.Null(gpu.Cap);
