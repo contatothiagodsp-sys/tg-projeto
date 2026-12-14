@@ -31,7 +31,9 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         PanelStress.DataContext = _stressVm;
         PanelBench.DataContext = _benchVm;
         PanelDiag.DataContext = _diagVm;
-        _ocVm = new OcViewModel(ctx.Settings, ctx.Settings.Save, OcFor(ctx, MainGpu(ctx), StressSensors.From(ctx.Monitor, MainGpuName)));
+        var ocSensors = StressSensors.From(ctx.Monitor, MainGpuName);
+        _ocVm = new OcViewModel(ctx.Settings, ctx.Settings.Save,
+            ctx.OcServicesFactory?.Invoke(ctx, MainGpu(ctx), ocSensors) ?? OcFor(ctx, MainGpu(ctx), ocSensors));
         PanelOc.DataContext = _ocVm;
     }
 
@@ -74,7 +76,8 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         },
         Sensors: sensors,
         NewStress: () => new StressTester(),
-        SetGpuBeta: on => Core.Oc.OcGate.GpuBetaOptIn = on);
+        SetGpuBeta: on => Core.Oc.OcGate.GpuBetaOptIn = on,
+        TimeProvider: ctx.TimeProvider);
 #pragma warning restore THGOC001
     internal StressViewModel? Stress => _stressVm;
     internal BenchViewModel? Bench => _benchVm;

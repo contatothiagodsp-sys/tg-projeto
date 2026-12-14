@@ -50,7 +50,7 @@ public class Fase3Tests
         public bool BetaSet;
         public bool Admin = true, AcceptRisk = true;
         public int Confirms, Arms, Disarms, Saves;
-        public DateTime Clock = new(2026, 12, 10, 12, 0, 0);
+        public readonly TestTimeProvider Time = new();
 
         public OcServices Services(bool nvidia = true) => new(
             () => nvidia ? Gpu : null, () => Offset, nvidia ? "NVIDIA GeForce RTX 4070" : "AMD Radeon RX 9070 XT", nvidia ? "NVIDIA" : "AMD", "AMD Ryzen 7 7800X3D",
@@ -59,10 +59,11 @@ public class Fase3Tests
             () => new HardwareErrors(0, 0, null, null), () => ("Gigabyte Technology Co., Ltd.", "B650 AORUS ELITE AX"),
             () => new OcBackends(false, false, false, false, false),
             r => new GpuWorkerClient(r), () => (null, null),
-            new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""), () => new StressTester(), on => BetaSet = on);
+            new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""), () => new StressTester(), on => BetaSet = on,
+            TimeProvider: Time);
 
         public OcViewModel Vm(AppSettings s, bool nvidia = true) =>
-            new(s, () => Saves++, Services(nvidia)) { Now = () => Clock, Wait = _ => { } };
+            new(s, () => Saves++, Services(nvidia)) { Wait = _ => { } };
     }
 
     [Fact]
@@ -104,9 +105,9 @@ public class Fase3Tests
         Assert.Equal(1, e.Arms);
         Assert.Equal(OcViewModel.KeepSeconds, vm.KeepCountdown);
 
-        // Sem resposta: o relógio passa do prazo e o ajuste anterior volta.
-        e.Clock = e.Clock.AddSeconds(OcViewModel.KeepSeconds + 1);
-        vm.Tick();
+        // Sem resposta: o relógio virtual passa do prazo sem precisar de Tick() e o ajuste anterior volta.
+        e.Time.Advance(TimeSpan.FromSeconds(OcViewModel.KeepSeconds + 1));
+        await vm.PendingRevertTask.WaitAsync(TimeSpan.FromSeconds(5));
         for (int i = 0; i < 100 && !(vm.Idle && e.Gpu.Power == 250_000); i++) await Task.Delay(20);
         Assert.Equal(250_000u, e.Gpu.Power);
         Assert.Null(e.Gpu.Cap);
@@ -121,6 +122,71 @@ public class Fase3Tests
         vm.KeepCommand.Execute(null);
         Assert.False(vm.KeepVisible);
         Assert.Equal(300_000u, e.Gpu.Power);
+    }
+
+    [Fact]
+    public async Task L001_sair_aos_19s_sem_confirmar_desfaz_ajuste_pendente_no_dispose()
+    {
+        var e = new Env();
+        var s = new AppSettings();
+        var vm = e.Vm(s);
+        vm.PowerW = 300;
+        vm.CapIndex = 2;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(300_000u, e.Gpu.Power);
+        Assert.True(vm.KeepVisible);
+
+        e.Time.Advance(TimeSpan.FromSeconds(19));
+        Assert.Equal(1, vm.KeepCountdown);
+        vm.Dispose();
+
+        Assert.Equal(250_000u, e.Gpu.Power);
+        Assert.Null(e.Gpu.Cap);
+
+        // Avançar depois do Dispose não dispara segunda reversão.
+        int writesBefore = e.Gpu.Resets;
+        e.Time.Advance(TimeSpan.FromSeconds(10));
+        await vm.PendingRevertTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(writesBefore, e.Gpu.Resets);
+    }
+
+    [Fact]
+    public async Task L001_confirmar_expirar_e_dispose_sao_serializados_com_no_maximo_uma_reversao()
+    {
+        var time = new TestTimeProvider();
+        int reverts = 0;
+        using var entered = new ManualResetEventSlim(false);
+        using var hold = new ManualResetEventSlim(false);
+        var session = new OcConfirmationSession(
+            time,
+            async _ =>
+            {
+                entered.Set();
+                await Task.Run(() => hold.Wait(TimeSpan.FromSeconds(5)));
+                Interlocked.Increment(ref reverts);
+                return true;
+            },
+            _ => { });
+
+        session.Arm(250_000, null, TimeSpan.FromSeconds(OcViewModel.KeepSeconds));
+        time.Advance(TimeSpan.FromSeconds(OcViewModel.KeepSeconds));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Enquanto a reversão por expiração está em andamento, Confirm, RevertAsync e Dispose esperam serializados e não disparam segunda volta.
+        var manualRevert = Task.Run(() => session.RevertAsync());
+        var confirm = Task.Run(() => session.Confirm());
+        var dispose = Task.Run(() => session.Dispose());
+        await Task.Delay(40);
+        Assert.False(confirm.IsCompleted);
+        Assert.False(dispose.IsCompleted);
+
+        hold.Set();
+        await Task.WhenAll(session.PendingRevertTask, manualRevert, confirm, dispose).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, Volatile.Read(ref reverts));
+        Assert.False(await confirm);
+        Assert.False(await manualRevert);
+        Assert.False(session.HasPending);
     }
 
     [Fact]

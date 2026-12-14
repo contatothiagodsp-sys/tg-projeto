@@ -8,6 +8,9 @@ using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LibreHardwareMonitor.Hardware;
+using Microsoft.Extensions.DependencyInjection;
+using ThgOptimization.Core.Benchmark;
+using ThgOptimization.Core.Oc;
 using ThgOptimization.Services;
 using ThgOptimization.ViewModels;
 using ThgOptimization.Views;
@@ -764,6 +767,123 @@ public sealed class AvaloniaUiTests
         finally
         {
             dialog.Close();
+        }
+    }
+
+    private sealed class FakeOcGpu : IGpuTuningInfo
+    {
+        public uint Power = 250_000;
+        public uint Default = 250_000;
+        public uint? Cap;
+        public int PowerWritesToDefault;
+        public int Resets;
+
+        public (uint Min, uint Max)? PowerConstraintsMw() => (150_000, 350_000);
+        public uint? PowerDefaultMw() => Default;
+        public uint? MaxClockMhz() => 2800;
+        public double? TempC() => 55;
+        public uint? PowerLimitMw() => Power;
+        public int SetPowerLimitMw(uint mw)
+        {
+            Power = mw;
+            if (mw == Default) PowerWritesToDefault++;
+            return 0;
+        }
+        public uint? ClockMhz() => Cap is uint c ? Math.Min(c, 1500) : 1500u;
+        public int LockClocks(uint minMhz, uint maxMhz) { Cap = maxMhz; return 0; }
+        public int ResetClocks() { Resets++; Cap = null; return 0; }
+    }
+
+    private static (MainWindow Win, BenchPage Bench, FakeOcGpu Gpu, TestTimeProvider Time) CreateWindowWithFakeOc()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FakeOcGpu();
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(time);
+        services.AddSingleton<Func<AppSessionContext, GpuInfo?, StressSensors, OcServices>>(_ => (ctx, _, sensors) => new OcServices(
+            Nvidia: () => gpu,
+            OffsetProvider: () => null,
+            GpuName: "NVIDIA GeForce RTX 4070 (Sim)",
+            GpuVendor: "NVIDIA",
+            CpuName: "AMD Ryzen 7 7800X3D",
+            Confirm: (_, _, _, _) => Task.FromResult(true),
+            IsAdmin: () => true,
+            ArmWatchdog: () => { },
+            DisarmWatchdog: () => { },
+            RecentErrors: () => new HardwareErrors(0, 0, null, null),
+            Motherboard: () => ("ASUS", "B650"),
+            Backends: () => new OcBackends(false, false, false, false, false),
+            GpuWorker: r => new GpuWorkerClient(r),
+            Whea: () => (null, null),
+            Sensors: sensors,
+            NewStress: () => new StressTester(),
+            SetGpuBeta: _ => { },
+            TimeProvider: ctx.TimeProvider));
+
+        var monitor = new SensorMonitor();
+        var win = new MainWindow(new AppSettings(), monitor, null, services.BuildServiceProvider());
+        win.NavigateTo("Bench");
+        var bench = Assert.IsType<BenchPage>(win.PageHost.Content);
+        return (win, bench, gpu, time);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("navigate")]
+    [InlineData("minimize")]
+    [InlineData("exit19")]
+    [InlineData("notick21")]
+    public async Task L001_oc_confirmation_reverts_exactly_once_without_page_tick(string scenario)
+    {
+        var (win, bench, gpu, time) = CreateWindowWithFakeOc();
+        var vm = bench.Oc!;
+        try
+        {
+            vm.PowerW = 310;
+            vm.CapIndex = 2;
+            await vm.ApplyCommand.ExecuteAsync(null);
+            Assert.Equal(310_000u, gpu.Power);
+            Assert.Equal(2300u, gpu.Cap);
+            Assert.Equal(0, gpu.PowerWritesToDefault);
+
+            switch (scenario)
+            {
+                case "navigate":
+                    win.NavigateTo("Dash");
+                    time.Advance(TimeSpan.FromSeconds(21));
+                    await vm.PendingRevertTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    break;
+                case "minimize":
+                    win.WindowState = WindowState.Minimized;
+                    time.Advance(TimeSpan.FromSeconds(21));
+                    await vm.PendingRevertTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    break;
+                case "exit19":
+                    time.Advance(TimeSpan.FromSeconds(19));
+                    Assert.Equal(0, gpu.PowerWritesToDefault);
+                    win.ExitApp();
+                    break;
+                case "notick21":
+                    time.Advance(TimeSpan.FromSeconds(21));
+                    await vm.PendingRevertTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    break;
+            }
+
+            Assert.Equal(250_000u, gpu.Power);
+            Assert.Null(gpu.Cap);
+            Assert.Equal(1, gpu.PowerWritesToDefault);
+            Assert.False(vm.KeepVisible);
+
+            // Chamar Tick/Keep/Revert/ExitApp/avançar relógio depois não gera segunda volta.
+            vm.Tick();
+            vm.KeepCommand.Execute(null);
+            await vm.RevertCommand.ExecuteAsync(null);
+            time.Advance(TimeSpan.FromSeconds(30));
+            win.ExitApp();
+            Assert.Equal(1, gpu.PowerWritesToDefault);
+        }
+        finally
+        {
+            win.ExitApp();
         }
     }
 }

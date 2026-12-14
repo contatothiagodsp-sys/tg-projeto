@@ -100,6 +100,8 @@ public partial class MainWindow : Window
             ResetHotkey = ResetHotkey,
             DisableHotkey = DisableHotkey,
             SuspendHotkeys = suspend => { if (suspend) UnregisterAllHotkeys(); else RegisterAllHotkeys(); },
+            TimeProvider = services?.GetService<TimeProvider>() ?? TimeProvider.System,
+            OcServicesFactory = services?.GetService<Func<AppSessionContext, GpuInfo?, StressSensors, OcServices>>(),
         };
         _ctx.Fans = new FanService(settings, monitor, (t, m) => ShowToast(t, m));
         _ctx.Lcd = new LcdService(settings, monitor, () => _ctx.GameMode?.Active == true, () => IsActive);

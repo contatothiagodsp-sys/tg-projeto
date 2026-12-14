@@ -40,6 +40,9 @@ public sealed class AppSessionContext
     public event Action? DevicesChanged;
     internal void NotifyDevicesChanged() => DevicesChanged?.Invoke();
 
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+    internal Func<AppSessionContext, GpuInfo?, ViewModels.StressSensors, ViewModels.OcServices>? OcServicesFactory { get; init; }
+
     public required Func<string, string, string, string?, Task<bool>> ConfirmAsync { get; init; }
     public required Func<string, string, Task> InfoAsync { get; init; }
     public required Action<string, string> Toast { get; init; }

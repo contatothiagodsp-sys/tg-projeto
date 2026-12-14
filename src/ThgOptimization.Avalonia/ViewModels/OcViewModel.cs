@@ -24,7 +24,8 @@ public sealed record OcServices(
     Func<(Func<int>? Count, IDisposable? Handle)> Whea,
     StressSensors Sensors,
     Func<StressTester> NewStress,
-    Action<bool> SetGpuBeta);
+    Action<bool> SetGpuBeta,
+    TimeProvider? TimeProvider = null);
 
 /// <summary>
 /// Aba Overclock: limite de energia e teto de clock da GPU NVIDIA (NVML, tudo ou nada, volta ao padrão ao reiniciar), com aviso de
@@ -45,10 +46,10 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private readonly Action _save;
     private readonly OcServices _svc;
     private readonly IGpuTuningInfo? _gpu;
+    private readonly TimeProvider _time;
+    private readonly OcConfirmationSession _confirmSession;
     private List<(string Label, uint? Cap)> _caps = new();
     private uint? _currentCap;
-    private DateTime? _keepDeadline;
-    private (uint Mw, uint? Cap)? _beforeApply;
     private StressTester? _stress;
     private IDisposable? _wheaHandle;
     private bool _verifying, _verifyStoppedByUser;
@@ -60,7 +61,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private IDisposable? _offsetWhea;
 
     /// <summary>Só nos testes: relógio controlado.</summary>
-    internal Func<DateTime> Now { get; init; } = () => DateTime.Now;
+    internal Func<DateTime> Now { get; init; }
     /// <summary>Só nos testes: a conferência do clock não espera.</summary>
     internal Action<TimeSpan>? Wait { get; init; }
 
@@ -99,7 +100,9 @@ public partial class OcViewModel : ObservableObject, IDisposable
     public bool HasNvidia => _gpu != null;
     public bool HasOffset => _offset != null;
     public bool Idle => !Busy && !VerifyRunning && !VramRunning;
-    public bool KeepVisible => KeepCountdown > 0;
+    public bool HasPendingRevert => _confirmSession.HasPending;
+    public bool KeepVisible => KeepCountdown > 0 || HasPendingRevert;
+    internal Task PendingRevertTask => _confirmSession.PendingRevertTask;
     public bool OffsetConfirmVisible => OffsetPending;
     public string PowerText => $"{PowerW:0} W";
     public string VerifyButtonText => VerifyRunning ? "Cancelar verificação" : "Iniciar verificação";
@@ -161,6 +164,18 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _settings = settings;
         _save = save;
         _svc = services;
+        _time = services.TimeProvider ?? TimeProvider.System;
+        Now = () => _time.GetLocalNow().DateTime;
+        _confirmSession = new OcConfirmationSession(
+            _time,
+            RevertPendingCoreAsync,
+            left => KeepCountdown = left,
+            () => ResultText = "Sem confirmação: voltando ao ajuste anterior…",
+            () =>
+            {
+                OnPropertyChanged(nameof(HasPendingRevert));
+                OnPropertyChanged(nameof(KeepVisible));
+            });
         _gpu = Safe(services.Nvidia);
         _offset = Safe(services.OffsetProvider);
         _currentCap = OcClockState.RestoredCap(settings.OcAppliedCapMhz, settings.OcAppliedCapAtUtc, BootTimeUtc());
@@ -269,16 +284,16 @@ public partial class OcViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Tudo ou nada (GpuOcTransaction). "Aplicado" só depois de ler de volta.</summary>
-    private async Task ApplyAsync(uint mw, uint? cap, bool askToKeep)
+    private async Task<bool> ApplyAsync(uint mw, uint? cap, bool askToKeep)
     {
-        if (_gpu == null) return;
+        if (_gpu == null) return false;
         Busy = true;
         uint? previousCap = _currentCap;
         uint? previousMw = _gpu.PowerLimitMw();
         _svc.ArmWatchdog(); // se o PC travar nos próximos 30 min, o perfil não é reaplicado sozinho
         try
         {
-            var outcome = await Task.Run(() => GpuOcTransaction.Apply(_gpu, mw, cap, previousCap, Wait));
+            var outcome = await Task.Run(() => GpuOcTransaction.Apply(_gpu, mw, cap, previousCap, Wait)).ConfigureAwait(false);
             if (outcome.Applied)
             {
                 SetCap(cap);
@@ -286,23 +301,24 @@ public partial class OcViewModel : ObservableObject, IDisposable
                 ResultText = outcome.Message;
                 if (askToKeep && previousMw is uint pm)
                 {
-                    _beforeApply = (pm, previousCap);
-                    _keepDeadline = Now() + TimeSpan.FromSeconds(KeepSeconds);
-                    KeepCountdown = KeepSeconds;
+                    _confirmSession.Arm(pm, previousCap, TimeSpan.FromSeconds(KeepSeconds));
                     ResultText += $" Manter? Sem resposta em {KeepSeconds} s, volta ao anterior.";
                 }
+                return true;
             }
             else
             {
                 if (outcome.Restored) _svc.DisarmWatchdog(); // nada ficou valendo
                 Infrastructure.AppLog.Error("oc", outcome.Message);
                 ResultText = outcome.Message;
+                return false;
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Infrastructure.AppLog.Error("oc", ex);
             ResultText = "Erro ao aplicar: " + ex.Message;
+            return false;
         }
         finally
         {
@@ -321,24 +337,20 @@ public partial class OcViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void Keep()
     {
-        if (_keepDeadline == null) return;
-        _keepDeadline = null;
-        _beforeApply = null;
-        KeepCountdown = 0;
+        if (!_confirmSession.Confirm()) return;
         ResultText = "Ajuste mantido. Rode o verificador para confirmar a estabilidade.";
     }
 
     [RelayCommand]
-    private async Task Revert()
+    private Task Revert() => _confirmSession.RevertAsync();
+
+    private async Task<bool> RevertPendingCoreAsync(OcPendingAdjustment before)
     {
-        if (_beforeApply is not { } before) return;
-        _keepDeadline = null;
-        _beforeApply = null;
-        KeepCountdown = 0;
-        PowerW = Math.Clamp(before.Mw / 1000.0, PowerMinW, PowerMaxW);
-        CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), before.Cap));
-        await ApplyAsync(before.Mw, before.Cap, askToKeep: false);
+        PowerW = Math.Clamp(before.PreviousPowerMw / 1000.0, PowerMinW, PowerMaxW);
+        CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), before.PreviousCapMhz));
+        bool ok = await ApplyAsync(before.PreviousPowerMw, before.PreviousCapMhz, askToKeep: false).ConfigureAwait(false);
         ResultText = "Voltou ao ajuste anterior. " + ResultText;
+        return ok;
     }
 
     [RelayCommand]
@@ -351,10 +363,11 @@ public partial class OcViewModel : ObservableObject, IDisposable
         if (_gpu.PowerDefaultMw() is uint def) PowerW = Math.Clamp(def / 1000.0, PowerMinW, PowerMaxW);
         CapIndex = 0;
         var (complete, message) = OcWatchdog.DescribeReset(power, clock, Nvml.Explain);
-        if (complete) _svc.DisarmWatchdog(); // parcial: o aviso fica, porque parte do ajuste continua valendo
-        _keepDeadline = null;
-        _beforeApply = null;
-        KeepCountdown = 0;
+        if (complete)
+        {
+            _svc.DisarmWatchdog(); // parcial: o aviso fica, porque parte do ajuste continua valendo
+            _confirmSession.Clear();
+        }
         ResultText = message;
         UpdateState();
     }
@@ -427,12 +440,6 @@ public partial class OcViewModel : ObservableObject, IDisposable
 
     public void Tick()
     {
-        if (_keepDeadline is DateTime until)
-        {
-            int left = (int)Math.Ceiling((until - Now()).TotalSeconds);
-            if (left <= 0) { _ = Revert(); ResultText = "Sem confirmação: voltando ao ajuste anterior…"; }
-            else KeepCountdown = left;
-        }
         if (_verifying) TickVerify();
         if (VramRunning) TickVram();
     }
@@ -603,6 +610,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _offsetWatch?.Dispose();
         _offsetWhea?.Dispose();
         _wheaHandle?.Dispose();
+        _confirmSession.Dispose();
         GC.SuppressFinalize(this);
     }
 }
