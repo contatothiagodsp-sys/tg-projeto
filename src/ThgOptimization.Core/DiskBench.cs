@@ -1,6 +1,10 @@
 ﻿using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using ThgOptimization.Infrastructure;
+using Windows.Win32;
+using Windows.Win32.Storage.FileSystem;
 
 namespace ThgOptimization;
 
@@ -20,6 +24,8 @@ public sealed record DiskBenchResult(string Drive, long FileMb, double SeqReadMB
 public static class DiskBench
 {
     private const int FILE_FLAG_NO_BUFFERING = 0x20000000;
+    private const uint FILE_LIST_DIRECTORY = 0x0001, FILE_READ_ATTRIBUTES = 0x0080, SYNCHRONIZE = 0x00100000;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
     private const int Block = 1 << 20;     // 1 MB (sequencial)
     private const int Small = 4096;        // 4 KB (aleatório)
     private const double RandomSeconds = 4;
@@ -56,59 +62,136 @@ public static class DiskBench
 
         string dir = Path.Combine(driveRoot, "tHgOptimizationBench");
         string path = Path.Combine(dir, "bench.tmp");
-        Directory.CreateDirectory(dir);
+        var (dirLock, h, expectedFinal) = OpenVerifiedBenchFile(
+            dir,
+            "bench.tmp",
+            fileBytes,
+            FileOptions.WriteThrough | FileOptions.Asynchronous | (FileOptions)FILE_FLAG_NO_BUFFERING);
 
         void* seqMem = NativeMemory.AlignedAlloc((nuint)Block, 4096);
         try
         {
-            var seq = new Span<byte>(seqMem, Block);
-            new Random(42).NextBytes(seq); // dados incompressíveis (não deixam o controlador "trapacear")
-
-            using var h = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite,
-                                          FileOptions.WriteThrough | FileOptions.Asynchronous | (FileOptions)FILE_FLAG_NO_BUFFERING, fileBytes);
-
-            // ---------- Sequencial: escrita ----------
-            var sw = Stopwatch.StartNew();
-            for (long off = 0; off < fileBytes; off += Block)
+            using (dirLock)
+            using (h)
             {
-                ct.ThrowIfCancellationRequested();
-                RandomAccess.Write(h, seq, off);
-                progress("Escrita sequencial (1 MB)", 0.00 + 0.25 * off / fileBytes);
+                var seq = new Span<byte>(seqMem, Block);
+                new Random(42).NextBytes(seq); // dados incompressíveis (não deixam o controlador "trapacear")
+
+                // ---------- Sequencial: escrita ----------
+                var sw = Stopwatch.StartNew();
+                for (long off = 0; off < fileBytes; off += Block)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    RandomAccess.Write(h, seq, off);
+                    progress("Escrita sequencial (1 MB)", 0.00 + 0.25 * off / fileBytes);
+                }
+                double seqWrite = fileMb / sw.Elapsed.TotalSeconds;
+
+                // ---------- Sequencial: leitura ----------
+                sw.Restart();
+                for (long off = 0; off < fileBytes; off += Block)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    RandomAccess.Read(h, seq, off);
+                    progress("Leitura sequencial (1 MB)", 0.25 + 0.25 * off / fileBytes);
+                }
+                double seqRead = fileMb / sw.Elapsed.TotalSeconds;
+
+                long slots = fileBytes / Small;
+
+                // ---------- 4 KB aleatório, 1 requisição por vez: leitura ----------
+                var small = new Span<byte>(seqMem, Small);
+                double readIops = RandomLoop(h, small, slots, write: false, progress, "Leitura 4 KB aleatória (1 por vez)", 0.50, 0.15, ct, out double readLat);
+
+                // ---------- 4 KB aleatório, 1 requisição por vez: escrita ----------
+                double writeIops = RandomLoop(h, small, slots, write: true, progress, "Escrita 4 KB aleatória (1 por vez)", 0.65, 0.15, ct, out double writeLat);
+
+                // ---------- 4 KB aleatório, 8 requisições em paralelo: leitura ----------
+                progress("Leitura 4 KB aleatória (8 em paralelo)", 0.80);
+                double q8 = ParallelRead(path, expectedFinal, slots, 8, ct, progress);
+
+                progress("Concluído", 1.0);
+                return new DiskBenchResult(driveRoot.TrimEnd('\\'), fileMb, seqRead, seqWrite, readIops, writeIops, readLat, writeLat, q8);
             }
-            double seqWrite = fileMb / sw.Elapsed.TotalSeconds;
-
-            // ---------- Sequencial: leitura ----------
-            sw.Restart();
-            for (long off = 0; off < fileBytes; off += Block)
-            {
-                ct.ThrowIfCancellationRequested();
-                RandomAccess.Read(h, seq, off);
-                progress("Leitura sequencial (1 MB)", 0.25 + 0.25 * off / fileBytes);
-            }
-            double seqRead = fileMb / sw.Elapsed.TotalSeconds;
-
-            long slots = fileBytes / Small;
-
-            // ---------- 4 KB aleatório, 1 requisição por vez: leitura ----------
-            var small = new Span<byte>(seqMem, Small);
-            double readIops = RandomLoop(h, small, slots, write: false, progress, "Leitura 4 KB aleatória (1 por vez)", 0.50, 0.15, ct, out double readLat);
-
-            // ---------- 4 KB aleatório, 1 requisição por vez: escrita ----------
-            double writeIops = RandomLoop(h, small, slots, write: true, progress, "Escrita 4 KB aleatória (1 por vez)", 0.65, 0.15, ct, out double writeLat);
-
-            // ---------- 4 KB aleatório, 8 requisições em paralelo: leitura ----------
-            progress("Leitura 4 KB aleatória (8 em paralelo)", 0.80);
-            double q8 = ParallelRead(path, slots, 8, ct, progress);
-
-            progress("Concluído", 1.0);
-            return new DiskBenchResult(driveRoot.TrimEnd('\\'), fileMb, seqRead, seqWrite, readIops, writeIops, readLat, writeLat, q8);
         }
         finally
         {
             NativeMemory.AlignedFree(seqMem);
-            try { File.Delete(path); } catch { }
-            try { Directory.Delete(dir); } catch { }
+            try { if (!DduCleaner.PassesThroughReparse(path)) File.Delete(path); } catch { }
+            try { if (!DduCleaner.PassesThroughReparse(dir)) Directory.Delete(dir); } catch { }
         }
+    }
+
+    internal static unsafe (SafeFileHandle DirLock, SafeFileHandle FileHandle, string ExpectedFinalPath) OpenVerifiedBenchFile(
+        string dir,
+        string fileName,
+        long preallocationBytes,
+        FileOptions options)
+    {
+        if ((Directory.Exists(dir) || File.Exists(dir)) && DduCleaner.PassesThroughReparse(dir))
+            throw new UnauthorizedAccessException($"A pasta de benchmark {dir} atravessa um atalho/reparse point e foi recusada.");
+        string? parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(dir));
+        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) && DduCleaner.PassesThroughReparse(parent))
+            throw new UnauthorizedAccessException($"O caminho da pasta de benchmark {dir} atravessa um atalho/reparse point e foi recusada.");
+
+        Directory.CreateDirectory(dir);
+
+        // Trava a pasta sem FILE_SHARE_DELETE para impedir troca por junção entre a checagem e a abertura do bench.tmp.
+        SafeFileHandle dirLock = PInvoke.CreateFile(
+            dir,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_MODE.FILE_SHARE_READ | FILE_SHARE_MODE.FILE_SHARE_WRITE,
+            null,
+            FILE_CREATION_DISPOSITION.OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES.FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAGS_AND_ATTRIBUTES.FILE_FLAG_OPEN_REPARSE_POINT,
+            null);
+        if (dirLock.IsInvalid)
+        {
+            dirLock.Dispose();
+            throw new UnauthorizedAccessException($"Não foi possível abrir a pasta de benchmark {dir} com segurança.");
+        }
+
+        try
+        {
+            uint* buf = stackalloc uint[2];
+            if (!PInvoke.GetFileInformationByHandleEx(dirLock, FILE_INFO_BY_HANDLE_CLASS.FileAttributeTagInfo, new Span<byte>(buf, 8)))
+                throw new UnauthorizedAccessException($"Não foi possível ler os atributos da pasta de benchmark {dir}.");
+            if ((buf[0] & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (buf[0] & FILE_ATTRIBUTE_DIRECTORY) == 0)
+                throw new UnauthorizedAccessException($"A pasta de benchmark {dir} é um atalho/reparse point e foi recusada.");
+
+            string? dirFinal = SafeDelete.FinalPath(dirLock);
+            if (dirFinal == null)
+                throw new UnauthorizedAccessException($"Não foi possível confirmar o caminho final da pasta de benchmark {dir}.");
+
+            string path = Path.Combine(dir, fileName);
+            if (File.Exists(path) && new FileInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new UnauthorizedAccessException($"O arquivo de benchmark {path} é um atalho/reparse point e foi recusado.");
+
+            string expectedFinal = Path.Combine(dirFinal, fileName);
+            SafeFileHandle h = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite, options, preallocationBytes);
+            try
+            {
+                if (!VerifyHandleMatchesExpectedPath(h, expectedFinal))
+                    throw new UnauthorizedAccessException($"O arquivo de benchmark aberto não corresponde ao caminho esperado ({expectedFinal}).");
+                return (dirLock, h, expectedFinal);
+            }
+            catch
+            {
+                h.Dispose();
+                throw;
+            }
+        }
+        catch
+        {
+            dirLock.Dispose();
+            throw;
+        }
+    }
+
+    internal static bool VerifyHandleMatchesExpectedPath(SafeFileHandle handle, string expectedFinalPath)
+    {
+        string? actualFinal = SafeDelete.FinalPath(handle);
+        return actualFinal != null && string.Equals(actualFinal, expectedFinalPath, StringComparison.OrdinalIgnoreCase);
     }
 
     private static double RandomLoop(Microsoft.Win32.SafeHandles.SafeFileHandle h, Span<byte> buf, long slots, bool write,
@@ -135,7 +218,7 @@ public static class DiskBench
         return ops / secs;
     }
 
-    private static unsafe double ParallelRead(string path, long slots, int threads,
+    private static unsafe double ParallelRead(string path, string expectedFinalPath, long slots, int threads,
                                               CancellationToken ct, Action<string, double> progress)
     {
         long total = 0;
@@ -148,6 +231,8 @@ public static class DiskBench
             {
                 using var th = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
                                                FileOptions.Asynchronous | (FileOptions)FILE_FLAG_NO_BUFFERING);
+                if (!VerifyHandleMatchesExpectedPath(th, expectedFinalPath))
+                    throw new UnauthorizedAccessException("O arquivo de benchmark aberto em paralelo não corresponde ao caminho esperado.");
                 void* mem = NativeMemory.AlignedAlloc((nuint)Small, 4096);
                 try
                 {
