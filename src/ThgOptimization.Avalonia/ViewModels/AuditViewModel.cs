@@ -21,7 +21,7 @@ public sealed partial class CheckRow : ObservableObject
     {
         Check = check;
         _owner = owner;
-        HasFix = canFix && check.AutoFix != null && check.IsProblem;
+        HasFix = canFix && (check.AutoFix != null || check.ConfirmAutoFix != null) && check.IsProblem;
         FixText = string.IsNullOrEmpty(check.FixLabel) ? "Corrigir" : check.FixLabel;
     }
 
@@ -115,19 +115,38 @@ public sealed partial class AuditViewModel : ObservableObject
 
     internal async Task FixOneAsync(CheckRow row)
     {
-        if (row.Check.AutoFix is not { } fix) return;
+        var confirmFix = row.Check.ConfirmAutoFix;
+        var fix = row.Check.AutoFix;
+        if (confirmFix == null && fix == null) return;
+
         row.FixEnabled = false;
         bool succeeded = false;
         string err = "";
         try
         {
-            err = await Task.Run(() =>
+            if (confirmFix != null)
             {
-                string e = fix(_svc.Settings);
-                _svc.Save();
-                return e;
-            });
-            succeeded = string.IsNullOrEmpty(err);
+                var (ok, message) = await confirmFix(
+                    _svc.Settings,
+                    seconds => _svc.Confirm(
+                        "Manter a nova taxa?",
+                        $"O monitor está na taxa máxima. A imagem está normal? Sem resposta em {seconds} s, volta à taxa anterior.",
+                        "Manter",
+                        "Voltar"));
+                if (ok) _svc.Save();
+                succeeded = ok;
+                err = message;
+            }
+            else
+            {
+                err = await Task.Run(() =>
+                {
+                    string e = fix!(_svc.Settings);
+                    _svc.Save();
+                    return e;
+                });
+                succeeded = string.IsNullOrEmpty(err);
+            }
         }
         catch (Exception ex)
         {

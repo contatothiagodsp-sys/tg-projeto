@@ -32,6 +32,8 @@ public sealed class GamerCheck : INotifyPropertyChanged
     public string? FixTarget { get; set; }
     /// <summary>Correção automática: devolve "" quando deu certo, ou o motivo da falha.</summary>
     internal Func<AppSettings, string>? AutoFix { get; set; }
+    /// <summary>Correção interativa (ex.: prévia de 15 s de monitor com confirmação visual). Nunca roda em lote silencioso.</summary>
+    internal Func<AppSettings, Func<int, Task<bool>>, Task<(bool Ok, string Message)>>? ConfirmAutoFix { get; set; }
     /// <summary>Por que o TURBO não aplica este item sozinho (notebook, CPU X3D…). Vazio = aplica.</summary>
     public string TurboSkip { get; set; } = "";
     public bool NeedsRestart { get; init; }
@@ -442,7 +444,9 @@ public static class GamerAudit
 
     // ================================================================== monitor e vídeo
 
-    private static GamerCheck CheckRefresh(DisplayState d)
+    internal static GamerCheck CheckRefresh(
+        DisplayState d,
+        Func<string, int, int, AppSettings, Func<int, Task<bool>>, Task<(bool Ok, string Message)>>? applyWithConfirm = null)
     {
         var c = new GamerCheck
         {
@@ -451,11 +455,14 @@ public static class GamerAudit
         };
         if (d.BelowMax)
         {
+            var apply = applyWithConfirm ?? ((dev, newHz, prevHz, s, confirm) =>
+                DisplayTuner.ApplyWithConfirmAsync(dev, newHz, prevHz, s, confirm));
             c.Level = CheckLevel.Bad;
             c.Advice = $"O monitor está mostrando só {d.CurrentHz} quadros por segundo, mesmo que o jogo rode a mais. Em {d.MaxHz} Hz a imagem fica " +
                        "muito mais fluida e a latência cai. É um dos erros mais comuns em PC gamer novo.";
             c.Fix = FixKind.Auto; c.FixLabel = $"MUDAR PARA {d.MaxHz} Hz";
-            c.AutoFix = s => DisplayTuner.SetMaxRefresh(d, s);
+            c.TurboSkip = "Mudança permanente de monitor pede prévia de 15 s com confirmação visual; aplique individualmente.";
+            c.ConfirmAutoFix = (s, confirm) => apply(d.Device, d.MaxHz, d.CurrentHz, s, confirm);
         }
         else
         {

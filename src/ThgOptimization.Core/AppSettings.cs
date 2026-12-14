@@ -182,6 +182,8 @@ public sealed class AppSettings
     /// <summary>Plano e modo de energia de antes do Modo Jogo: voltam na próxima abertura se o tHg fechar no meio do jogo.</summary>
     public string? GameModePrevScheme { get; set; }
     public string? GameModePrevOverlay { get; set; }
+    /// <summary>Taxa de atualização (Hz) anterior por monitor alterada temporariamente na sessão do Modo Jogo.</summary>
+    public Dictionary<string, int> GameModePrevRefresh { get; set; } = new();
     /// <summary>Rebaixa programas de fundo que monopolizam a CPU durante o jogo (como o ProBalance do Process Lasso).</summary>
     public bool GameModeProBalance { get; set; } = true;
     /// <summary>Coloca o overlay em perfil econômico automaticamente durante o jogo para reduzir disputa pela CPU.</summary>
@@ -591,6 +593,7 @@ public sealed class AppSettings
         c.GameSessions = Copy(GameSessions)!;
         c.BoostSessionTweaks = Copy(BoostSessionTweaks)!;
         c.BoostGpuPrefExes = Copy(BoostGpuPrefExes)!;
+        c.GameModePrevRefresh = GameModePrevRefresh != null ? new Dictionary<string, int>(GameModePrevRefresh) : new();
         c.OpenNavGroups = Copy(OpenNavGroups)!;
         c.PinnedSensors = Copy(PinnedSensors)!;
         c.OcProfiles = Copy(OcProfiles)!;
@@ -1024,7 +1027,7 @@ internal static class LegacySettingsMigration
         if (!string.IsNullOrEmpty(s.LcdImage) || s.LcdScreens.Count > 0) discarded.Add("caminhos/telas LCD");
         if (s.PendingMeasurement != null || s.PendingTimerMeasurement != null) discarded.Add("medições pendentes");
         if (s.StoppedServices.Count > 0 || s.SuspendedPids.Count > 0 || s.BgCorePids.Count > 0 || s.ClientDemotedPids.Count > 0
-            || !string.IsNullOrEmpty(s.GameModePrevScheme) || !string.IsNullOrEmpty(s.GameModePrevOverlay) || s.QuietRestore != null
+            || !string.IsNullOrEmpty(s.GameModePrevScheme) || !string.IsNullOrEmpty(s.GameModePrevOverlay) || s.GameModePrevRefresh.Count > 0 || s.QuietRestore != null
             || s.BoostSessionTweaks.Count > 0 || s.BoostGpuPrefExes.Count > 0)
             discarded.Add("estado de sessão/serviços anterior");
         if (s.PinnedSensors.Count > 0) discarded.Add("sensores fixados");
@@ -1078,6 +1081,7 @@ internal static class LegacySettingsMigration
         s.StoppedServices = new();
         s.GameModePrevScheme = null;
         s.GameModePrevOverlay = null;
+        s.GameModePrevRefresh = new();
         s.QuietRestore = null;
 
         // Nenhum id vindo de um arquivo antigo aponta para um sensor desta versão.

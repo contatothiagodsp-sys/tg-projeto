@@ -141,6 +141,7 @@ public static class SettingsMigration
         s.BgCorePids ??= new();
         s.ClientDemotedPids ??= new();
         s.StoppedServices ??= new();
+        s.GameModePrevRefresh ??= new();
         s.Captures ??= new();
         s.BenchLabSessions ??= new();
         s.AbComparisons ??= new();

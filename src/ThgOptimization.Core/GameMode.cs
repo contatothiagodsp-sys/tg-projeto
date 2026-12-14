@@ -31,6 +31,7 @@ public sealed class GameModeEngine : IDisposable
     public event Action<string, string>? Notify;
 
     private readonly AppSettings _s;
+    private readonly DisplayTuner.IDisplayBackend _displayBackend;
     private List<LibGame> _library = new();
     private HashSet<string> _libraryExes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -130,13 +131,17 @@ public sealed class GameModeEngine : IDisposable
         }
     }
 
-    public GameModeEngine(AppSettings s)
+    public GameModeEngine(AppSettings s) : this(s, null) { }
+
+    internal GameModeEngine(AppSettings s, DisplayTuner.IDisplayBackend? displayBackend)
     {
         _s = s;
+        _displayBackend = displayBackend ?? DisplayTuner.Win32DisplayBackendInstance;
         _cores = new BackgroundCores(s);
         _clients = new ClientDemoter(s);
         // Sobrou de uma sessão interrompida (crash, PC desligado no meio do jogo): devolve o plano de antes, fora da janela.
-        if (s.GameModePrevScheme != null || s.GameModePrevOverlay != null || s.Read(x => x.BgCorePids.Count > 0 || x.ClientDemotedPids.Count > 0))
+        if (s.GameModePrevScheme != null || s.GameModePrevOverlay != null
+            || s.Read(x => x.BgCorePids.Count > 0 || x.ClientDemotedPids.Count > 0 || x.GameModePrevRefresh.Count > 0))
             Task.Run(() => { lock (_sync) if (_game == null) DisposeCore(); });
     }
 
@@ -537,14 +542,9 @@ public sealed class GameModeEngine : IDisposable
 
         if (_s.GameModeQuiet && Notifications.Mute(_s)) done.Add("notificações silenciadas");
 
-        // Monitor na taxa máxima apenas se algum monitor estiver abaixo da taxa nativa (evita piscar tela à toa).
+        // Monitor na taxa máxima apenas de forma temporária durante a sessão de jogo (sem gravar no Registro).
         if (_s.GameModeMaxRefresh)
-            try
-            {
-                foreach (var d in DisplayTuner.List().Where(d => d.BelowMax))
-                    if (DisplayTuner.SetMaxRefresh(d, _s) is { Length: 0 }) done.Add($"monitor em {d.MaxHz} Hz");
-            }
-            catch (Exception ex) { Infrastructure.AppLog.Warn("modo jogo", ex); }
+            Restore(() => ApplySessionDisplay(done));
 
         if (!vanguard && !_gameProtected) PowerThrottling.SetEco(p.Id, false);
         // Só põe o tHg em EcoQoS quando NÃO segura timer resolution (senão o Win11 ignora o timer e atrasa a thread ETW!).
@@ -688,6 +688,8 @@ public sealed class GameModeEngine : IDisposable
         var times = _captureId != 0 && _fm != null ? _fm.StopCapture(_captureId, out dropped) : new List<double>();
         _captureId = 0;
         double minutes = (DateTime.Now - _start).TotalMinutes;
+        var displayRestoreErrors = new List<string>();
+        Restore(() => displayRestoreErrors.AddRange(DisplayTuner.RestoreSessionRefresh(_s, _displayBackend)));
         if (_prevScheme != null) { try { PowerPlan.Activate(_prevScheme); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevScheme = null; }
         if (_prevOverlay != null) { try { PowerPlan.SetOverlay(_prevOverlay); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevOverlay = null; }
         string text = $"{minutes:0} min de jogo";
@@ -727,8 +729,14 @@ public sealed class GameModeEngine : IDisposable
         });
         if (_purges > 0) text += $" · memória em espera esvaziada {_purges}x";
         if (restrained > 0) text += $" · {restrained} programa(s) de fundo seguraram a CPU e foram rebaixados";
+        if (displayRestoreErrors.Count > 0)
+        {
+            foreach (var err in displayRestoreErrors) Infrastructure.AppLog.Warn("modo jogo", err);
+            text += " · " + string.Join(" ", displayRestoreErrors);
+        }
         _purges = 0;
-        Notify?.Invoke($"Modo Jogo encerrado · {_gameName}", text + " · Windows voltou ao normal");
+        string suffix = displayRestoreErrors.Count > 0 ? "" : " · Windows voltou ao normal";
+        Notify?.Invoke($"Modo Jogo encerrado · {_gameName}", text + suffix);
     }
 
     /// <summary>A sessão que acabou era a da medição do timer: conclui. Senão, se já há sessões para comparar, oferece medir.</summary>
@@ -763,6 +771,24 @@ public sealed class GameModeEngine : IDisposable
         bool offer = _s.Read(x => Core.Performance.TimerMeasurement.ShouldOffer(x.PendingTimerMeasurement, x.GameProfiles.GetValueOrDefault(key),
             x.GameSessions.Count(g => g.Game == rec.Game), x.GameModeTimer));
         if (offer) TimerMeasurementOffered?.Invoke(rec.Game, key);
+    }
+
+    private void ApplySessionDisplay(List<string> done)
+    {
+        var res = DisplayTuner.ApplySessionRefresh(_s, _displayBackend);
+        done.AddRange(res.AppliedLabels);
+        foreach (var err in res.Failures)
+            Infrastructure.AppLog.Warn("modo jogo", err);
+    }
+
+    internal void ApplySessionDisplayForTest(List<string> done)
+    {
+        lock (_sync) ApplySessionDisplay(done);
+    }
+
+    internal void EndForTest()
+    {
+        lock (_sync) EndCore();
     }
 
     private static void ResetSelf()
@@ -811,6 +837,11 @@ public sealed class GameModeEngine : IDisposable
         Restore(() => Notifications.Restore(_s));
         Restore(() => ProcessPause.ResumeAll(_s));
         Restore(() => GameServices.Restart(_s));
+        Restore(() =>
+        {
+            foreach (var err in DisplayTuner.RestoreSessionRefresh(_s, _displayBackend))
+                Infrastructure.AppLog.Warn("modo jogo", err);
+        });
         if (_prevScheme != null) { try { PowerPlan.Activate(_prevScheme); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevScheme = null; }
         if (_prevOverlay != null) { try { PowerPlan.SetOverlay(_prevOverlay); } catch (Exception ex) { Infrastructure.AppLog.Error("modo jogo", ex); } _prevOverlay = null; }
         var finished = _game;
