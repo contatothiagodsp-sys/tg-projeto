@@ -613,6 +613,41 @@ fn dispatch(req: AgentRequest, state: &Arc<AppState>) -> AgentResponse {
             }
             AgentResponse::ok("overlay-updated")
         }
+        "overlay-hotkey-owner" => {
+            // Dono único do atalho do overlay: a UI manda quando abre (dona) e quando fecha (devolve ao agente).
+            match req
+                .args
+                .as_ref()
+                .and_then(|a| a.get("owner"))
+                .map(String::as_str)
+            {
+                Some("ui") => {
+                    overlay::set_hotkey_owner(state, true);
+                    AgentResponse::ok("overlay-hotkey-ui")
+                }
+                Some("agent") => {
+                    overlay::set_hotkey_owner(state, false);
+                    AgentResponse::ok("overlay-hotkey-agent")
+                }
+                _ => AgentResponse::err("Dono do atalho inválido (use \"ui\" ou \"agent\")."),
+            }
+        }
+        "overlay-hotkey-status" => {
+            // Expõe o dono e se o registro do agente deu certo (não engole o erro de RegisterHotKey).
+            let owner = if state.ui_owns_overlay_hotkey.load(Ordering::Acquire) {
+                "ui"
+            } else {
+                "agent"
+            };
+            let registered = state.overlay_hotkey_registered.load(Ordering::Acquire);
+            AgentResponse {
+                ok: true,
+                message: format!("overlay-hotkey owner={owner} registered={registered}"),
+                status: None,
+                freed_bytes: 0,
+                data: None,
+            }
+        }
         "game-boost-start" => {
             // Sem timer de 0,5 ms aqui: NtSetTimerResolution vale para o processo que pede (o agente), não para o jogo.
             state.game_boost_active.store(true, Ordering::SeqCst);
@@ -784,6 +819,61 @@ mod tests {
         let status = parse_and_dispatch(br#"{"command":"status"}"#, &state).unwrap();
         assert!(status.ok);
         assert_eq!(status.status.unwrap().version, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn overlay_hotkey_owner_command_transfers_ownership_to_ui_and_back() {
+        let state = AppState::new();
+        // Agente da tarefa agendada no logon, sem UI: registra o Ctrl+Shift+O.
+        assert!(!state.ui_owns_overlay_hotkey.load(Ordering::SeqCst));
+
+        // A UI abre e assume: o agente para de registrar.
+        let claimed = parse_and_dispatch(
+            br#"{"command":"overlay-hotkey-owner","args":{"owner":"ui"}}"#,
+            &state,
+        )
+        .unwrap();
+        assert!(claimed.ok);
+        assert!(state.ui_owns_overlay_hotkey.load(Ordering::SeqCst));
+
+        // A UI fecha e devolve: o atalho volta a ser do agente.
+        let released = parse_and_dispatch(
+            br#"{"command":"overlay-hotkey-owner","args":{"owner":"agent"}}"#,
+            &state,
+        )
+        .unwrap();
+        assert!(released.ok);
+        assert!(!state.ui_owns_overlay_hotkey.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn overlay_hotkey_owner_rejects_invalid_owner() {
+        let state = AppState::new();
+        for bad in [
+            br#"{"command":"overlay-hotkey-owner"}"#.as_slice(),
+            br#"{"command":"overlay-hotkey-owner","args":{"owner":"outro"}}"#,
+            br#"{"command":"overlay-hotkey-owner","args":{}}"#,
+        ] {
+            let resp = parse_and_dispatch(bad, &state).unwrap();
+            assert!(!resp.ok, "dono inválido deve ser recusado: {resp:?}");
+        }
+    }
+
+    #[test]
+    fn overlay_hotkey_status_reports_owner_and_registration() {
+        let state = AppState::new();
+        let closed = parse_and_dispatch(br#"{"command":"overlay-hotkey-status"}"#, &state).unwrap();
+        assert!(closed.ok);
+        assert!(closed.message.contains("owner=agent"));
+        assert!(closed.message.contains("registered=false"));
+
+        parse_and_dispatch(
+            br#"{"command":"overlay-hotkey-owner","args":{"owner":"ui"}}"#,
+            &state,
+        )
+        .unwrap();
+        let owned = parse_and_dispatch(br#"{"command":"overlay-hotkey-status"}"#, &state).unwrap();
+        assert!(owned.message.contains("owner=ui"));
     }
 
     fn create_single_test_pipe(pipe_name: &str) -> HANDLE {

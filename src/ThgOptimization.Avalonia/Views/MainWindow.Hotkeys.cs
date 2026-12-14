@@ -24,9 +24,64 @@ public partial class MainWindow
     {
         if (!OperatingSystem.IsWindows() || _hwnd == IntPtr.Zero) return;
         foreach (var a in GlobalHotkeys.All) RegisterHotkey(a);
-        var off = GlobalHotkeys.All.Where(a => !_hotkeyActive.GetValueOrDefault(a) && !GlobalHotkeys.Get(_settings, a).Disabled).ToList();
+        LogInactiveHotkeys();
+    }
+
+    private void LogInactiveHotkeys()
+    {
+        var off = InactiveEnabledHotkeys();
         if (off.Count > 0)
             AppLog.Info("atalhos", "em uso por outro programa: " + string.Join(", ", off.Select(a => GlobalHotkeys.Text(GlobalHotkeys.Get(_settings, a)))));
+    }
+
+    private List<HotkeyAction> InactiveEnabledHotkeys() =>
+        GlobalHotkeys.All.Where(a => !_hotkeyActive.GetValueOrDefault(a) && !GlobalHotkeys.Get(_settings, a).Disabled).ToList();
+
+    /// <summary>Mensagem para o usuário quando atalhos configurados não puderam ser registrados, ou null se todos valem.</summary>
+    internal static string? UnavailableHotkeysMessage(IEnumerable<HotkeyAction> inactive, AppSettings settings)
+    {
+        var items = inactive.Select(a => (Action: a, Binding: GlobalHotkeys.Get(settings, a))).ToList();
+        if (items.Count == 0) return null;
+        var names = string.Join(", ", items.Select(x => $"{GlobalHotkeys.Title(x.Action)} ({GlobalHotkeys.Text(x.Binding)})"));
+        return $"O atalho {names} já é usado por outro programa e ficou inativo. Escolha outro em Configurações › Atalhos.";
+    }
+
+    /// <summary>
+    /// A interface viva é a dona única do atalho do overlay (decisão do achado A-017). Avisa o agente para soltar o
+    /// Ctrl+Shift+O fixo, tenta registrar de novo o atalho configurado (o primeiro registro pode ter falhado se o
+    /// agente subiu antes) e, se ainda não der, avisa o usuário.
+    /// </summary>
+    private async Task ClaimOverlayHotkeyOwnershipAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        if (AgentClient.IsPipePresent())
+        {
+            try
+            {
+                await AgentClient.SetOverlayHotkeyOwnerAsync(true, timeoutMs: 600).ConfigureAwait(true);
+            }
+            catch (Exception ex) { AppLog.Debug("atalhos", ex); }
+            // O agente aplica o desregistro na thread do overlay (mensagem): tenta algumas vezes até pegar o atalho.
+            for (int i = 0; i < 10 && _hwnd != IntPtr.Zero; i++)
+            {
+                RegisterHotkey(HotkeyAction.Overlay);
+                if (_hotkeyActive.GetValueOrDefault(HotkeyAction.Overlay) || GlobalHotkeys.Get(_settings, HotkeyAction.Overlay).Disabled) break;
+                await Task.Delay(80).ConfigureAwait(true);
+            }
+        }
+        if (UnavailableHotkeysMessage(InactiveEnabledHotkeys(), _settings) is { } warning)
+            ShowToast("Atalho global indisponível", warning);
+    }
+
+    /// <summary>Ao sair, devolve o atalho do overlay ao agente (que passa a registrar o Ctrl+Shift+O fixo).</summary>
+    private static void ReleaseOverlayHotkeyOwnershipBestEffort()
+    {
+        if (!AgentClient.IsPipePresent()) return;
+        try
+        {
+            Task.Run(() => AgentClient.SetOverlayHotkeyOwnerAsync(false, timeoutMs: 250)).Wait(TimeSpan.FromMilliseconds(400));
+        }
+        catch (Exception ex) { AppLog.Debug("atalhos", ex); }
     }
 
     private bool RegisterHotkey(HotkeyAction a)

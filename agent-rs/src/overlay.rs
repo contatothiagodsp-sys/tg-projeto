@@ -53,6 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_APP_UPDATE: u32 = WM_APP + 1;
 const WM_APP_CLOSE: u32 = WM_APP + 2;
+const WM_APP_HOTKEY: u32 = WM_APP + 3;
 const HOTKEY_TOGGLE_ID: i32 = 1;
 const TIMER_REFRESH_ID: usize = 1;
 const HUD_WIDTH: u32 = 340;
@@ -146,6 +147,40 @@ pub fn request_close(state: &Arc<AppState>) {
         unsafe {
             let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_APP_CLOSE, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// A UI diz quem é o dono do atalho do overlay. True = a UI é a dona (o agente desregistra); false = a UI fechou
+/// (o agente registra o Ctrl+Shift+O). A mudança é aplicada na thread do overlay, dona da janela e do WM_HOTKEY.
+pub fn set_hotkey_owner(state: &Arc<AppState>, ui_owns: bool) {
+    state.ui_owns_overlay_hotkey.store(ui_owns, Ordering::Release);
+    let raw = state.overlay_hwnd.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_APP_HOTKEY, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Decide se o agente deve registrar o atalho agora. Puro, para os testes: só a interface viva desliga o atalho do agente.
+fn should_register_hotkey(state: &Arc<AppState>) -> bool {
+    !state.ui_owns_overlay_hotkey.load(Ordering::Acquire)
+}
+
+/// Aplica a decisão de dono do atalho na janela do overlay, guardando o resultado do registro (sem engolir o erro).
+unsafe fn apply_hotkey(hwnd: HWND, state: &Arc<AppState>) {
+    if should_register_hotkey(state) {
+        let ok = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_TOGGLE_ID,
+            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+            b'O' as u32,
+        )
+        .is_ok();
+        state.overlay_hotkey_registered.store(ok, Ordering::Release);
+    } else {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TOGGLE_ID);
+        state.overlay_hotkey_registered.store(false, Ordering::Release);
     }
 }
 
@@ -406,12 +441,7 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx as isize);
     state.overlay_hwnd.store(hwnd.0 as isize, Ordering::Release);
 
-    let _ = RegisterHotKey(
-        Some(hwnd),
-        HOTKEY_TOGGLE_ID,
-        MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-        b'O' as u32,
-    );
+    apply_hotkey(hwnd, &state);
     let _ = SetTimer(Some(hwnd), TIMER_REFRESH_ID, 1000, None);
 
     let mut msg = MSG::default();
@@ -514,6 +544,14 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_HOTKEY => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+            if !ptr.is_null() {
+                let ctx = &*ptr;
+                apply_hotkey(hwnd, &ctx.state);
+            }
+            LRESULT(0)
+        }
         WM_APP_CLOSE => {
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
@@ -555,5 +593,29 @@ mod tests {
     #[test]
     fn show_is_refused_without_a_renderer() {
         assert!(!is_ready());
+    }
+
+    #[test]
+    fn hotkey_belongs_to_the_agent_while_the_ui_is_closed() {
+        let state = AppState::new();
+        // Sem a UI (agente da tarefa agendada no logon), o agente registra o próprio Ctrl+Shift+O.
+        assert!(should_register_hotkey(&state));
+        assert!(
+            !state.overlay_hotkey_registered.load(Ordering::Acquire),
+            "sem janela, nada foi registrado ainda"
+        );
+    }
+
+    #[test]
+    fn hotkey_owner_transfers_to_the_ui_and_back_via_ipc_command() {
+        let state = AppState::new();
+
+        // A UI abre e vira dona: o agente desiste de registrar.
+        set_hotkey_owner(&state, true);
+        assert!(!should_register_hotkey(&state));
+
+        // A UI fecha: o atalho volta a ser do agente.
+        set_hotkey_owner(&state, false);
+        assert!(should_register_hotkey(&state));
     }
 }

@@ -143,6 +143,7 @@ public partial class MainWindow : Window
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
             RegisterAllHotkeys();
+            await ClaimOverlayHotkeyOwnershipAsync();
             await LoadHardwareAsync();
             if (FirstRunAssistant.ShouldRun(_settings) && IsVisible)
             {
@@ -899,6 +900,7 @@ public partial class MainWindow : Window
         _tickTimer.Stop();
         ThemeManager.Changed -= ApplyDwmThemeAttributes;
         UnregisterAllHotkeys();
+        ReleaseOverlayHotkeyOwnershipBestEffort();
         RemoveDeviceChangeHook();
 
         try { _ctx.Intelligence?.Dispose(); } catch { }

@@ -73,6 +73,10 @@ public static class AgentIpc
     /// <summary>Tarefa criada pelo instalador: sobe o agente como administrador no logon, sem UAC.</summary>
     public const string AgentTaskName = "tHg Optimization Agent";
     public const string AgentMutexName = @"Local\ThgOptimization.Agent.v2";
+    /// <summary>Dono único do atalho do overlay: a interface viva manda "ui"; ao fechar devolve "agent".</summary>
+    public const string OverlayHotkeyOwnerCommand = "overlay-hotkey-owner";
+    public const string OverlayHotkeyOwnerUi = "ui";
+    public const string OverlayHotkeyOwnerAgent = "agent";
     internal const int MaxMessageBytes = 16 * 1024;
 
     /// <summary>Testes: nada de iniciar, consultar ou comandar o agente real no pipe padrão de quem roda os testes.</summary>
@@ -336,6 +340,26 @@ public static class AgentClient
 
     public static Task<AgentResponse?> SetOverlayVisibleAsync(bool visible, string pipeName = AgentIpc.DefaultPipeName, int timeoutMs = 600, CancellationToken ct = default) =>
         SendAsync(visible ? "overlay-show" : "overlay-hide", pipeName, timeoutMs, ct);
+
+    /// <summary>
+    /// Avisa o agente quem é o dono do atalho do overlay: "ui" quando a interface está viva (dona do atalho
+    /// remapável) e "agent" quando a interface fecha (o agente registra o Ctrl+Shift+O fixo). Um agente 3.2.1 não
+    /// conhece o comando e responde com erro; a interface segue funcionando sem a coordenação.
+    /// </summary>
+    public static Task<AgentResponse?> SetOverlayHotkeyOwnerAsync(
+        bool uiOwns,
+        string pipeName = AgentIpc.DefaultPipeName,
+        int timeoutMs = 600,
+        CancellationToken ct = default) =>
+        SendAsync(
+            AgentIpc.OverlayHotkeyOwnerCommand,
+            new Dictionary<string, string>(1)
+            {
+                ["owner"] = uiOwns ? AgentIpc.OverlayHotkeyOwnerUi : AgentIpc.OverlayHotkeyOwnerAgent,
+            },
+            pipeName,
+            timeoutMs,
+            ct);
 
     public static Task<AgentResponse?> UpdateOverlayMetricsAsync(
         double fps,

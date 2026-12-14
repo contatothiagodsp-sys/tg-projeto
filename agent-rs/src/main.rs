@@ -64,6 +64,11 @@ pub struct AppState {
     pub overlay: Mutex<overlay::OverlayMetrics>,
     pub foreground_pid: std::sync::atomic::AtomicU32,
     pub overlay_hwnd: std::sync::atomic::AtomicIsize,
+    /// Dono único do atalho do overlay: enquanto a UI está viva, ela registra o atalho (remapável); o agente só
+    /// registra o Ctrl+Shift+O fixo com a interface fechada. True = a UI é a dona e o agente não registra.
+    pub ui_owns_overlay_hotkey: AtomicBool,
+    /// Se o RegisterHotKey do agente (interface fechada) deu certo. Guardado para não engolir o erro de registro.
+    pub overlay_hotkey_registered: AtomicBool,
 }
 
 impl AppState {
@@ -75,6 +80,8 @@ impl AppState {
             overlay: Mutex::new(overlay::OverlayMetrics::default()),
             foreground_pid: std::sync::atomic::AtomicU32::new(0),
             overlay_hwnd: std::sync::atomic::AtomicIsize::new(0),
+            ui_owns_overlay_hotkey: AtomicBool::new(false),
+            overlay_hotkey_registered: AtomicBool::new(false),
         })
     }
 }
@@ -135,6 +142,8 @@ fn main() {
     let state = AppState::new();
 
     if let Some(pid) = parent_pid {
+        // Com --parent-pid a UI está viva: o atalho do overlay é dela, o agente não registra o seu.
+        state.ui_owns_overlay_hotkey.store(true, Ordering::SeqCst);
         spawn_parent_watch(pid, Arc::clone(&state));
     }
 
