@@ -53,7 +53,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private uint? _currentCap;
     private StressTester? _stress;
     private IDisposable? _wheaHandle;
-    private bool _verifying, _verifyStoppedByUser, _verifyReportedActive;
+    private bool _verifying, _verifyStoppedByUser, _verifyReportedActive, _verifyTestedGpu;
     private string _verifyLabel = "";
     private GpuWorkerClient? _vram;
     private DateTime _vramUntil;
@@ -61,6 +61,8 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private OcRollbackWatchdog? _offsetWatch;
     private IDisposable? _offsetWhea;
     private GpuOcOutcome? _lastRevertOutcome;
+    private GpuManagedAdjustment? _managedGpu;
+    private GpuManagedAdjustment? _managedGpuBeforePending;
 
     /// <summary>Só nos testes: relógio controlado.</summary>
     internal Func<DateTime> Now { get; init; }
@@ -181,6 +183,8 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _gpu = Safe(services.Nvidia);
         _offset = Safe(services.OffsetProvider);
         _currentCap = OcClockState.RestoredCap(settings.OcAppliedCapMhz, settings.OcAppliedCapAtUtc, BootTimeUtc());
+        if (_gpu != null && _currentCap != null && string.Equals(settings.OcRiskHardwareId, HardwareId, StringComparison.Ordinal))
+            _managedGpu = new GpuManagedAdjustment(HardwareId, null, _currentCap);
         _autoProfile = settings.OcAutoProfile >= 0;
         _offsetBeta = settings.OcGpuOffsetBeta;
         services.SetGpuBeta(_offsetBeta);
@@ -300,8 +304,13 @@ public partial class OcViewModel : ObservableObject, IDisposable
             {
                 appliedOutcome = outcome;
                 // Arma a janela de confirmação antes de persistir nas configurações, para erro de gravação não deixar OC sem prazo.
-                if (askToKeep && outcome.PreviousMw is uint pm)
-                    _confirmSession.Arm(pm, previousCap, TimeSpan.FromSeconds(KeepSeconds));
+                if (askToKeep)
+                {
+                    _managedGpuBeforePending = _managedGpu;
+                    _managedGpu = new GpuManagedAdjustment(HardwareId, mw, cap);
+                    if (outcome.PreviousMw is uint pm)
+                        _confirmSession.Arm(pm, previousCap, TimeSpan.FromSeconds(KeepSeconds));
+                }
 
                 Infrastructure.AppLog.Info("oc", outcome.Message);
                 ResultText = outcome.Message + (askToKeep && outcome.PreviousMw != null ? $" Manter? Sem resposta em {KeepSeconds} s, volta ao anterior." : "");
@@ -364,6 +373,8 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _lastRevertOutcome = outcome;
         if (outcome.Applied)
         {
+            _managedGpu = _managedGpuBeforePending;
+            _managedGpuBeforePending = null;
             PowerW = Math.Clamp(before.PreviousPowerMw / 1000.0, PowerMinW, PowerMaxW);
             CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), before.PreviousCapMhz));
             ResultText = "Voltou ao ajuste anterior. " + outcome.Message;
@@ -387,6 +398,8 @@ public partial class OcViewModel : ObservableObject, IDisposable
         {
             _svc.DisarmWatchdog(); // parcial: o aviso fica, porque parte do ajuste continua valendo
             _confirmSession.Clear();
+            _managedGpu = null;
+            _managedGpuBeforePending = null;
         }
         ResultText = message;
         UpdateState();
@@ -483,6 +496,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
                       _svc.Sensors.CpuTempSample, gpu ? _svc.Sensors.GpuTempSample : null);
         _verifying = true;
         _verifyStoppedByUser = false;
+        _verifyTestedGpu = gpu;
         SetVerifyReportedActive(true);
         VerifyRunning = true;
         VerdictText = "";
@@ -525,15 +539,35 @@ public partial class OcViewModel : ObservableObject, IDisposable
         _wheaHandle = null;
         var snap = _stress.Snapshot();
         var (verdict, stable, why) = EvaluateVerifyOutcome(snap, _verifyStoppedByUser);
-        // Falhou com a GPU ajustada pelo tHg: volta ao padrão na hora, sem esperar o usuário.
-        if (!stable && !_verifyStoppedByUser && _gpu != null && (_currentCap != null || _gpu.PowerLimitMw() != _gpu.PowerDefaultMw()))
+        // Só desfaz ajuste da GPU quando a sessão gerida pelo tHg alterou esta placa (ou há transação pendente).
+        bool hasPending = _confirmSession.HasPending;
+        bool managedOnThisGpu = _managedGpu is { } managed && string.Equals(managed.HardwareId, HardwareId, StringComparison.Ordinal);
+        bool shouldRevertGpu = !stable && !_verifyStoppedByUser && _gpu != null &&
+                               (hasPending || (managedOnThisGpu && (_verifyTestedGpu || snap.GpuErrors > 0)));
+        if (shouldRevertGpu)
         {
-            var (power, clock) = _gpu.ResetToDefault();
-            if (clock == 0) SetCap(null);
-            var (complete, msg) = OcWatchdog.DescribeReset(power, clock, Nvml.Explain);
-            if (complete) _svc.DisarmWatchdog();
-            why += " Ajuste da GPU revertido para segurança: " + msg;
+            var resetOutcome = GpuOcTransaction.ResetToDefaultVerified(_gpu!, _currentCap);
+            if (resetOutcome.Applied)
+            {
+                SetCap(null);
+                _confirmSession.Clear();
+                _managedGpu = null;
+                _managedGpuBeforePending = null;
+                if (_gpu!.PowerDefaultMw() is uint def) PowerW = Math.Clamp(def / 1000.0, PowerMinW, PowerMaxW);
+                CapIndex = 0;
+                _svc.DisarmWatchdog();
+                why += " Ajuste da GPU revertido para segurança: " + resetOutcome.Message;
+            }
+            else
+            {
+                why += " Falha ao reverter ajuste da GPU: " + resetOutcome.Message;
+            }
             UpdateState();
+        }
+        else if (!stable && !_verifyStoppedByUser && _gpu != null && !managedOnThisGpu && !hasPending)
+        {
+            if (_gpu.PowerLimitMw() is uint cur && _gpu.PowerDefaultMw() is uint def && cur != def)
+                why += " Aviso: o ajuste de GPU feito fora do tHg foi mantido e deve ser conferido no programa que o aplicou.";
         }
         VerdictText = $"{verdict} · {_verifyLabel}\n{why}\n\n{snap.Summary()}";
         VerifyStatus = $"Concluído em {snap.Elapsed:mm\\:ss}.";

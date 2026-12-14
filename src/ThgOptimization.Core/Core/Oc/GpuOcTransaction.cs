@@ -42,6 +42,9 @@ public sealed class NvmlGpuTuningDevice : IGpuTuningInfo
 /// <param name="PreviousMw">Limite de energia lido no início da transação (origem validada).</param>
 public sealed record GpuOcOutcome(bool Applied, bool Restored, string Message, uint? PreviousMw = null);
 
+/// <summary>Identidade da placa e estado de ajuste confirmado pelo próprio tHg.</summary>
+public sealed record GpuManagedAdjustment(string HardwareId, uint? AppliedPowerMw, uint? AppliedCapMhz);
+
 /// <summary>
 /// Aplica energia e teto como uma transação: guarda o estado, grava, lê de volta e, se algo não bater, volta tudo.
 /// O driver pode responder sucesso e aplicar outra coisa (BIOS travada, limite da placa), por isso a resposta dele sozinha não basta.
@@ -73,6 +76,23 @@ public static class GpuOcTransaction
         return restore == null
             ? new(false, true, $"{why} Nada ficou valendo: o estado anterior foi restaurado.", previousMw)
             : new(false, false, $"{why} Também não foi possível voltar ao estado anterior ({restore}): reinicie o PC para voltar ao padrão.", previousMw);
+    }
+
+    /// <summary>Volta energia e teto ao padrão da placa e exige releitura confirmada do limite de energia.</summary>
+    public static GpuOcOutcome ResetToDefaultVerified(IGpuTuningInfo device, uint? previousCap)
+    {
+        if (device.PowerDefaultMw() is not uint def)
+            return new(false, false, "Não foi possível ler o limite de energia padrão da placa.");
+
+        string? powerErr = PowerProblem(device, def);
+        if (powerErr != null)
+            return new(false, false, powerErr);
+
+        int clockCode = device.ResetClocks();
+        if (clockCode != 0 && (previousCap != null || clockCode != 3))
+            return new(false, false, $"Energia voltou para {def / 1000.0:0} W, mas o teto de clock não foi removido ({Nvml.Explain(clockCode)}).");
+
+        return new(true, true, $"Energia restaurada para {def / 1000.0:0} W e teto de clock no padrão.");
     }
 
     private static string? PowerProblem(IGpuTuningDevice device, uint requestedMw)

@@ -176,7 +176,7 @@ public class GpuOcTransactionTests
         public uint? Cap;
         public Queue<uint?> PowerReads = new();
         public int FailPowerWriteOnCall = -1;
-        private int _powerWrites;
+        public int PowerWrites, Resets;
 
         public (uint Min, uint Max)? PowerConstraintsMw() => (150_000, 350_000);
         public uint? PowerDefaultMw() => Default;
@@ -185,26 +185,27 @@ public class GpuOcTransactionTests
         public uint? PowerLimitMw() => PowerReads.Count > 0 ? PowerReads.Dequeue() : Power;
         public int SetPowerLimitMw(uint mw)
         {
-            _powerWrites++;
-            if (_powerWrites == FailPowerWriteOnCall) return 999;
+            PowerWrites++;
+            if (PowerWrites == FailPowerWriteOnCall) return 999;
             Power = mw;
             return 0;
         }
         public uint? ClockMhz() => Cap is uint c ? Math.Min(c, 1500) : 1500u;
         public int LockClocks(uint minMhz, uint maxMhz) { Cap = maxMhz; return 0; }
-        public int ResetClocks() { Cap = null; return 0; }
+        public int ResetClocks() { Resets++; Cap = null; return 0; }
     }
 
-    private static OcViewModel MakeOcVm(FullSimGpu gpu, Action save, TestTimeProvider time, AppSettings? settings = null)
+    private static OcViewModel MakeOcVm(FullSimGpu gpu, Action save, TestTimeProvider time, AppSettings? settings = null, StressTester? tester = null)
     {
         var svc = new OcServices(
             () => gpu, () => null, "NVIDIA GeForce RTX 4070", "NVIDIA", "Ryzen 7",
             (_, _, _, _) => Task.FromResult(true), () => true, () => { }, () => { },
             () => new HardwareErrors(0, 0, null, null), () => ("ASUS", "B650"),
             () => new OcBackends(false, false, false, false, false),
-            r => new GpuWorkerClient(r), () => (null, null),
+            r => new GpuWorkerClient(r), () => (() => 0, null),
             new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""),
-            () => new StressTester(), _ => { }, TimeProvider: time);
+            () => tester ?? new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time },
+            _ => { }, TimeProvider: time);
         return new OcViewModel(settings ?? new AppSettings(), save, svc) { Wait = _ => { } };
     }
 
@@ -291,5 +292,96 @@ public class GpuOcTransactionTests
         Assert.Contains("Voltou ao ajuste anterior", vm.ResultText);
         Assert.False(vm.HasPendingRevert);
         Assert.Equal(250_000u, gpu.Power);
+    }
+
+    [Fact]
+    public async Task L013_falha_de_cpu_com_ajuste_externo_nao_redefine_gpu_e_exibe_aviso()
+    {
+        var time = new TestTimeProvider();
+        // Ajuste prévio feito fora do tHg (310 W vs padrão 250 W).
+        var gpu = new FullSimGpu { Power = 310_000, Default = 250_000 };
+        using var tester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        using var vm = MakeOcVm(gpu, () => { }, time, tester: tester);
+
+        vm.TargetIndex = 0; // CPU + RAM apenas
+        vm.VerifyCommand.Execute(null);
+        tester.InjectCpuError = true;
+        for (int i = 0; i < 200 && tester.Running; i++) await Task.Delay(20);
+        vm.Tick();
+
+        Assert.Equal(310_000u, gpu.Power);
+        Assert.Equal(0, gpu.PowerWrites);
+        Assert.Equal(0, gpu.Resets);
+        Assert.Contains("o ajuste de GPU feito fora do tHg foi mantido e deve ser conferido no programa que o aplicou", vm.VerdictText);
+    }
+
+    [Fact]
+    public async Task L013_leitura_nula_de_energia_na_falha_de_cpu_e_tratada_como_desconhecida_sem_reset()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FullSimGpu { Power = 310_000, Default = 250_000 };
+        using var tester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        using var vm = MakeOcVm(gpu, () => { }, time, tester: tester);
+
+        // Quando FinishVerify consultar PowerLimitMw, a leitura retorna null.
+        gpu.PowerReads.Enqueue(null);
+
+        vm.TargetIndex = 0; // CPU + RAM
+        vm.VerifyCommand.Execute(null);
+        tester.InjectCpuError = true;
+        for (int i = 0; i < 200 && tester.Running; i++) await Task.Delay(20);
+        vm.Tick();
+
+        Assert.Equal(310_000u, gpu.Power);
+        Assert.Equal(0, gpu.PowerWrites);
+        Assert.Equal(0, gpu.Resets);
+        Assert.DoesNotContain("Ajuste da GPU revertido", vm.VerdictText);
+    }
+
+    [Fact]
+    public async Task L013_sessao_de_gpu_gerida_que_falha_exige_recuperacao_conferida_e_preserva_pendente_se_releitura_falhar()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FullSimGpu { Power = 250_000, Default = 250_000 };
+        var settings = new AppSettings
+        {
+            OcRiskAccepted = true,
+            OcRiskHardwareId = OcRisk.HardwareId("NVIDIA", "NVIDIA GeForce RTX 4070"),
+        };
+        using var tester = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        using var vm = MakeOcVm(gpu, () => { }, time, settings, tester: tester);
+
+        // Aplica pelo próprio tHg (com transação pendente) e roda verificador incluindo GPU.
+        vm.PowerW = 300;
+        vm.CapIndex = 2;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(300_000u, gpu.Power);
+        Assert.True(vm.HasPendingRevert);
+
+        // Na recuperação da falha, a releitura falha na primeira tentativa: não limpa o cap nem finge reversão confirmada.
+        gpu.PowerReads.Enqueue(null);
+        vm.TargetIndex = 2;
+        vm.VerifyCommand.Execute(null);
+        tester.InjectCpuError = true;
+        for (int i = 0; i < 200 && tester.Running; i++) await Task.Delay(20);
+        vm.Tick();
+
+        Assert.Contains("Falha ao reverter ajuste da GPU", vm.VerdictText);
+        Assert.Equal(2300u, settings.OcAppliedCapMhz);
+        Assert.True(vm.HasPendingRevert);
+
+        // Segunda verificação com releitura válida confirma o retorno ao padrão.
+        using var tester2 = new StressTester { CpuThreadsOverride = 1, RamBytesOverride = 4L << 20, TimeProvider = time };
+        using var vm2 = MakeOcVm(gpu, () => { }, time, settings, tester: tester2);
+        vm2.TargetIndex = 2;
+        vm2.VerifyCommand.Execute(null);
+        tester2.InjectCpuError = true;
+        for (int i = 0; i < 200 && tester2.Running; i++) await Task.Delay(20);
+        vm2.Tick();
+
+        Assert.Equal(250_000u, gpu.Power);
+        Assert.Null(gpu.Cap);
+        Assert.Null(settings.OcAppliedCapMhz);
+        Assert.Contains("Ajuste da GPU revertido para segurança", vm2.VerdictText);
     }
 }
