@@ -39,7 +39,8 @@ public sealed class NvmlGpuTuningDevice : IGpuTuningInfo
 
 /// <param name="Applied">True só depois de ler de volta o que foi pedido.</param>
 /// <param name="Restored">Falhou e o estado anterior voltou. Falso com Applied falso = pode ter ficado parte do ajuste, e a mensagem diz.</param>
-public sealed record GpuOcOutcome(bool Applied, bool Restored, string Message);
+/// <param name="PreviousMw">Limite de energia lido no início da transação (origem validada).</param>
+public sealed record GpuOcOutcome(bool Applied, bool Restored, string Message, uint? PreviousMw = null);
 
 /// <summary>
 /// Aplica energia e teto como uma transação: guarda o estado, grava, lê de volta e, se algo não bater, volta tudo.
@@ -66,12 +67,12 @@ public static class GpuOcTransaction
         catch (Exception ex) { why = ex.Message; }
         if (why == null)
             return new(true, false, $"Energia: {requestedMw / 1000.0:0} W confirmado. " +
-                                    (capMhz is uint cap ? $"Teto de clock: {cap} MHz aplicado." : "Teto de clock: removido."));
+                                    (capMhz is uint cap ? $"Teto de clock: {cap} MHz aplicado." : "Teto de clock: removido."), previousMw);
 
         string? restore = RestoreProblem(device, previousMw, previousCap);
         return restore == null
-            ? new(false, true, $"{why} Nada ficou valendo: o estado anterior foi restaurado.")
-            : new(false, false, $"{why} Também não foi possível voltar ao estado anterior ({restore}): reinicie o PC para voltar ao padrão.");
+            ? new(false, true, $"{why} Nada ficou valendo: o estado anterior foi restaurado.", previousMw)
+            : new(false, false, $"{why} Também não foi possível voltar ao estado anterior ({restore}): reinicie o PC para voltar ao padrão.", previousMw);
     }
 
     private static string? PowerProblem(IGpuTuningDevice device, uint requestedMw)

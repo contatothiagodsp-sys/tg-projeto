@@ -1,4 +1,6 @@
+using ThgOptimization.Core.Benchmark;
 using ThgOptimization.Core.Oc;
+using ThgOptimization.ViewModels;
 using Xunit;
 
 namespace ThgOptimization.Tests;
@@ -165,5 +167,129 @@ public class GpuOcTransactionTests
         var r = GpuOcTransaction.Apply(gpu, 180_000, null, 1800, NoWait);
         Assert.False(r.Applied);
         Assert.Equal(200_000u, gpu.Power);
+    }
+
+    private sealed class FullSimGpu : IGpuTuningInfo
+    {
+        public uint Power = 250_000;
+        public uint Default = 250_000;
+        public uint? Cap;
+        public Queue<uint?> PowerReads = new();
+        public int FailPowerWriteOnCall = -1;
+        private int _powerWrites;
+
+        public (uint Min, uint Max)? PowerConstraintsMw() => (150_000, 350_000);
+        public uint? PowerDefaultMw() => Default;
+        public uint? MaxClockMhz() => 2800;
+        public double? TempC() => 55;
+        public uint? PowerLimitMw() => PowerReads.Count > 0 ? PowerReads.Dequeue() : Power;
+        public int SetPowerLimitMw(uint mw)
+        {
+            _powerWrites++;
+            if (_powerWrites == FailPowerWriteOnCall) return 999;
+            Power = mw;
+            return 0;
+        }
+        public uint? ClockMhz() => Cap is uint c ? Math.Min(c, 1500) : 1500u;
+        public int LockClocks(uint minMhz, uint maxMhz) { Cap = maxMhz; return 0; }
+        public int ResetClocks() { Cap = null; return 0; }
+    }
+
+    private static OcViewModel MakeOcVm(FullSimGpu gpu, Action save, TestTimeProvider time, AppSettings? settings = null)
+    {
+        var svc = new OcServices(
+            () => gpu, () => null, "NVIDIA GeForce RTX 4070", "NVIDIA", "Ryzen 7",
+            (_, _, _, _) => Task.FromResult(true), () => true, () => { }, () => { },
+            () => new HardwareErrors(0, 0, null, null), () => ("ASUS", "B650"),
+            () => new OcBackends(false, false, false, false, false),
+            r => new GpuWorkerClient(r), () => (null, null),
+            new StressSensors(() => 50, () => 50, () => 80, () => 4000, () => ""),
+            () => new StressTester(), _ => { }, TimeProvider: time);
+        return new OcViewModel(settings ?? new AppSettings(), save, svc) { Wait = _ => { } };
+    }
+
+    [Fact]
+    public async Task L002_primeira_leitura_nula_seguida_de_valida_nao_aplica_sem_prazo()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FullSimGpu();
+        using var vm = MakeOcVm(gpu, () => { }, time);
+
+        // 1a tentativa: leitura na transação retorna null -> nada é alterado.
+        gpu.PowerReads.Enqueue(null);
+        vm.PowerW = 300;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(250_000u, gpu.Power);
+        Assert.False(vm.HasPendingRevert);
+
+        // 2a tentativa: leitura seguinte é válida (250 W) e confirmação lê 300 W -> aplica E arma prazo de 20 s.
+        gpu.PowerReads.Enqueue(250_000);
+        gpu.PowerReads.Enqueue(300_000);
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(300_000u, gpu.Power);
+        Assert.True(vm.KeepVisible);
+        Assert.True(vm.HasPendingRevert);
+    }
+
+    [Fact]
+    public async Task L002_erro_ao_salvar_apos_aplicar_mantem_prazo_armado_e_reverte()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FullSimGpu();
+        var settings = new AppSettings
+        {
+            OcRiskAccepted = true,
+            OcRiskHardwareId = OcRisk.HardwareId("NVIDIA", "NVIDIA GeForce RTX 4070"),
+        };
+        bool shouldThrow = false;
+        using var vm = MakeOcVm(gpu, () => { if (shouldThrow) throw new IOException("disco cheio"); }, time, settings);
+
+        shouldThrow = true;
+        vm.PowerW = 300;
+        await vm.ApplyCommand.ExecuteAsync(null);
+
+        Assert.Equal(300_000u, gpu.Power);
+        Assert.True(vm.KeepVisible);
+        Assert.True(vm.HasPendingRevert);
+
+        shouldThrow = false;
+        time.Advance(TimeSpan.FromSeconds(OcViewModel.KeepSeconds + 1));
+        await vm.PendingRevertTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(250_000u, gpu.Power);
+        Assert.False(vm.HasPendingRevert);
+    }
+
+    [Fact]
+    public async Task L002_falha_ao_voltar_ou_releitura_nula_nao_anuncia_sucesso_e_preserva_pendencia()
+    {
+        var time = new TestTimeProvider();
+        var gpu = new FullSimGpu { FailPowerWriteOnCall = 2 }; // 1a escrita = Apply (300W), 2a escrita = Revert (falha)
+        using var vm = MakeOcVm(gpu, () => { }, time);
+
+        vm.PowerW = 300;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(300_000u, gpu.Power);
+        Assert.True(vm.HasPendingRevert);
+
+        var r1 = await vm.RevertWithResultAsync();
+        Assert.False(r1.Applied);
+        Assert.DoesNotContain("Voltou ao ajuste anterior", vm.ResultText, StringComparison.OrdinalIgnoreCase);
+        Assert.True(vm.HasPendingRevert);
+        Assert.True(vm.KeepVisible);
+
+        // 3a escrita grava 250 W, mas a releitura de confirmação retorna null: não deve limpar a pendência nem anunciar sucesso.
+        gpu.PowerReads.Enqueue(300_000); // leitura inicial da transação de volta
+        gpu.PowerReads.Enqueue(null);    // releitura falha
+        var r2 = await vm.RevertWithResultAsync();
+        Assert.False(r2.Applied);
+        Assert.DoesNotContain("Voltou ao ajuste anterior", vm.ResultText, StringComparison.OrdinalIgnoreCase);
+        Assert.True(vm.HasPendingRevert);
+
+        // Nova tentativa com releitura confirmada finalmente limpa a pendência e anuncia a volta.
+        var r3 = await vm.RevertWithResultAsync();
+        Assert.True(r3.Applied);
+        Assert.Contains("Voltou ao ajuste anterior", vm.ResultText);
+        Assert.False(vm.HasPendingRevert);
+        Assert.Equal(250_000u, gpu.Power);
     }
 }

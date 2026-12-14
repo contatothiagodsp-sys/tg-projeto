@@ -59,6 +59,7 @@ public partial class OcViewModel : ObservableObject, IDisposable
     private IOverclockProvider? _offset;
     private OcRollbackWatchdog? _offsetWatch;
     private IDisposable? _offsetWhea;
+    private GpuOcOutcome? _lastRevertOutcome;
 
     /// <summary>Só nos testes: relógio controlado.</summary>
     internal Func<DateTime> Now { get; init; }
@@ -284,41 +285,46 @@ public partial class OcViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Tudo ou nada (GpuOcTransaction). "Aplicado" só depois de ler de volta.</summary>
-    private async Task<bool> ApplyAsync(uint mw, uint? cap, bool askToKeep)
+    private async Task<GpuOcOutcome> ApplyAsync(uint mw, uint? cap, bool askToKeep)
     {
-        if (_gpu == null) return false;
+        if (_gpu == null) return new GpuOcOutcome(false, false, "Placa NVIDIA indisponível.");
         Busy = true;
         uint? previousCap = _currentCap;
-        uint? previousMw = _gpu.PowerLimitMw();
         _svc.ArmWatchdog(); // se o PC travar nos próximos 30 min, o perfil não é reaplicado sozinho
+        GpuOcOutcome? appliedOutcome = null;
         try
         {
             var outcome = await Task.Run(() => GpuOcTransaction.Apply(_gpu, mw, cap, previousCap, Wait)).ConfigureAwait(false);
             if (outcome.Applied)
             {
-                SetCap(cap);
-                Infrastructure.AppLog.Info("oc", outcome.Message);
-                ResultText = outcome.Message;
-                if (askToKeep && previousMw is uint pm)
-                {
+                appliedOutcome = outcome;
+                // Arma a janela de confirmação antes de persistir nas configurações, para erro de gravação não deixar OC sem prazo.
+                if (askToKeep && outcome.PreviousMw is uint pm)
                     _confirmSession.Arm(pm, previousCap, TimeSpan.FromSeconds(KeepSeconds));
-                    ResultText += $" Manter? Sem resposta em {KeepSeconds} s, volta ao anterior.";
-                }
-                return true;
+
+                Infrastructure.AppLog.Info("oc", outcome.Message);
+                ResultText = outcome.Message + (askToKeep && outcome.PreviousMw != null ? $" Manter? Sem resposta em {KeepSeconds} s, volta ao anterior." : "");
+                SetCap(cap);
+                return outcome;
             }
             else
             {
                 if (outcome.Restored) _svc.DisarmWatchdog(); // nada ficou valendo
                 Infrastructure.AppLog.Error("oc", outcome.Message);
                 ResultText = outcome.Message;
-                return false;
+                return outcome;
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Infrastructure.AppLog.Error("oc", ex);
+            if (appliedOutcome != null)
+            {
+                ResultText = appliedOutcome.Message + $" (Aviso: falha ao salvar configurações: {ex.Message})";
+                return appliedOutcome;
+            }
             ResultText = "Erro ao aplicar: " + ex.Message;
-            return false;
+            return new GpuOcOutcome(false, false, ResultText);
         }
         finally
         {
@@ -342,15 +348,28 @@ public partial class OcViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private Task Revert() => _confirmSession.RevertAsync();
+    private Task Revert() => RevertWithResultAsync();
+
+    internal async Task<GpuOcOutcome> RevertWithResultAsync()
+    {
+        _lastRevertOutcome = null;
+        bool ok = await _confirmSession.RevertAsync().ConfigureAwait(false);
+        return _lastRevertOutcome ?? new GpuOcOutcome(ok, ok, ResultText);
+    }
 
     private async Task<bool> RevertPendingCoreAsync(OcPendingAdjustment before)
     {
-        PowerW = Math.Clamp(before.PreviousPowerMw / 1000.0, PowerMinW, PowerMaxW);
-        CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), before.PreviousCapMhz));
-        bool ok = await ApplyAsync(before.PreviousPowerMw, before.PreviousCapMhz, askToKeep: false).ConfigureAwait(false);
-        ResultText = "Voltou ao ajuste anterior. " + ResultText;
-        return ok;
+        var outcome = await ApplyAsync(before.PreviousPowerMw, before.PreviousCapMhz, askToKeep: false).ConfigureAwait(false);
+        _lastRevertOutcome = outcome;
+        if (outcome.Applied)
+        {
+            PowerW = Math.Clamp(before.PreviousPowerMw / 1000.0, PowerMinW, PowerMaxW);
+            CapIndex = Math.Max(0, OcClockState.SelectedChip(_caps.Select(c => c.Cap).ToList(), before.PreviousCapMhz));
+            ResultText = "Voltou ao ajuste anterior. " + outcome.Message;
+            return true;
+        }
+        ResultText = "Não foi possível voltar ao ajuste anterior: " + outcome.Message;
+        return false;
     }
 
     [RelayCommand]
