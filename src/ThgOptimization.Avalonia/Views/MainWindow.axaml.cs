@@ -881,7 +881,8 @@ public partial class MainWindow : Window
                 try { GameBoostSession.Revert(_settings, _ctx.Tweaks); } catch { }
             _settings.AutoGameMode = false;
         }
-        try { _settings.Save(); } catch { }
+        if (!_settings.IncompleteLoad || _settings.TweakBackup.Count > 0)
+            try { _settings.Save(); } catch (Exception ex) { AppLog.Warn("saida", ex); }
         try { _ctx.Rgb?.Dispose(); } catch { }
         foreach (var cached in _pageCache.Values)
             if (cached is IDisposable disposable)

@@ -277,4 +277,49 @@ public class SettingsSnapshotTests
             try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void L040_missing_or_unreadable_settings_reads_backups_independently_and_survives_reopens()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l040-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l040");
+            var seed = new AppSettings();
+            seed.TweakBackup["power"] = "381b4222-f694-41f0-9685-ff5bb260df2e";
+            seed.TweakBackup["clean.diagtrack"] = "2";
+            seed.SaveTo(dir, vault);
+
+            // Caso 1: settings.json e settings.json.bak ausentes, backups.json válido.
+            File.Delete(Path.Combine(dir, "settings.json"));
+            if (File.Exists(Path.Combine(dir, "settings.json.bak")))
+                File.Delete(Path.Combine(dir, "settings.json.bak"));
+
+            var open1 = AppSettings.LoadFrom(dir, vault);
+            Assert.True(open1.IncompleteLoad);
+            Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", open1.TweakBackup["power"]);
+            Assert.Equal("2", open1.TweakBackup["clean.diagtrack"]);
+
+            open1.SaveTo(dir, vault);
+            var open2 = AppSettings.LoadFrom(dir, vault);
+            Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", open2.TweakBackup["power"]);
+            Assert.Equal("2", open2.TweakBackup["clean.diagtrack"]);
+
+            // Caso 2: settings.json e .bak ilegíveis; backups.json e sessions.json válidos são lidos independentemente.
+            File.WriteAllBytes(Path.Combine(dir, "settings.json"), new byte[] { 0x01, 0x02, 0xFF, 0x00 });
+            File.WriteAllBytes(Path.Combine(dir, "settings.json.bak"), new byte[] { 0x03, 0x04, 0xFF, 0x00 });
+
+            var open3 = AppSettings.LoadFrom(dir, vault);
+            Assert.True(open3.IncompleteLoad);
+            Assert.Contains("settings.json", open3.UnreadableFiles);
+            Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", open3.TweakBackup["power"]);
+            Assert.Equal("2", open3.TweakBackup["clean.diagtrack"]);
+            Assert.Equal(2, Directory.GetFiles(dir, "settings.json*.ilegivel-*").Length);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

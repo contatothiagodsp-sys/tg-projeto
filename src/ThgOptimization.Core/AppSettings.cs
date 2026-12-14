@@ -336,6 +336,11 @@ public sealed class AppSettings
     /// <summary>Aviso de pasta movida para quarentena (.nao-confiavel-*) e itens descartados na migração segura.</summary>
     public QuarantineNotice? QuarantineNotice { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool IncompleteLoad { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<string> UnreadableFiles { get; set; } = Array.Empty<string>();
+
     public static AppSettings Load() => LoadFrom(Folder, Infrastructure.CryptoVault.Default, allowLegacyExternalMigration: true);
 
     internal static AppSettings LoadFrom(string folder, Infrastructure.CryptoVault vault, bool allowLegacyExternalMigration = false)
@@ -345,38 +350,65 @@ public sealed class AppSettings
         SweepStaleTemps(folder);
 
         string mainPath = Path.Combine(folder, "settings.json");
-        bool hadSettingsInFolder = File.Exists(mainPath) || File.Exists(mainPath + ".bak");
+        string backupsPath = Path.Combine(folder, "backups.json");
+        string sessionsPath = Path.Combine(folder, "sessions.json");
 
-        if (!hadSettingsInFolder && TryRecoverFromQuarantine(folder, vault) is { } recovered)
+        bool hasAnyStoreFile =
+            File.Exists(mainPath) || File.Exists(mainPath + ".bak")
+            || File.Exists(backupsPath) || File.Exists(backupsPath + ".bak")
+            || File.Exists(sessionsPath) || File.Exists(sessionsPath + ".bak");
+
+        if (!hasAnyStoreFile && TryRecoverFromQuarantine(folder, vault) is { } recovered)
             return recovered;
 
-        if (allowLegacyExternalMigration && !hadSettingsInFolder)
+        if (allowLegacyExternalMigration && !hasAnyStoreFile)
         {
             MigrateLegacy(LegacyFolder, mainPath);
             MigrateLegacy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ResetExplode"), mainPath);
+            hasAnyStoreFile = File.Exists(mainPath) || File.Exists(mainPath + ".bak");
         }
 
-        AppSettings? s = ReadPrimaryOrBackup<AppSettings>(vault, mainPath, "settings.json", strict, out bool legacySettings);
-        if (s is null)
+        if (!hasAnyStoreFile)
             return Infrastructure.SettingsMigration.NewInstall(AppUpdater.Current.ToString());
 
+        var unreadable = new List<string>();
+        AppSettings? s = ReadPrimaryOrBackup<AppSettings>(vault, mainPath, "settings.json", strict, out bool legacySettings, out bool mainUnreadable);
+        if (mainUnreadable) unreadable.Add("settings.json");
+
+        bool settingsMissingOrUnreadable = s is null;
         bool splitMigrated = false;
-        var backups = ReadPrimaryOrBackup<AppBackupsDoc>(vault, Path.Combine(folder, "backups.json"), "backups.json", strict, out _);
+
+        var backups = ReadPrimaryOrBackup<AppBackupsDoc>(vault, backupsPath, "backups.json", strict, out _, out bool backupsUnreadable);
+        if (backupsUnreadable) unreadable.Add("backups.json");
+
+        var sessions = ReadPrimaryOrBackup<AppSessionsDoc>(vault, sessionsPath, "sessions.json", strict, out _, out bool sessionsUnreadable);
+        if (sessionsUnreadable) unreadable.Add("sessions.json");
+
+        if (s is null)
+            s = new AppSettings { LastSeenVersion = AppUpdater.Current.ToString() };
+
         if (backups != null)
             ApplyBackups(s, backups);
-        else
+        else if (!backupsUnreadable)
             splitMigrated = true;
 
-        var sessions = ReadPrimaryOrBackup<AppSessionsDoc>(vault, Path.Combine(folder, "sessions.json"), "sessions.json", strict, out _);
         if (sessions != null)
             ApplySessions(s, sessions);
-        else
+        else if (!sessionsUnreadable)
             splitMigrated = true;
+
+        s.IncompleteLoad = settingsMissingOrUnreadable || unreadable.Count > 0;
+        s.UnreadableFiles = unreadable;
 
         if (s.ThemeMode == "") s.ThemeMode = s.LightTheme ? ThemeModes.Light : ThemeModes.System;
         Infrastructure.SettingsMigration.Apply(s);
 
-        if (legacySettings || splitMigrated)
+        if ((legacySettings || splitMigrated) && !settingsMissingOrUnreadable && !backupsUnreadable && !sessionsUnreadable)
+        {
+            try { s.SaveTo(folder, vault); }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("seguranca", ex); }
+        }
+        else if (legacySettings && !settingsMissingOrUnreadable && !backupsUnreadable && s.TweakBackup.Count > 0)
         {
             try { s.SaveTo(folder, vault); }
             catch (Exception ex) { Infrastructure.AppLog.Warn("seguranca", ex); }
@@ -385,14 +417,17 @@ public sealed class AppSettings
     }
 
     private static T? ReadPrimaryOrBackup<T>(
-        Infrastructure.CryptoVault vault, string primaryPath, string logicalContext, bool strict, out bool wasLegacyPlaintext) where T : class
+        Infrastructure.CryptoVault vault, string primaryPath, string logicalContext, bool strict, out bool wasLegacyPlaintext, out bool hadUnreadable) where T : class
     {
         wasLegacyPlaintext = false;
+        hadUnreadable = false;
+        bool existed = false;
         foreach (var path in new[] { primaryPath, primaryPath + ".bak" })
         {
             try
             {
                 if (!File.Exists(path)) continue;
+                existed = true;
                 // AAD usa o nome lógico (ex.: "settings.json"), nunca ".bak".
                 var read = vault.ReadJsonCompat<T>(path, Infrastructure.VaultPurpose.Settings, SaveOptions, logicalContext, allowLegacyPlaintext: !strict);
                 if (read.Tampered)
@@ -406,9 +441,13 @@ public sealed class AppSettings
             }
             catch (Exception ex) { Infrastructure.AppLog.Warn("settings", ex); }
         }
-        // Existe e não deu para ler (chave do cofre perdida, arquivo corrompido): põe de lado antes que a próxima
-        // gravação escreva por cima. Com a chave de volta, dá para recuperar renomeando.
-        QuarantineUnreadable(primaryPath);
+        if (existed)
+        {
+            hadUnreadable = true;
+            // Existe e não deu para ler (chave do cofre perdida, arquivo corrompido): põe de lado antes que a próxima
+            // gravação escreva por cima. Com a chave de volta, dá para recuperar renomeando.
+            QuarantineUnreadable(primaryPath);
+        }
         return null;
     }
 
@@ -622,9 +661,14 @@ public sealed class AppSettings
         {
             if (revision <= _writtenRevision) return;
             using var settingsLock = AcquireSettingsMutex(folder);
-            vault.WriteJsonAtomic(Path.Combine(folder, "backups.json"), backupsDoc, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "backups.json");
-            vault.WriteJsonAtomic(Path.Combine(folder, "sessions.json"), sessionsDoc, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "sessions.json");
-            vault.WriteJsonAtomic(Path.Combine(folder, "settings.json"), copy, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "settings.json");
+            bool CanOverwrite(string file) =>
+                !UnreadableFiles.Contains(file, StringComparer.OrdinalIgnoreCase) || !File.Exists(Path.Combine(folder, file));
+            if (CanOverwrite("backups.json"))
+                vault.WriteJsonAtomic(Path.Combine(folder, "backups.json"), backupsDoc, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "backups.json");
+            if (CanOverwrite("sessions.json"))
+                vault.WriteJsonAtomic(Path.Combine(folder, "sessions.json"), sessionsDoc, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "sessions.json");
+            if (CanOverwrite("settings.json"))
+                vault.WriteJsonAtomic(Path.Combine(folder, "settings.json"), copy, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "settings.json");
             string marker = Path.Combine(folder, VaultStrictMarker);
             if (!File.Exists(marker))
             {
