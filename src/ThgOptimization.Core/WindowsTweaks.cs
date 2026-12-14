@@ -89,6 +89,23 @@ public static partial class WindowsTweaks
     /// <summary>Todos os ajustes disponíveis neste Windows, na ordem em que o TURBO aplica (plano antes das opções do plano).</summary>
     public static List<Tweak> All() => Definitions().Where(t => { try { return t.Available(); } catch { return false; } }).ToList();
 
+    /// <summary>
+    /// Catálogo somente de reversão (independente de <see cref="Tweak.Available"/>), reunindo ajustes do Windows,
+    /// legados (ex.: inputqueues), Limpeza do Windows ("clean.*") e Competitivo ("comp.*").
+    /// Nunca deve ser exibido na tela de aplicação (<see cref="All"/> permanece filtrado).
+    /// </summary>
+    internal static List<Tweak> RestoreCatalog(AppSettings s)
+    {
+        var main = Definitions();
+        var catalog = new List<Tweak>(main);
+        var seen = new HashSet<string>(main.Select(t => t.Id), StringComparer.Ordinal);
+        foreach (var t in CleanupTweaks())
+            if (seen.Add(t.Id)) catalog.Add(t);
+        foreach (var t in CompetitiveDefinitions(main, s))
+            if (seen.Add(t.Id)) catalog.Add(t);
+        return catalog;
+    }
+
     internal static List<Tweak> Definitions() => new()
     {
         new Tweak
@@ -750,7 +767,9 @@ public static partial class WindowsTweaks
         },
         Restore = s =>
         {
-            foreach (var (key, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList())
+            var matches = s.TweakBackup.Where(kv => kv.Key.StartsWith(id + ".")).ToList();
+            if (matches.Count == 0) return;
+            foreach (var (key, prev) in matches)
             {
                 if (prev is null) continue;
                 if (SafeGuid(key[(id.Length + 1)..]) is not string scheme || !int.TryParse(prev, out int v)) continue; // valor alterado fora do app

@@ -74,4 +74,33 @@ public class RecoveryCenterTests
         Assert.Equal("381b4222-f694-41f0-9685-ff5bb260df2e", s.TweakBackup["power"]);
         Assert.Equal("v1", s.TweakBackup["chave.desconhecida"]);
     }
+
+    [Fact]
+    public void L005b_restore_catalog_covers_legacy_and_cleanup_without_exposing_them_in_All()
+    {
+        var s = new AppSettings { AutoGameMode = true, GameModeTimer = true };
+        var shownIds = WindowsTweaks.All().Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain("clean.diagtrack", shownIds);
+        Assert.DoesNotContain("comp.hpet", shownIds);
+        Assert.DoesNotContain("comp.timer", shownIds);
+
+        var catalogIds = WindowsTweaks.RestoreCatalog(s).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("clean.diagtrack", catalogIds);
+        Assert.Contains("inputqueues", catalogIds);
+        Assert.Contains("thread.director", catalogIds);
+        Assert.Contains("comp.hpet", catalogIds);
+        Assert.Contains("comp.timer", catalogIds);
+        Assert.Contains("comp.ulps", catalogIds);
+        Assert.Contains("gpumsi", catalogIds);
+
+        // Chave conhecida (comp.timer) + chave desconhecida no catálogo:
+        // a conhecida é restaurada e a desconhecida é conservada com pendência reportada.
+        s.TweakBackup["comp.timer"] = "False|False";
+        s.TweakBackup["comp.legado.desconhecido"] = "valor-antigo";
+        var failed = RecoveryCenter.Restore(RecoveryCenter.Competitive, s);
+        Assert.False(s.AutoGameMode);
+        Assert.False(s.GameModeTimer);
+        Assert.NotEmpty(failed);
+        Assert.Equal("valor-antigo", s.TweakBackup["comp.legado.desconhecido"]);
+    }
 }

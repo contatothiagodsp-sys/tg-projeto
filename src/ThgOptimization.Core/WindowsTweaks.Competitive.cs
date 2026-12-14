@@ -533,7 +533,9 @@ public static partial class WindowsTweaks
         },
         Restore = s =>
         {
-            foreach (var (bk, prev) in s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.gta@")).ToList())
+            var matches = s.TweakBackup.Where(kv => kv.Key.StartsWith("comp.gta@")).ToList();
+            if (matches.Count == 0) return;
+            foreach (var (bk, prev) in matches)
             {
                 string exe = bk["comp.gta@".Length..];
                 if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;

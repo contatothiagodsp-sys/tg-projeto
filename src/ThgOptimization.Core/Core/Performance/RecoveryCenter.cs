@@ -63,6 +63,10 @@ public static class RecoveryCenter
         return $"Cópia anterior movida para quarentena ({folderName}) e preservada no disco. Nenhum item sensível precisou ser descartado.";
     }
 
+    /// <summary>Desfaz um grupo usando o catálogo somente de leitura (independe de Available e inclui Limpeza e Competitivo).</summary>
+    public static IReadOnlyList<string> Restore(string id, AppSettings s) =>
+        Restore(id, s, WindowsTweaks.RestoreCatalog(s));
+
     /// <summary>Desfaz um grupo. Devolve o que não voltou (vazio = tudo voltou). Roda fora da thread da janela.</summary>
     public static IReadOnlyList<string> Restore(string id, AppSettings s, IReadOnlyList<Tweak> tweaks)
     {

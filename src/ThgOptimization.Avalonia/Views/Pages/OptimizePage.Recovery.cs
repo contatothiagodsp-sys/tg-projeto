@@ -36,7 +36,7 @@ public partial class OptimizePage
         {
             string id = item.Id;
             rows.Add(new(item.Title, item.Detail, item.Count, "valor(es) guardado(s)",
-                () => Task.Run(() => RecoveryCenter.Restore(id, ctx.Settings, ctx.Tweaks))));
+                () => Task.Run(() => RecoveryCenter.Restore(id, ctx.Settings))));
         }
         return rows;
     }
