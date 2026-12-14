@@ -426,6 +426,17 @@ public partial class MainWindow : Window
             _ctx.Intelligence = new IntelligenceService(_settings);
             if (_settings.AutoGameMode)
                 await StartGameModeEngineAsync();
+            else if (GameBoostSession.HasPendingSession(_settings))
+            {
+                var pendingRes = await Task.Run(() => GameBoostSession.ResumePendingOnStartup(_settings, _ctx.Tweaks));
+                if (pendingRes is not null)
+                {
+                    _ctx.LastBoostRevert = pendingRes;
+                    ShowToast(
+                        pendingRes.PendingCount == 0 && pendingRes.Notes.Count == 0 ? "GAME BOOST restaurado" : "Pendências do GAME BOOST",
+                        GameBoostSession.FormatRevertSummary(pendingRes));
+                }
+            }
         }
         catch (Exception ex) { AppLog.Warn("intelligence", ex); }
 
@@ -457,12 +468,15 @@ public partial class MainWindow : Window
     {
         if (_settings.AutoGameMode)
         {
-            var (rev, notes) = await Task.Run(() => GameBoostSession.Revert(_settings, _ctx.Tweaks));
+            var res = await Task.Run(() => GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks));
+            _ctx.LastBoostRevert = res;
             _settings.AutoGameMode = false;
             _settings.Save();
             _ctx.GameMode?.Dispose();
             _ctx.GameMode = null;
-            ShowToast("GAME BOOST desligado", $"{rev} ajuste(s) devolvido(s) ao estado original.");
+            ShowToast(
+                res.PendingCount == 0 && res.Notes.Count == 0 ? "GAME BOOST desligado" : "GAME BOOST desligado (com pendências)",
+                GameBoostSession.FormatRevertSummary(res));
         }
         else
         {
@@ -877,8 +891,8 @@ public partial class MainWindow : Window
         try { _ctx.GameMode?.Dispose(); } catch { }
         if (!_settings.BoostKeepAfterExit)
         {
-            if (_settings.AutoGameMode)
-                try { GameBoostSession.Revert(_settings, _ctx.Tweaks); } catch { }
+            if (_settings.AutoGameMode || GameBoostSession.HasPendingSession(_settings))
+                try { GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks); } catch { }
             _settings.AutoGameMode = false;
         }
         if (!_settings.IncompleteLoad || _settings.TweakBackup.Count > 0)

@@ -10,16 +10,38 @@ public partial class OptimizePage
     internal static RecoveryServices RecoveryFor(AppSessionContext ctx, Action afterUndo) => new(
         () => RecoveryGroups(ctx), ctx.ConfirmAsync, ctx.Toast, afterUndo, () => RecoveryCenter.DescribeQuarantine(ctx.Settings));
 
+    internal static RecoveryGroup BuildBoostRecoveryGroup(AppSessionContext ctx)
+    {
+        int pendingSession = GameBoostSession.PendingCount(ctx.Settings);
+        int boost = ctx.BoostActive ? Math.Max(1, pendingSession) : pendingSession;
+        return new("GAME BOOST", "Ajustes da sessão de jogo (voltam sozinhos ao desligar o Boost ou fechar o tHg).", boost, "ajuste(s) ligado(s)", async () =>
+        {
+            if (ctx.BoostActive)
+            {
+                ctx.LastBoostRevert = null;
+                await ctx.ToggleBoostAsync();
+                if (ctx.LastBoostRevert is { } res)
+                {
+                    if (res.Notes.Count > 0) return res.Notes;
+                    if (res.PendingCount > 0) return new[] { $"{res.PendingCount} pendência(s) restante(s) no GAME BOOST." };
+                }
+                int stillPending = GameBoostSession.PendingCount(ctx.Settings);
+                return stillPending > 0 ? new[] { $"{stillPending} pendência(s) restante(s) no GAME BOOST." } : Array.Empty<string>();
+            }
+            if (GameBoostSession.HasPendingSession(ctx.Settings))
+            {
+                var res = await Task.Run(() => GameBoostSession.RevertDetailed(ctx.Settings, ctx.Tweaks));
+                ctx.LastBoostRevert = res;
+                if (res.Notes.Count > 0) return res.Notes;
+                if (res.PendingCount > 0) return new[] { $"{res.PendingCount} pendência(s) restante(s) no GAME BOOST." };
+            }
+            return Array.Empty<string>();
+        });
+    }
+
     private static List<RecoveryGroup> RecoveryGroups(AppSessionContext ctx)
     {
-        var rows = new List<RecoveryGroup>();
-
-        int boost = ctx.BoostActive ? Math.Max(1, ctx.Settings.Read(s => s.BoostSessionTweaks.Count)) : 0;
-        rows.Add(new("GAME BOOST", "Ajustes da sessão de jogo (voltam sozinhos ao desligar o Boost ou fechar o tHg).", boost, "ajuste(s) ligado(s)", async () =>
-        {
-            if (ctx.BoostActive) await ctx.ToggleBoostAsync();
-            return Array.Empty<string>();
-        }));
+        var rows = new List<RecoveryGroup> { BuildBoostRecoveryGroup(ctx) };
 
         int fans = ctx.Fans?.Channels.Count(c => c.Preset != "bios") ?? ctx.Settings.Read(s => s.Fans.Channels.Count(c => c.Preset != "bios"));
         rows.Add(new("Curvas de fan", "Saídas de fan seguindo uma curva do tHg (Meu PC › Fans).", fans, "saída(s) em curva", () =>

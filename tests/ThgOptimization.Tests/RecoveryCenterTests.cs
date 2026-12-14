@@ -757,4 +757,124 @@ public class RecoveryCenterTests
         Assert.Single(sAjustesFail.TweakBackup, kv => kv.Key == "power");
         Assert.DoesNotContain(toastsFail, t => t.Contains("voltaram ao padrão"));
     }
+
+    [Fact]
+    public async Task L011_boost_revert_failure_retains_pending_unknown_ids_and_surfaces_in_recovery_center()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l011-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l011");
+            bool failTweak2 = true;
+            var state = new Dictionary<string, bool> { ["t1"] = true, ["t2"] = true };
+            var tweaks = new List<Tweak>
+            {
+                new()
+                {
+                    Id = "t1", Title = "Ajuste 1",
+                    Read = () => state["t1"],
+                    Restore = _ => state["t1"] = false,
+                },
+                new()
+                {
+                    Id = "t2", Title = "Ajuste 2",
+                    Read = () => state["t2"],
+                    Restore = _ => { if (failTweak2) throw new InvalidOperationException("acesso negado"); state["t2"] = false; },
+                },
+            };
+
+            var s = new AppSettings { AutoGameMode = true };
+            s.BoostSessionTweaks.AddRange(new[] { "t1", "t2", "legado.desconhecido" });
+
+            // 1. Falha ao desligar um entre os ajustes: t1 volta, t2 e legado.desconhecido ficam pendentes.
+            var res1 = GameBoostSession.RevertDetailed(s, tweaks);
+            s.AutoGameMode = false;
+            s.SaveTo(dir, vault);
+
+            Assert.Equal(1, res1.Reverted);
+            Assert.Equal(2, res1.PendingCount);
+            Assert.NotEmpty(res1.Notes);
+            Assert.False(state["t1"]);
+            Assert.DoesNotContain("t1", s.BoostSessionTweaks);
+            Assert.Contains("t2", s.BoostSessionTweaks);
+            Assert.Contains("legado.desconhecido", s.BoostSessionTweaks);
+            Assert.True(GameBoostSession.HasPendingSession(s));
+            Assert.Contains("pendência", GameBoostSession.FormatRevertSummary(res1));
+
+            // 2. Reinicia em memória com AutoGameMode = false: Central mostra a pendência mesmo com Boost desligado.
+            var reloaded = AppSettings.LoadFrom(dir, vault);
+            Assert.False(reloaded.AutoGameMode);
+            Assert.True(GameBoostSession.HasPendingSession(reloaded));
+
+            // Retomada na inicialização (ainda com falha em t2) mantém pendência e produz resumo parcial.
+            var startupRes = GameBoostSession.ResumePendingOnStartup(reloaded, tweaks);
+            Assert.NotNull(startupRes);
+            Assert.Equal(2, startupRes!.PendingCount);
+            Assert.Contains("Ajuste 2", string.Join(" ", startupRes.Notes));
+
+            using var monitor = new SensorMonitor();
+            using var frames = new FrameMonitor();
+            var toasts = new List<string>();
+            var ctx = new ThgOptimization.Services.AppSessionContext
+            {
+                Settings = reloaded,
+                Monitor = monitor,
+                Frames = frames,
+                ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
+                InfoAsync = (_, _) => Task.CompletedTask,
+                Toast = (t, m) => toasts.Add(t + ": " + m),
+                NavigateTo = _ => { },
+                RefreshDashboard = () => { },
+                CheckUpdateManualAsync = () => Task.CompletedTask,
+                ToggleOverlay = () => { },
+                ToggleBoostAsync = () => Task.CompletedTask,
+            };
+            ctx.Tweaks.Clear();
+            ctx.Tweaks.AddRange(tweaks);
+
+            // BoostGpuPrefExes também entra na contagem da Central e retém item que falha na reversão (provedor falso).
+            reloaded.BoostGpuPrefExes.Add(@"C:\Jogos\jogo-l011.exe");
+            Assert.Equal(3, ThgOptimization.Views.Pages.OptimizePage.BuildBoostRecoveryGroup(ctx).Count);
+            var gpuFailRes = GameBoostSession.RevertDetailed(
+                reloaded,
+                tweaks,
+                _ => GameBoostSession.HighPerformanceGpu,
+                _ => throw new UnauthorizedAccessException("registro negado"));
+            Assert.Contains(@"C:\Jogos\jogo-l011.exe", reloaded.BoostGpuPrefExes);
+            Assert.Contains(gpuFailRes.Notes, n => n.Contains("Preferência de GPU"));
+            var gpuOkRes = GameBoostSession.RevertDetailed(
+                reloaded,
+                tweaks,
+                _ => GameBoostSession.HighPerformanceGpu,
+                _ => { });
+            Assert.DoesNotContain(@"C:\Jogos\jogo-l011.exe", reloaded.BoostGpuPrefExes);
+            Assert.Equal(1, gpuOkRes.Reverted);
+
+            var recoveryVm = new ThgOptimization.ViewModels.RecoveryViewModel(
+                ThgOptimization.Views.Pages.OptimizePage.RecoveryFor(ctx, () => { }));
+            recoveryVm.Refresh();
+
+            var boostRow = Assert.Single(recoveryVm.Rows, r => r.Title == "GAME BOOST");
+            Assert.True(boostRow.Changed, "Central deve mostrar pendência de GAME BOOST mesmo com AutoGameMode = false.");
+
+            // Nova tentativa ainda com falha em t2: propaga falha no resumo/status e não apaga t2 nem legado.desconhecido.
+            await boostRow.UndoCommand.ExecuteAsync(null);
+            Assert.Contains("Ajuste 2", recoveryVm.Status);
+            Assert.Contains(toasts, t => t.Contains("Parte não voltou"));
+            Assert.Contains("t2", reloaded.BoostSessionTweaks);
+            Assert.Contains("legado.desconhecido", reloaded.BoostSessionTweaks);
+
+            // Falha sanada: nova tentativa devolve t2 e mantém apenas legado.desconhecido com pendência explícita.
+            failTweak2 = false;
+            await recoveryVm.Rows.Single(r => r.Title == "GAME BOOST").UndoCommand.ExecuteAsync(null);
+            Assert.False(state["t2"]);
+            Assert.DoesNotContain("t2", reloaded.BoostSessionTweaks);
+            Assert.Contains("legado.desconhecido", reloaded.BoostSessionTweaks);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

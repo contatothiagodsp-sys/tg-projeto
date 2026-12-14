@@ -23,6 +23,8 @@ public sealed class AppSessionContext
     public UpdateInfo? AvailableUpdate { get; set; }
     public bool BoostActive => Settings.AutoGameMode;
     public bool OverlayActive { get; set; }
+    /// <summary>Último resultado de reversão do GAME BOOST, para a Central e resumos exibirem pendências.</summary>
+    internal Core.Performance.BoostRevertResult? LastBoostRevert { get; set; }
     /// <summary>Última medição PresentMon (botão da página Jogos ou atalho global).</summary>
     public Core.Benchmark.PresentMonSummary? LastCapture { get; set; }
 

@@ -113,6 +113,9 @@ public sealed partial class RecoveryViewModel : ObservableObject
         finally { Busy = false; }
         Refresh();
         _svc.AfterUndo();
+        bool anyStillPending = rows.Any(orig => Rows.FirstOrDefault(cur => cur.Title == orig.Title)?.Group.Count > 0);
+        if (failed.Count == 0 && anyStillPending)
+            failed.Add("Alguns itens continuam pendentes após a tentativa.");
         int remainingItems = Rows.Sum(r => r.Group.Count);
         Status = failed.Count == 0
             ? $"Pronto: {rows.Count} grupo(s) de volta ao original. Ajustes que pedem reinício valem depois de reiniciar o PC."

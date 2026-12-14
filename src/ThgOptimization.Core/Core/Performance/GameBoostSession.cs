@@ -3,6 +3,9 @@ namespace ThgOptimization.Core.Performance;
 /// <summary>Resultado de ligar a camada do Windows do GAME BOOST.</summary>
 public sealed record BoostLayerResult(int Applied, int AlreadyOn, int Failed, int RestartPending, List<string> Notes);
 
+/// <summary>Resultado detalhado de desligar/restaurar a sessão do GAME BOOST.</summary>
+public sealed record BoostRevertResult(int Reverted, int PendingCount, List<string> Notes);
+
 /// <summary>
 /// Camada do Windows do GAME BOOST (2.4): liga, num clique, todos os ajustes do Windows que valem sem reiniciar e
 /// devolve cada um ao valor de antes quando o Boost desliga ou o app fecha.
@@ -90,6 +93,19 @@ public static class GameBoostSession
     /// <summary>Devolve ao valor de antes tudo o que o Boost ligou. Retorna quantos voltaram e o que não voltou.</summary>
     public static (int Reverted, List<string> Notes) Revert(AppSettings s, IReadOnlyList<Tweak> all)
     {
+        var res = RevertDetailed(s, all);
+        return (res.Reverted, res.Notes);
+    }
+
+    public static BoostRevertResult RevertDetailed(AppSettings s, IReadOnlyList<Tweak> all) =>
+        RevertDetailed(s, all, readGpuPref: null, deleteGpuPref: null);
+
+    internal static BoostRevertResult RevertDetailed(
+        AppSettings s,
+        IReadOnlyList<Tweak> all,
+        Func<string, string?>? readGpuPref,
+        Action<string>? deleteGpuPref)
+    {
         var ids = s.CopyList(x => x.BoostSessionTweaks);
         var notes = new List<string>();
         int reverted = 0;
@@ -98,13 +114,37 @@ public static class GameBoostSession
         {
             string id = ids[i];
             var t = all.FirstOrDefault(x => x.Id == id);
-            if (t == null) { Forget(s, id); continue; }
+            if (t == null)
+            {
+                notes.Add($"Ajuste '{id}': definição indisponível para restaurar (mantido pendente).");
+                continue;
+            }
             try
             {
                 t.Restore(s);
-                if (SafeRead(t) == true) t.Write(false, s); // sem cópia do valor de antes: volta ao padrão do Windows
-                reverted++;
-                Forget(s, id);
+                bool? after = SafeRead(t);
+                if (after == true)
+                {
+                    t.Write(false, s); // sem cópia do valor de antes: volta ao padrão do Windows
+                    after = SafeRead(t);
+                }
+
+                var matchingBackups = s.Read(x => x.TweakBackup.Keys
+                    .Where(k => WindowsTweaks.BackupMatchesTweak(k, t.Id))
+                    .ToList());
+                bool backupConfirmed = matchingBackups.Count == 0
+                    || t.VerifyRestoredKeys == null
+                    || matchingBackups.All(k => t.VerifyRestoredKeys(s).Contains(k, StringComparer.Ordinal));
+
+                if (after == false && backupConfirmed)
+                {
+                    reverted++;
+                    Forget(s, id);
+                }
+                else
+                {
+                    notes.Add($"{t.Title}: não foi possível confirmar a volta ao valor original (mantido pendente).");
+                }
             }
             catch (Exception ex)
             {
@@ -112,13 +152,36 @@ public static class GameBoostSession
                 Infrastructure.AppLog.Warn("boost", ex);
             }
         }
-        try { reverted += RevertGpuPreference(s); }
+        try
+        {
+            var (gpuRev, gpuNotes) = RevertGpuPreferenceDetailed(s, readGpuPref, deleteGpuPref);
+            reverted += gpuRev;
+            notes.AddRange(gpuNotes);
+        }
         catch (Exception ex) { notes.Add("Preferência de GPU dos jogos: " + ex.Message); }
         s.Save();
-        return (reverted, notes);
+        return new BoostRevertResult(reverted, PendingCount(s), notes);
     }
 
-    public static bool HasPendingSession(AppSettings s) => s.Read(x => x.BoostSessionTweaks.Count > 0 || x.BoostGpuPrefExes.Count > 0);
+    public static int PendingCount(AppSettings s) =>
+        s.Read(x => x.BoostSessionTweaks.Count + x.BoostGpuPrefExes.Count);
+
+    public static bool HasPendingSession(AppSettings s) => PendingCount(s) > 0;
+
+    /// <summary>Retoma a restauração na inicialização quando o Boost está desligado mas há itens pendentes de sessão anterior.</summary>
+    public static BoostRevertResult? ResumePendingOnStartup(AppSettings s, IReadOnlyList<Tweak> all)
+    {
+        if (s.AutoGameMode || !HasPendingSession(s)) return null;
+        return RevertDetailed(s, all);
+    }
+
+    public static string FormatRevertSummary(BoostRevertResult res)
+    {
+        if (res.Notes.Count == 0 && res.PendingCount == 0)
+            return $"{res.Reverted} ajuste(s) devolvido(s) ao estado original.";
+        string detail = res.Notes.Count > 0 ? " " + string.Join("; ", res.Notes.Take(3)) : "";
+        return $"{res.Reverted} ajuste(s) devolvido(s); {res.PendingCount} pendência(s) na Central de Restauração.{detail}";
+    }
 
     private const string GpuPrefPath = @"Software\Microsoft\DirectX\UserGpuPreferences";
     internal const string HighPerformanceGpu = "GpuPreference=2;";
@@ -144,19 +207,48 @@ public static class GameBoostSession
     }
 
     /// <summary>Tira só as marcações que o Boost fez e que ninguém mudou depois.</summary>
-    public static int RevertGpuPreference(AppSettings s)
+    public static int RevertGpuPreference(AppSettings s) => RevertGpuPreferenceDetailed(s, null, null).Reverted;
+
+    internal static (int Reverted, List<string> Notes) RevertGpuPreferenceDetailed(
+        AppSettings s,
+        Func<string, string?>? readPref,
+        Action<string>? deletePref)
     {
         var exes = s.CopyList(x => x.BoostGpuPrefExes);
-        if (exes.Count == 0) return 0;
+        var notes = new List<string>();
+        if (exes.Count == 0) return (0, notes);
         int n = 0;
-        using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(GpuPrefPath);
-        foreach (string exe in exes)
+        Microsoft.Win32.RegistryKey? reg = null;
+        try
         {
-            if (k.GetValue(exe) as string == HighPerformanceGpu) { k.DeleteValue(exe, false); n++; }
-            lock (AppSettings.SaveLock) s.BoostGpuPrefExes.Remove(exe);
+            if (readPref == null || deletePref == null)
+                reg = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(GpuPrefPath);
+            Func<string, string?> read = readPref ?? (exe => reg!.GetValue(exe) as string);
+            Action<string> del = deletePref ?? (exe => reg!.DeleteValue(exe, false));
+
+            foreach (string exe in exes)
+            {
+                try
+                {
+                    if (read(exe) == HighPerformanceGpu)
+                    {
+                        del(exe);
+                        n++;
+                    }
+                    lock (AppSettings.SaveLock) s.BoostGpuPrefExes.Remove(exe);
+                }
+                catch (Exception ex)
+                {
+                    notes.Add($"Preferência de GPU ({System.IO.Path.GetFileName(exe)}): {ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            reg?.Dispose();
         }
         s.Save();
-        return n;
+        return (n, notes);
     }
 
     private static bool? SafeRead(Tweak t)
