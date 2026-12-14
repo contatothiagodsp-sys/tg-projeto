@@ -399,22 +399,102 @@ public static unsafe class NvDriverProfiles
         return (ok, errors);
     }
 
+    internal interface INvRestoreSession : IDisposable
+    {
+        (IntPtr Profile, int Status) GetBaseProfile();
+        (IntPtr Profile, int Status) FindApplicationProfile(string exe);
+        (IntPtr Profile, int Status) FindProfileByName(string profileName);
+        int RestoreSetting(IntPtr profile, uint settingId, string? prev);
+        (uint Value, bool Predefined)? GetSetting(IntPtr profile, uint settingId, out int status);
+        int DeleteProfile(IntPtr profile);
+        void Save();
+    }
+
+    private sealed class NvApiRestoreSession : INvRestoreSession
+    {
+        private readonly Session _s = new();
+
+        public (IntPtr Profile, int Status) GetBaseProfile()
+        {
+            if (TryFn(0xDA8466A0) is not IntPtr fn) return (IntPtr.Zero, -1);
+            IntPtr prof;
+            int r = ((delegate* unmanaged<IntPtr, IntPtr*, int>)fn)(_s.H, &prof);
+            return (prof, r);
+        }
+
+        public (IntPtr Profile, int Status) FindApplicationProfile(string exe)
+        {
+            byte* name = stackalloc byte[4096];
+            byte* app = (byte*)NativeMemory.AllocZeroed(AppSize);
+            try
+            {
+                PutString(name, exe);
+                *(uint*)app = AppVer;
+                IntPtr prof;
+                int r = ((delegate* unmanaged<IntPtr, byte*, IntPtr*, byte*, int>)Fn(0xEEE566B2))(_s.H, name, &prof, app);
+                return (r == 0 ? prof : IntPtr.Zero, r);
+            }
+            finally { NativeMemory.Free(app); }
+        }
+
+        public (IntPtr Profile, int Status) FindProfileByName(string profileName)
+        {
+            byte* name = stackalloc byte[4096];
+            PutString(name, profileName);
+            IntPtr prof;
+            int r = ((delegate* unmanaged<IntPtr, byte*, IntPtr*, int>)Fn(0x7E4A9A0B))(_s.H, name, &prof);
+            return (r == 0 ? prof : IntPtr.Zero, r);
+        }
+
+        public int RestoreSetting(IntPtr profile, uint settingId, string? prev) =>
+            RestoreSingleSetting(_s, profile, settingId, prev);
+
+        public (uint Value, bool Predefined)? GetSetting(IntPtr profile, uint settingId, out int status)
+        {
+            byte* st = (byte*)NativeMemory.AllocZeroed(SettingSize);
+            try
+            {
+                *(uint*)st = SettingVer;
+                int r = ((delegate* unmanaged<IntPtr, IntPtr, uint, byte*, int>)Fn(0x73BF8338))(_s.H, profile, settingId, st);
+                status = r;
+                if (r == NVAPI_SETTING_NOT_FOUND || r != 0) return null;
+                return (*(uint*)(st + SetCurOff), *(uint*)(st + SetPredefOff) != 0);
+            }
+            finally { NativeMemory.Free(st); }
+        }
+
+        public int DeleteProfile(IntPtr profile) =>
+            ((delegate* unmanaged<IntPtr, IntPtr, int>)Fn(0x17093206))(_s.H, profile);
+
+        public void Save() => _s.Save();
+        public void Dispose() => _s.Dispose();
+    }
+
     /// <summary>Volta cada configuração ao valor anterior (do usuário) ou ao padrão da NVIDIA.</summary>
     public static string RestoreAll(AppSettings st)
     {
-        var baseKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.base.")).ToList();
-        var keys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.") && !k.StartsWith("nv.profile.") && !k.StartsWith("nv.base.")).ToList();
-        var profileKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.profile.")).ToList();
-        if (keys.Count == 0 && profileKeys.Count == 0 && baseKeys.Count == 0) return "";
+        if (!st.TweakBackup.Keys.Any(k => k.StartsWith("nv.", StringComparison.Ordinal))) return "";
         if (Init() is string e) return e;
+        return RestoreAllCore(st, () => new NvApiRestoreSession());
+    }
+
+    internal static string RestoreAllCore(AppSettings st, Func<INvRestoreSession> openSession)
+    {
+        var baseKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.base.", StringComparison.Ordinal)).ToList();
+        var keys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.", StringComparison.Ordinal) && !k.StartsWith("nv.profile.", StringComparison.Ordinal) && !k.StartsWith("nv.base.", StringComparison.Ordinal)).ToList();
+        var profileKeys = st.TweakBackup.Keys.Where(k => k.StartsWith("nv.profile.", StringComparison.Ordinal)).ToList();
+        if (keys.Count == 0 && profileKeys.Count == 0 && baseKeys.Count == 0) return "";
         var errors = new List<string>();
+        var pendingSettings = new List<(string Key, string Label, IntPtr Prof, uint Id, string? Prev)>();
+        var pendingAbsentProfileKeys = new List<string>();
+        var pendingProfiles = new List<(string Key, string ProfName)>();
+
         try
         {
-            using var s = new Session();
-            if (baseKeys.Count > 0 && TryFn(0xDA8466A0) is IntPtr getBaseFn)
+            using var s = openSession();
+            if (baseKeys.Count > 0)
             {
-                IntPtr baseProf;
-                int rb = ((delegate* unmanaged<IntPtr, IntPtr*, int>)getBaseFn)(s.H, &baseProf);
+                var (baseProf, rb) = s.GetBaseProfile();
                 if (rb == 0 && baseProf != IntPtr.Zero)
                 {
                     foreach (var key in baseKeys)
@@ -422,14 +502,20 @@ public static unsafe class NvDriverProfiles
                         try
                         {
                             uint id = Convert.ToUInt32(key["nv.base.".Length..], 16);
-                            int r = RestoreSingleSetting(s, baseProf, id, st.TweakBackup[key]);
+                            string? prev = st.TweakBackup[key];
+                            int r = s.RestoreSetting(baseProf, id, prev);
+                            string label = $"Global · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}";
                             if (r != 0 && r != NVAPI_SETTING_NOT_FOUND)
-                                errors.Add($"Global · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
+                                errors.Add($"{label}: código {r}");
                             else
-                                st.TweakBackup.Remove(key);
+                                pendingSettings.Add((key, label, baseProf, id, prev));
                         }
                         catch (Exception ex) { errors.Add(ex.Message); }
                     }
+                }
+                else
+                {
+                    errors.Add($"Perfil global: código {rb}");
                 }
             }
 
@@ -438,52 +524,98 @@ public static unsafe class NvDriverProfiles
                 try
                 {
                     int dot = key.LastIndexOf('.');
+                    if (dot <= 3) { errors.Add($"Chave NVIDIA inválida: {key}"); continue; }
                     string exe = key[3..dot];
                     uint id = Convert.ToUInt32(key[(dot + 1)..], 16);
-                    var preset = Catalog.FirstOrDefault(p => p.Exes.Any(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase)))
-                                 ?? new GamePreset(exe, new[] { exe }, true, false);
-                    IntPtr prof = ProfileFor(s, preset, exe, st, create: false);
-                    if (prof == IntPtr.Zero) { st.TweakBackup.Remove(key); continue; }
-                    string prev = st.TweakBackup[key]!;
-                    int r = RestoreSingleSetting(s, prof, id, prev);
+                    string? prev = st.TweakBackup[key];
+                    string label = $"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}";
+                    var (prof, findAppStatus) = s.FindApplicationProfile(exe);
+                    if (findAppStatus is NVAPI_EXECUTABLE_NOT_FOUND or NVAPI_PROFILE_NOT_FOUND)
+                    {
+                        if (prev != null && prev.StartsWith("u:", StringComparison.Ordinal))
+                            errors.Add($"{label}: perfil não encontrado para restaurar valor anterior.");
+                        else
+                            pendingAbsentProfileKeys.Add(key);
+                        continue;
+                    }
+                    if (findAppStatus != 0 || prof == IntPtr.Zero)
+                    {
+                        errors.Add($"{label}: código {findAppStatus}");
+                        continue;
+                    }
+
+                    int r = s.RestoreSetting(prof, id, prev);
                     if (r != 0 && r != NVAPI_SETTING_NOT_FOUND)
-                        errors.Add($"{exe} · {SettingNames.GetValueOrDefault(id, $"0x{id:X8}")}: código {r}");
+                        errors.Add($"{label}: código {r}");
                     else
-                        st.TweakBackup.Remove(key);
+                        pendingSettings.Add((key, label, prof, id, prev));
                 }
                 catch (Exception ex) { errors.Add(ex.Message); }
             }
 
             // Perfis criados pelo app: apaga (os da NVIDIA nunca são apagados).
-            byte* name = stackalloc byte[4096];
             foreach (var key in profileKeys)
             {
                 string profName = key["nv.profile.".Length..];
-                PutString(name, profName);
-                IntPtr prof;
-                int findR = ((delegate* unmanaged<IntPtr, byte*, IntPtr*, int>)Fn(0x7E4A9A0B))(s.H, name, &prof);
-                if (findR == 0)
+                var (prof, findR) = s.FindProfileByName(profName);
+                if (findR == 0 && prof != IntPtr.Zero)
                 {
-                    int delR = ((delegate* unmanaged<IntPtr, IntPtr, int>)Fn(0x17093206))(s.H, prof); // DeleteProfile
+                    int delR = s.DeleteProfile(prof);
                     if (delR == 0 || delR == NVAPI_PROFILE_NOT_FOUND)
-                        st.TweakBackup.Remove(key);
+                        pendingProfiles.Add((key, profName));
                     else
                         errors.Add($"Perfil {profName}: código {delR}");
                 }
                 else if (findR == NVAPI_PROFILE_NOT_FOUND)
                 {
-                    st.TweakBackup.Remove(key);
+                    pendingProfiles.Add((key, profName));
                 }
                 else
                 {
                     errors.Add($"Perfil {profName}: código {findR}");
                 }
             }
+
             s.Save();
+
+            // Só remove chaves de TweakBackup após salvar na NVAPI e confirmar por releitura.
+            foreach (var key in pendingAbsentProfileKeys)
+                st.TweakBackup.Remove(key);
+
+            foreach (var (key, label, prof, id, prev) in pendingSettings)
+            {
+                var cur = s.GetSetting(prof, id, out int stCode);
+                if (stCode != 0 && stCode != NVAPI_SETTING_NOT_FOUND)
+                {
+                    errors.Add($"{label}: releitura falhou (código {stCode})");
+                    continue;
+                }
+                if (SettingMatchesBackup(cur, prev))
+                    st.TweakBackup.Remove(key);
+                else
+                    errors.Add($"{label}: releitura divergiu do valor esperado.");
+            }
+
+            foreach (var (key, profName) in pendingProfiles)
+            {
+                var (_, verifyR) = s.FindProfileByName(profName);
+                if (verifyR == NVAPI_PROFILE_NOT_FOUND)
+                    st.TweakBackup.Remove(key);
+                else
+                    errors.Add($"Perfil {profName}: ainda presente após remoção (código {verifyR}).");
+            }
+
             st.Save();
         }
         catch (Exception ex) { errors.Add($"Sessão NVAPI: {ex.Message}"); }
         return string.Join("; ", errors);
+    }
+
+    private static bool SettingMatchesBackup((uint Value, bool Predefined)? current, string? prev)
+    {
+        if (prev != null && prev.StartsWith("u:", StringComparison.Ordinal))
+            return uint.TryParse(prev[2..], out uint expected) && current is { Value: var v } && v == expected;
+        return current == null || current.Value.Predefined;
     }
 
     private static int RestoreSingleSetting(Session s, IntPtr prof, uint id, string? prev) =>

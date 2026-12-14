@@ -494,4 +494,69 @@ public class RecoveryCenterTests
         public string? DeleteFirewallRule(string ruleName) => null;
         public bool FirewallRuleExists(string ruleName) => !ConfirmReread;
     }
+
+    [Fact]
+    public void Nvidia_restore_requires_reread_confirmation_and_conserves_unconfirmed_keys()
+    {
+        var fake = new FakeNvSession();
+        var s = new AppSettings();
+        s.TweakBackup["nv.base.00000001"] = "u:7";
+        s.TweakBackup["nv.cs2.exe.00000002"] = "pre";
+        s.TweakBackup["nv.lost.exe.00000003"] = "u:5"; // profile ausente não deve apagar valor do usuário
+        s.TweakBackup["nv.profile.tHg · CS2"] = "created";
+
+        // Caso 1: escrita retorna 0, mas releitura diverge (valor errado, perfil ainda encontrado).
+        fake.ConfirmReread = false;
+        string err1 = NvDriverProfiles.RestoreAllCore(s, () => fake);
+        Assert.NotEmpty(err1);
+        Assert.True(s.TweakBackup.ContainsKey("nv.base.00000001"));
+        Assert.True(s.TweakBackup.ContainsKey("nv.cs2.exe.00000002"));
+        Assert.True(s.TweakBackup.ContainsKey("nv.lost.exe.00000003"));
+        Assert.True(s.TweakBackup.ContainsKey("nv.profile.tHg · CS2"));
+
+        // Caso 2: falha no SaveSettings -> nenhuma chave é removida.
+        fake.FailSave = true;
+        fake.ConfirmReread = true;
+        string errSave = NvDriverProfiles.RestoreAllCore(s, () => fake);
+        Assert.NotEmpty(errSave);
+        Assert.Equal(4, s.TweakBackup.Count);
+
+        // Caso 3: SaveSettings ok e releitura confirma base, cs2 e profile; lost.exe (u:5 com perfil ausente) permanece pendente.
+        fake.FailSave = false;
+        fake.ConfirmReread = true;
+        string err2 = NvDriverProfiles.RestoreAllCore(s, () => fake);
+        Assert.NotEmpty(err2);
+        Assert.False(s.TweakBackup.ContainsKey("nv.base.00000001"));
+        Assert.False(s.TweakBackup.ContainsKey("nv.cs2.exe.00000002"));
+        Assert.False(s.TweakBackup.ContainsKey("nv.profile.tHg · CS2"));
+        Assert.True(s.TweakBackup.ContainsKey("nv.lost.exe.00000003"));
+    }
+
+    private sealed class FakeNvSession : NvDriverProfiles.INvRestoreSession
+    {
+        public bool ConfirmReread;
+        public bool FailSave;
+        private static readonly IntPtr BaseProf = new(1);
+        private static readonly IntPtr Cs2Prof = new(2);
+        private static readonly IntPtr CustomProf = new(3);
+
+        public (IntPtr Profile, int Status) GetBaseProfile() => (BaseProf, 0);
+        public (IntPtr Profile, int Status) FindApplicationProfile(string exe) =>
+            exe.Equals("cs2.exe", StringComparison.OrdinalIgnoreCase) ? (Cs2Prof, 0) : (IntPtr.Zero, -163);
+        public (IntPtr Profile, int Status) FindProfileByName(string profileName) =>
+            ConfirmReread ? (IntPtr.Zero, -163) : (CustomProf, 0);
+        public int RestoreSetting(IntPtr profile, uint settingId, string? prev) => 0;
+        public (uint Value, bool Predefined)? GetSetting(IntPtr profile, uint settingId, out int status)
+        {
+            status = 0;
+            if (profile == BaseProf && settingId == 1)
+                return ConfirmReread ? (7u, false) : (99u, false);
+            if (profile == Cs2Prof && settingId == 2)
+                return ConfirmReread ? (0u, true) : (42u, false);
+            return null;
+        }
+        public int DeleteProfile(IntPtr profile) => 0;
+        public void Save() { if (FailSave) throw new InvalidOperationException("SaveSettings falhou"); }
+        public void Dispose() { }
+    }
 }
