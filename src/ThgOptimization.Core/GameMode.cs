@@ -1156,6 +1156,34 @@ public static class PowerPlan
     }
 }
 
+public enum CpuTopologyKind
+{
+    Uniform = 0,
+    AsymmetricL3 = 1,
+    HybridPE = 2,
+    UnsupportedMultiGroup = 3,
+}
+
+public sealed record CpuTopologyClassification(
+    CpuTopologyKind Kind,
+    ulong? PreferredMask,
+    int GroupCount,
+    int PreferredCount,
+    ulong PreferredCacheBytes)
+{
+    public bool IsHybrid => Kind == CpuTopologyKind.HybridPE;
+    public bool HasAsymmetricCache => Kind == CpuTopologyKind.AsymmetricL3;
+    public bool IsMultiGroupUnsupported => Kind == CpuTopologyKind.UnsupportedMultiGroup;
+
+    public string FormatDescription() => Kind switch
+    {
+        CpuTopologyKind.AsymmetricL3 => FormattableString.Invariant($"núcleos com 3D V-Cache ({PreferredCacheBytes >> 20} MB de L3)"),
+        CpuTopologyKind.HybridPE => FormattableString.Invariant($"só núcleos P ({PreferredCount} núcleos)"),
+        CpuTopologyKind.UnsupportedMultiGroup => FormattableString.Invariant($"CPU com {GroupCount} grupos de processadores (não suportada na seleção de máscara única)"),
+        _ => "",
+    };
+}
+
 /// <summary>
 /// Topologia da CPU para o Modo Jogo: núcleos que rendem mais em jogos. Ryzen X3D de dois CCDs: o CCD com o L3 maior
 /// (3D V-Cache). Intel híbrido (12ª geração em diante): os núcleos P (classe de eficiência mais alta).
@@ -1163,57 +1191,95 @@ public static class PowerPlan
 /// </summary>
 public static unsafe class CpuTopology
 {
-    private static readonly Lazy<bool> _hybrid = new(() => GameCoresMask(out string w) != null && w.StartsWith("só núcleos P"));
+    private static readonly Lazy<CpuTopologyClassification> _classification = new(ClassifyCurrent);
+    public static CpuTopologyClassification Classification => _classification.Value;
     /// <summary>CPU com núcleos P e E (Intel 12ª geração ou mais nova, Core Ultra).</summary>
-    public static bool IsHybrid => _hybrid.Value;
+    public static bool IsHybrid => _classification.Value.IsHybrid;
 
     public static ulong? GameCoresMask(out string what)
     {
-        what = "";
+        var c = ClassifyCurrent();
+        what = c.FormatDescription();
+        return c.PreferredMask;
+    }
+
+    private static CpuTopologyClassification ClassifyCurrent()
+    {
         uint len = 0;
         PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationAll, null, &len);
-        if (len == 0) return null;
+        if (len == 0) return new(CpuTopologyKind.Uniform, null, 0, 0, 0);
         byte* buf = (byte*)NativeMemory.Alloc(len);
         try
         {
-            if (!PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationAll, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)buf, &len)) return null;
-            var l3 = new List<(uint Size, ulong Mask)>();
-            var cores = new List<(byte Eff, ulong Mask)>();
-            for (uint off = 0; off < len;)
-            {
-                byte* p = buf + off;
-                int rel = *(int*)p; uint size = *(uint*)(p + 4);
-                if (rel == 0) // RelationProcessorCore: Flags@8, EfficiencyClass@9, GroupMask@32 (Mask, Group@40)
-                {
-                    ushort group = *(ushort*)(p + 40);
-                    if (group == 0) cores.Add((*(p + 9), *(ulong*)(p + 32)));
-                }
-                else if (rel == 2 && *(p + 8) == 3) // RelationCache nível 3: CacheSize@12, GroupMask@40 (Mask, Group@48)
-                {
-                    ushort group = *(ushort*)(p + 48);
-                    if (group == 0) l3.Add((*(uint*)(p + 12), *(ulong*)(p + 40)));
-                }
-                off += size;
-                if (size == 0) break;
-            }
-
-            ulong all = cores.Aggregate(0UL, (a, c) => a | c.Mask);
-            if (l3.Count > 1 && l3.Select(c => c.Size).Distinct().Count() > 1)
-            {
-                var big = l3.OrderByDescending(c => c.Size).First();
-                what = $"núcleos com 3D V-Cache ({big.Size >> 20} MB de L3)";
-                return big.Mask != all ? big.Mask : null;
-            }
-            if (cores.Select(c => c.Eff).Distinct().Count() > 1)
-            {
-                byte top = cores.Max(c => c.Eff);
-                ulong mask = cores.Where(c => c.Eff == top).Aggregate(0UL, (a, c) => a | c.Mask);
-                what = $"só núcleos P ({cores.Count(c => c.Eff == top)} núcleos)";
-                return mask != all ? mask : null;
-            }
-            return null;
+            if (!PInvoke.GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP.RelationAll, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)buf, &len))
+                return new(CpuTopologyKind.Uniform, null, 0, 0, 0);
+            return ClassifyBuffer(new ReadOnlySpan<byte>(buf, (int)len));
         }
         finally { NativeMemory.Free(buf); }
+    }
+
+    internal static CpuTopologyClassification ClassifyBuffer(ReadOnlySpan<byte> buf)
+    {
+        var l3 = new List<(ushort Group, ulong Size, ulong Mask)>();
+        var cores = new List<(ushort Group, byte Eff, ulong Mask)>();
+        for (int off = 0; off + 8 <= buf.Length;)
+        {
+            int rel = BitConverter.ToInt32(buf[off..]);
+            int size = BitConverter.ToInt32(buf[(off + 4)..]);
+            if (size <= 0 || off + size > buf.Length) break;
+            if (rel == 0 && size >= 48) // RelationProcessorCore: Flags@8, EfficiencyClass@9, GroupMask@32 (Mask, Group@40)
+            {
+                ushort group = BitConverter.ToUInt16(buf[(off + 40)..]);
+                cores.Add((group, buf[off + 9], BitConverter.ToUInt64(buf[(off + 32)..])));
+            }
+            else if (rel == 2 && size >= 56 && buf[off + 8] == 3) // RelationCache nível 3: CacheSize@12, GroupMask@40 (Mask, Group@48)
+            {
+                ushort group = BitConverter.ToUInt16(buf[(off + 48)..]);
+                l3.Add((group, BitConverter.ToUInt32(buf[(off + 12)..]), BitConverter.ToUInt64(buf[(off + 40)..])));
+            }
+            off += size;
+        }
+        return Classify(cores, l3);
+    }
+
+    internal static CpuTopologyClassification Classify(
+        IReadOnlyList<(ushort Group, byte Eff, ulong Mask)> cores,
+        IReadOnlyList<(ushort Group, ulong Size, ulong Mask)> l3)
+    {
+        int groupCount = cores.Select(c => c.Group).Concat(l3.Select(c => c.Group)).Distinct().Count();
+        if (groupCount > 1)
+            return new(CpuTopologyKind.UnsupportedMultiGroup, null, groupCount, 0, 0);
+
+        ulong all = 0;
+        foreach (var c in cores)
+            if (c.Group == 0) all |= c.Mask;
+
+        var g0L3 = l3.Where(c => c.Group == 0).ToList();
+        if (g0L3.Count > 1 && g0L3.Select(c => c.Size).Distinct().Count() > 1)
+        {
+            var big = g0L3.OrderByDescending(c => c.Size).First();
+            ulong? mask = big.Mask != all ? big.Mask : null;
+            return new(CpuTopologyKind.AsymmetricL3, mask, groupCount, 0, big.Size);
+        }
+
+        var g0Cores = cores.Where(c => c.Group == 0).ToList();
+        if (g0Cores.Select(c => c.Eff).Distinct().Count() > 1)
+        {
+            byte top = g0Cores.Max(c => c.Eff);
+            ulong mask = 0;
+            int count = 0;
+            foreach (var c in g0Cores)
+            {
+                if (c.Eff == top)
+                {
+                    mask |= c.Mask;
+                    count++;
+                }
+            }
+            return new(CpuTopologyKind.HybridPE, mask != all ? mask : null, groupCount, count, 0);
+        }
+
+        return new(CpuTopologyKind.Uniform, null, groupCount, 0, 0);
     }
 
     /// <summary>

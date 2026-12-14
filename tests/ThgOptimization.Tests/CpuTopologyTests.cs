@@ -390,3 +390,117 @@ public class TimerLeaseTests
         Assert.Equal(expected, WindowsTimerResolutionLease.Clamp(target, coarsest, finest));
     }
 }
+
+public class CpuTopologyClassificationTests
+{
+    private static byte[] CoreRecord(ushort group, byte eff, ulong mask)
+    {
+        var b = new byte[48];
+        BitConverter.TryWriteBytes(b.AsSpan(0, 4), 0); // RelationProcessorCore
+        BitConverter.TryWriteBytes(b.AsSpan(4, 4), b.Length);
+        b[9] = eff;
+        BitConverter.TryWriteBytes(b.AsSpan(32, 8), mask);
+        BitConverter.TryWriteBytes(b.AsSpan(40, 2), group);
+        return b;
+    }
+
+    private static byte[] L3Record(ushort group, uint sizeBytes, ulong mask)
+    {
+        var b = new byte[56];
+        BitConverter.TryWriteBytes(b.AsSpan(0, 4), 2); // RelationCache
+        BitConverter.TryWriteBytes(b.AsSpan(4, 4), b.Length);
+        b[8] = 3; // L3
+        BitConverter.TryWriteBytes(b.AsSpan(12, 4), sizeBytes);
+        BitConverter.TryWriteBytes(b.AsSpan(40, 8), mask);
+        BitConverter.TryWriteBytes(b.AsSpan(48, 2), group);
+        return b;
+    }
+
+    [Fact]
+    public void A058_Hibrida_PE_e_classificada_por_estrutura_independente_de_cultura()
+    {
+        byte[] buf = CoreRecord(0, 1, 0b0011)
+            .Concat(CoreRecord(0, 1, 0b1100))
+            .Concat(CoreRecord(0, 0, 0b010000))
+            .Concat(CoreRecord(0, 0, 0b100000))
+            .Concat(L3Record(0, 30u << 20, 0b111111))
+            .ToArray();
+
+        var prev = System.Globalization.CultureInfo.CurrentCulture;
+        var prevUi = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            var en = CpuTopology.ClassifyBuffer(buf);
+
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
+            System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
+            var pt = CpuTopology.ClassifyBuffer(buf);
+
+            Assert.Equal(en, pt);
+            Assert.Equal(CpuTopologyKind.HybridPE, pt.Kind);
+            Assert.True(pt.IsHybrid);
+            Assert.False(pt.HasAsymmetricCache);
+            Assert.Equal(0b1111UL, pt.PreferredMask);
+            Assert.Equal(1, pt.GroupCount);
+            Assert.Equal(2, pt.PreferredCount);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = prev;
+            System.Globalization.CultureInfo.CurrentUICulture = prevUi;
+        }
+    }
+
+    [Fact]
+    public void A058_L3_assimetrico_X3D_classificado_por_estrutura()
+    {
+        byte[] buf = CoreRecord(0, 0, 0b00001111)
+            .Concat(CoreRecord(0, 0, 0b11110000))
+            .Concat(L3Record(0, 96u << 20, 0b00001111))
+            .Concat(L3Record(0, 32u << 20, 0b11110000))
+            .ToArray();
+
+        var c = CpuTopology.ClassifyBuffer(buf);
+        Assert.Equal(CpuTopologyKind.AsymmetricL3, c.Kind);
+        Assert.True(c.HasAsymmetricCache);
+        Assert.False(c.IsHybrid);
+        Assert.Equal(0b00001111UL, c.PreferredMask);
+        Assert.Equal(96UL << 20, c.PreferredCacheBytes);
+        Assert.Contains("96 MB", c.FormatDescription());
+    }
+
+    [Fact]
+    public void A058_Grupo_unico_uniforme_devolve_nulo_e_sem_texto()
+    {
+        byte[] buf = CoreRecord(0, 0, 0b0011)
+            .Concat(CoreRecord(0, 0, 0b1100))
+            .Concat(L3Record(0, 32u << 20, 0b1111))
+            .ToArray();
+
+        var c = CpuTopology.ClassifyBuffer(buf);
+        Assert.Equal(CpuTopologyKind.Uniform, c.Kind);
+        Assert.Null(c.PreferredMask);
+        Assert.False(c.IsHybrid);
+        Assert.False(c.IsMultiGroupUnsupported);
+        Assert.Equal("", c.FormatDescription());
+    }
+
+    [Fact]
+    public void A058_Multiplos_grupos_indica_nao_suporte_explicitamente_sem_ampliar_mascara()
+    {
+        byte[] buf = CoreRecord(0, 1, 0xFFFF)
+            .Concat(CoreRecord(1, 0, 0xFFFF))
+            .Concat(L3Record(0, 64u << 20, 0xFFFF))
+            .Concat(L3Record(1, 64u << 20, 0xFFFF))
+            .ToArray();
+
+        var c = CpuTopology.ClassifyBuffer(buf);
+        Assert.Equal(CpuTopologyKind.UnsupportedMultiGroup, c.Kind);
+        Assert.True(c.IsMultiGroupUnsupported);
+        Assert.Null(c.PreferredMask);
+        Assert.Equal(2, c.GroupCount);
+        Assert.Contains("2 grupos", c.FormatDescription());
+    }
+}
