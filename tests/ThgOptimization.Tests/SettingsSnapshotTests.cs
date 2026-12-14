@@ -236,4 +236,45 @@ public class SettingsSnapshotTests
             }
         }
     }
+
+    [Fact]
+    public async Task L009_stale_snapshot_A_cannot_overwrite_newer_revision_B_on_disk()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l009-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l009");
+            var s = new AppSettings { OcAutoProfile = 1 };
+            s.TweakBackup["rev"] = "A";
+
+            using var snapshotATaken = new ManualResetEventSlim(false);
+            using var releaseWriterA = new ManualResetEventSlim(false);
+
+            var taskA = Task.Run(() => s.SaveTo(dir, vault, beforeIoLock: () =>
+            {
+                snapshotATaken.Set();
+                Assert.True(releaseWriterA.Wait(TimeSpan.FromSeconds(10)));
+            }));
+
+            Assert.True(snapshotATaken.Wait(TimeSpan.FromSeconds(10)));
+
+            // B atualiza e grava por completo enquanto A está suspenso antes do escritor.
+            s.Mutate(() => s.OcAutoProfile = 2);
+            s.TweakBackup["rev"] = "B";
+            s.SaveTo(dir, vault);
+
+            // Libera A; a revisão de A já foi superada por B e deve ser descartada dentro do escritor.
+            releaseWriterA.Set();
+            await taskA;
+
+            var reopened = AppSettings.LoadFrom(dir, vault);
+            Assert.Equal(2, reopened.OcAutoProfile);
+            Assert.Equal("B", reopened.TweakBackup["rev"]);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

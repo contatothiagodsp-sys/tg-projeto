@@ -493,6 +493,8 @@ public sealed class AppSettings
     private readonly Lock _debounceGate = new();
     private System.Threading.Timer? _saveTimer;
     private bool _savePending;
+    private long _snapshotRevision;
+    private long _writtenRevision;
     // Uma instância só: opções novas a cada Save refazem o cache de tipos do serializador.
     private static readonly JsonSerializerOptions SaveOptions = Infrastructure.ThgJson.Options(indented: true);
 
@@ -597,20 +599,28 @@ public sealed class AppSettings
 
     public void Save() => SaveTo(Folder, Infrastructure.CryptoVault.Default);
 
-    internal void SaveTo(string folder, Infrastructure.CryptoVault vault)
+    internal void SaveTo(string folder, Infrastructure.CryptoVault vault, Action? beforeIoLock = null)
     {
         lock (_debounceGate)
         {
             _savePending = false;
             _saveTimer?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         }
+        long revision;
         AppSettings copy;
-        lock (SaveLock) copy = Snapshot();
+        lock (SaveLock)
+        {
+            revision = ++_snapshotRevision;
+            copy = Snapshot();
+        }
         var backupsDoc = ExtractBackups(copy);
         var sessionsDoc = ExtractSessions(copy);
 
+        beforeIoLock?.Invoke();
+
         lock (IoLock)
         {
+            if (revision <= _writtenRevision) return;
             using var settingsLock = AcquireSettingsMutex(folder);
             vault.WriteJsonAtomic(Path.Combine(folder, "backups.json"), backupsDoc, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "backups.json");
             vault.WriteJsonAtomic(Path.Combine(folder, "sessions.json"), sessionsDoc, Infrastructure.VaultPurpose.Settings, SaveOptions, keepBackup: true, contextName: "sessions.json");
@@ -620,6 +630,7 @@ public sealed class AppSettings
             {
                 try { File.WriteAllText(marker, "v3"); } catch (IOException) { }
             }
+            _writtenRevision = revision;
         }
     }
 
