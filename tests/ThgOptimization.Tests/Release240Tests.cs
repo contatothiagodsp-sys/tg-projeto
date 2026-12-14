@@ -16,7 +16,8 @@ public class Release240Tests
             new() { Id = "power", Weight = 6, LaptopCaution = true },
             new() { Id = "gamedvr", Weight = 6 },
             new() { Id = "hags", Weight = 5, NeedsRestart = true },
-            new() { Id = "coreparking", Weight = 1, Safety = TweakSafety.Moderate, AvoidFor = c => c.Contains("7950X3D") ? "X3D" : null },
+            new() { Id = "x3d_sensitive", Weight = 1, Safety = TweakSafety.Safe, AvoidFor = c => c.Contains("7950X3D") ? "X3D" : null },
+            new() { Id = "coreparking", Weight = 1, Safety = TweakSafety.Moderate, Impact = TweakImpact.Situational },
             new() { Id = "placebo", Weight = 0 },
             new() { Id = "advanced", Weight = 3, Safety = TweakSafety.Advanced },
             new() { Id = "clean.copilot", Weight = 1 },
@@ -24,10 +25,10 @@ public class Release240Tests
         };
 
         var desktop = GameBoostSession.SelectSessionTweaks(tweaks, "AMD Ryzen 7 9800X3D", isLaptop: false).Select(t => t.Id);
-        Assert.Equal(new[] { "power", "gamedvr", "coreparking" }, desktop);
+        Assert.Equal(new[] { "power", "gamedvr", "x3d_sensitive" }, desktop);
 
         var laptop = GameBoostSession.SelectSessionTweaks(tweaks, "AMD Ryzen 7 9800X3D", isLaptop: true).Select(t => t.Id);
-        Assert.Equal(new[] { "gamedvr", "coreparking" }, laptop);
+        Assert.Equal(new[] { "gamedvr", "x3d_sensitive" }, laptop);
 
         var dualX3d = GameBoostSession.SelectSessionTweaks(tweaks, "AMD Ryzen 9 7950X3D", isLaptop: false).Select(t => t.Id);
         Assert.Equal(new[] { "power", "gamedvr" }, dualX3d);

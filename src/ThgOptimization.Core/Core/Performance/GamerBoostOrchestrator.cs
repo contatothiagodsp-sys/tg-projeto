@@ -41,11 +41,10 @@ public static class GamerBoostOrchestrator
 
     /// <summary>Seleciona ajustes seguros do Windows adequados à CPU e ao tipo de máquina (desktop ou notebook).</summary>
     public static List<Tweak> SelectRecommendedWindowsTweaks(IEnumerable<Tweak> tweaks, string cpuName, bool isLaptop) =>
-        tweaks.Where(t => t.Weight > 0
-                       && t.Safety == TweakSafety.Safe
-                       && t.AvoidFor(cpuName) == null
-                       && (!isLaptop || !t.LaptopCaution))
-              .ToList();
+        SelectRecommendedWindowsTweaks(tweaks, TweakEligibilityContext.Create(cpuName, isLaptop));
+
+    public static List<Tweak> SelectRecommendedWindowsTweaks(IEnumerable<Tweak> tweaks, TweakEligibilityContext ctx) =>
+        tweaks.Where(t => TweakEligibility.Evaluate(t, ctx, TweakEligibilityMode.Turbo).Eligible).ToList();
 
     /// <summary>Executa a ativação completa do Modo Gamer em 1 clique.</summary>
     public static GamerBoostReport Execute(

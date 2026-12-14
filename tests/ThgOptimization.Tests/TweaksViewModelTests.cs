@@ -1,3 +1,4 @@
+using ThgOptimization.Core.Performance;
 using ThgOptimization.ViewModels;
 using Xunit;
 
@@ -28,7 +29,8 @@ public class TweaksViewModelTests
 
         public TweaksViewModel Vm(params Tweak[] tweaks) => new(new TweaksServices(
             () => tweaks, new AppSettings(), () => Saves++,
-            (_, _, _, _) => Task.FromResult(ConfirmAnswer), (t, m) => Toasts.Add(t + ": " + m)));
+            (_, _, _, _) => Task.FromResult(ConfirmAnswer), (t, m) => Toasts.Add(t + ": " + m),
+            () => TweakEligibilityContext.Create("AMD Ryzen 5 5600", isLaptop: false, isHybridCpu: false, isDualCcdX3d: false)));
     }
 
     [Fact]

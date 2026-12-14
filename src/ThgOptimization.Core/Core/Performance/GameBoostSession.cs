@@ -18,27 +18,35 @@ public sealed record BoostLayerResult(int Applied, int AlreadyOn, int Failed, in
 public static class GameBoostSession
 {
     /// <summary>Ajuste que o Boost liga e desliga por sessão.</summary>
+    public static bool IsSessionTweak(Tweak t, TweakEligibilityContext ctx) =>
+        TweakEligibility.Evaluate(t, ctx, TweakEligibilityMode.GameBoostSession).Eligible;
+
+    /// <summary>Ajuste que o Boost liga e desliga por sessão.</summary>
     public static bool IsSessionTweak(Tweak t, string cpuName, bool isLaptop) =>
-        t.Weight > 0
-        && !t.NeedsRestart
-        && t.Safety != TweakSafety.Advanced
-        && t.AntiCheatSafe
-        && !t.Id.StartsWith("clean.", StringComparison.Ordinal) // limpeza do Windows é escolha permanente, não de sessão
-        && t.AvoidFor(cpuName) == null
-        && (!isLaptop || !t.LaptopCaution);
+        IsSessionTweak(t, TweakEligibilityContext.Create(cpuName, isLaptop));
+
+    /// <summary>Ajuste recomendado que exige reiniciar: fica para o TURBO.</summary>
+    public static bool IsRestartTweak(Tweak t, TweakEligibilityContext ctx) =>
+        TweakEligibility.Evaluate(t, ctx, TweakEligibilityMode.GameBoostRestart).Eligible;
 
     /// <summary>Ajuste recomendado que exige reiniciar: fica para o TURBO.</summary>
     public static bool IsRestartTweak(Tweak t, string cpuName, bool isLaptop) =>
-        t.Weight > 0 && t.NeedsRestart && t.Safety == TweakSafety.Safe && t.AvoidFor(cpuName) == null && (!isLaptop || !t.LaptopCaution);
+        IsRestartTweak(t, TweakEligibilityContext.Create(cpuName, isLaptop));
+
+    public static List<Tweak> SelectSessionTweaks(IEnumerable<Tweak> all, TweakEligibilityContext ctx) =>
+        all.Where(t => IsSessionTweak(t, ctx)).ToList();
 
     public static List<Tweak> SelectSessionTweaks(IEnumerable<Tweak> all, string cpuName, bool isLaptop) =>
-        all.Where(t => IsSessionTweak(t, cpuName, isLaptop)).ToList();
+        SelectSessionTweaks(all, TweakEligibilityContext.Create(cpuName, isLaptop));
 
-    public static BoostLayerResult Apply(AppSettings s, IReadOnlyList<Tweak> all, string cpuName, bool isLaptop, Action<string>? progress = null)
+    public static BoostLayerResult Apply(AppSettings s, IReadOnlyList<Tweak> all, string cpuName, bool isLaptop, Action<string>? progress = null) =>
+        Apply(s, all, TweakEligibilityContext.Create(cpuName, isLaptop), progress);
+
+    public static BoostLayerResult Apply(AppSettings s, IReadOnlyList<Tweak> all, TweakEligibilityContext ctx, Action<string>? progress = null)
     {
         int applied = 0, already = 0, failed = 0;
         var notes = new List<string>();
-        foreach (var t in SelectSessionTweaks(all, cpuName, isLaptop))
+        foreach (var t in SelectSessionTweaks(all, ctx))
         {
             try
             {
@@ -72,7 +80,7 @@ public static class GameBoostSession
                 notes.Add($"{t.Title}: {ex.Message}");
             }
         }
-        int pending = all.Count(t => IsRestartTweak(t, cpuName, isLaptop) && SafeRead(t) == false);
+        int pending = all.Count(t => IsRestartTweak(t, ctx) && SafeRead(t) == false);
         return new BoostLayerResult(applied, already, failed, pending, notes);
     }
 

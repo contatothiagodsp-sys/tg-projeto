@@ -21,7 +21,12 @@ public partial class OptimizePage : UserControl, ILazyPage
         ctx.Settings,
         ctx.Settings.Save,
         ctx.ConfirmAsync,
-        ctx.Toast);
+        ctx.Toast,
+        () => Core.Performance.TweakEligibilityContext.Create(
+            ctx.CpuName,
+            GamerAudit.Power().HasBattery,
+            Infrastructure.CpuTopologySnapshot.Current.IsHybrid,
+            Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache));
 
     internal ViewModels.AuditViewModel? Turbo { get; }
     internal ViewModels.AuditViewModel? Shield { get; }

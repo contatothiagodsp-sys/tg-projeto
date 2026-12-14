@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ThgOptimization.Core.Performance;
 
 namespace ThgOptimization.ViewModels;
 
@@ -10,7 +11,8 @@ public sealed record TweaksServices(
     AppSettings Settings,
     Action Save,
     Func<string, string, string, string, Task<bool>> Confirm,
-    Action<string, string> Toast);
+    Action<string, string> Toast,
+    Func<TweakEligibilityContext>? Context = null);
 
 /// <summary>Um cartão da lista. Mexer no interruptor aplica ou desfaz o ajuste pelo ViewModel.</summary>
 public sealed partial class TweakRow : ObservableObject
@@ -33,7 +35,7 @@ public sealed partial class TweakRow : ObservableObject
     public bool MediumImpact => Tweak.Impact is not (TweakImpact.High or TweakImpact.Situational);
     public bool NeedsRestart => Tweak.NeedsRestart;
     public bool Advanced => Tweak.Safety == TweakSafety.Advanced;
-    internal bool Recommended => Tweak.Safety == TweakSafety.Safe && Tweak.Impact != TweakImpact.Situational;
+    internal bool Recommended => TweakEligibility.IsRecommendedForDisplay(Tweak, _owner.EligibilityContext);
 
     /// <summary>Estado lido do Windows: null = ainda não lido ou não deu para ler.</summary>
     [ObservableProperty] private bool? _state;
@@ -70,7 +72,10 @@ public sealed partial class TweaksViewModel : ObservableObject
 {
     private readonly TweaksServices _svc;
     private readonly List<TweakRow> _all;
+    private TweakEligibilityContext _context = TweakEligibilityContext.Unknown;
     private bool _statesKnown, _readRunning, _rereadPending;
+
+    internal TweakEligibilityContext EligibilityContext => _context;
 
     public TweaksViewModel(TweaksServices services)
     {
@@ -112,7 +117,12 @@ public sealed partial class TweaksViewModel : ObservableObject
             {
                 _rereadPending = false;
                 var tweaks = _all.Select(r => r.Tweak).ToList();
-                var states = await Task.Run(() => tweaks.Select(ReadState).ToList());
+                var (ctx, states) = await Task.Run(() =>
+                {
+                    var c = _svc.Context?.Invoke() ?? TweakEligibilityContext.Unknown;
+                    return (c, tweaks.Select(ReadState).ToList());
+                });
+                _context = ctx;
                 for (int i = 0; i < _all.Count; i++) _all[i].SetState(states[i]);
                 _statesKnown = true;
                 Render();
@@ -190,10 +200,22 @@ public sealed partial class TweaksViewModel : ObservableObject
         try
         {
             var all = _all.Select(r => r.Tweak).ToList();
-            // Entra só o que está comprovadamente desligado: estado desconhecido não é aplicado às cegas.
-            var candidates = await Task.Run(() => all.Where(tw =>
-                tw.Safety == TweakSafety.Safe && tw.Impact != TweakImpact.Situational && !tw.NeedsRestart
-                && ReadState(tw) == false).ToList());
+            // Entra só o que é elegível pela regra única e está comprovadamente desligado: estado desconhecido não é aplicado às cegas.
+            var (ctx, candidates) = await Task.Run(() =>
+            {
+                var c = _svc.Context?.Invoke() ?? TweakEligibilityContext.Unknown;
+                if (!c.IsCpuKnown) return (c, new List<Tweak>());
+                var list = all.Where(tw =>
+                    TweakEligibility.Evaluate(tw, c, TweakEligibilityMode.Recommended).Eligible
+                    && ReadState(tw) == false).ToList();
+                return (c, list);
+            });
+            _context = ctx;
+            if (!ctx.IsCpuKnown)
+            {
+                _svc.Toast("Ajustes", "Aguardando leitura do processador para selecionar ajustes recomendados com segurança.");
+                return;
+            }
             if (candidates.Count == 0)
             {
                 _svc.Toast("Ajustes", "Todos os ajustes recomendados já estão aplicados.");

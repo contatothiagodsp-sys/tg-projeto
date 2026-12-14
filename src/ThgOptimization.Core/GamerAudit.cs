@@ -72,6 +72,9 @@ public static class GamerAudit
         public List<GpuInfo> Gpus { get; init; } = new();
         public List<Tweak> Tweaks { get; init; } = new();
         public string CpuName { get; init; } = "";
+        public bool? IsLaptop { get; init; }
+        public bool? IsHybridCpu { get; init; }
+        public bool? IsDualCcdX3d { get; init; }
         /// <summary>Perfis pro aplicados no driver NVIDIA pelo Modo Jogo (null = não é NVIDIA).</summary>
         public bool? NvProfilesApplied { get; init; }
         public bool AutoGameMode { get; init; }
@@ -88,7 +91,7 @@ public static class GamerAudit
     {
         var list = new List<GamerCheck>();
         var power = Power();
-        bool laptop = power.HasBattery;
+        bool laptop = ctx.IsLaptop ?? power.HasBattery;
         static T Try<T>(Func<T> f, T fallback) { try { return f(); } catch { return fallback; } }
         // O nome da CPU decide ajustes (Ryzen X3D); se a tela ainda não o leu, busca pelo Registro antes de cair no WMI.
         string cpu = ctx.CpuName.Length > 0 ? ctx.CpuName : Try(() =>
@@ -170,7 +173,8 @@ public static class GamerAudit
         if (laptop) Add("power.ac", "HARDWARE", "Notebook na tomada", () => CheckAc(power));
 
         // ---------------- WINDOWS ----------------
-        foreach (var t in ctx.Tweaks) { var tt = t; Add("tweak." + tt.Id, "WINDOWS", tt.Title, () => CheckTweak(tt, cpu, laptop)); }
+        var eligCtx = Core.Performance.TweakEligibilityContext.Create(cpu, laptop, ctx.IsHybridCpu, ctx.IsDualCcdX3d);
+        foreach (var t in ctx.Tweaks) { var tt = t; Add("tweak." + tt.Id, "WINDOWS", tt.Title, () => CheckTweak(tt, eligCtx)); }
         // "Corrigir tudo" não pode ligar o agendamento de GPU quando a recomendação para esta placa é o contrário.
         if (list.FirstOrDefault(c => c.Id == "tweak.hags") is { } hagsTweak && ctx.Tweaks.FirstOrDefault(t => t.Id == "hags") is { } hagsSetting
             && SafeRead(hagsSetting) is bool hagsState
@@ -655,10 +659,13 @@ public static class GamerAudit
         catch (Exception ex) { AppLog.Debug("gameraudit", ex); return null; }
     }
 
-    internal static GamerCheck CheckTweak(Tweak t, string cpu, bool laptop)
+    internal static GamerCheck CheckTweak(Tweak t, string cpu, bool laptop) =>
+        CheckTweak(t, Core.Performance.TweakEligibilityContext.Create(cpu, laptop));
+
+    internal static GamerCheck CheckTweak(Tweak t, Core.Performance.TweakEligibilityContext ctx)
     {
         bool? state = SafeRead(t);
-        string? avoid = t.AvoidFor(cpu);
+        string? avoid = Core.Performance.TweakEligibility.AvoidReason(t, ctx);
         if (state is not bool on)
         {
             return new GamerCheck
@@ -674,13 +681,15 @@ public static class GamerAudit
                 TurboSkip = "Estado indisponível: ajuste não entra em correção automática.",
             };
         }
+        var elig = Core.Performance.TweakEligibility.Evaluate(t, ctx, Core.Performance.TweakEligibilityMode.Turbo);
+        bool optionalOrRestricted = t.Weight == 0 || t.Safety != TweakSafety.Safe || t.Impact == TweakImpact.Situational;
         var c = new GamerCheck
         {
             Id = "tweak." + t.Id, Area = "WINDOWS", Title = t.Title, Weight = avoid != null ? 0 : t.Weight, NeedsRestart = t.NeedsRestart,
             Found = on ? "Aplicado" : "Não aplicado",
             Advice = avoid ?? (t.Description + " " + t.Effect),
-            // Peso 0 é opcional: desligado não é problema a corrigir, só uma opção que continua disponível.
-            Level = avoid != null || (!on && t.Weight == 0) ? CheckLevel.Info : on ? CheckLevel.Ok : TweakLevelBad.Contains(t.Id) ? CheckLevel.Bad : CheckLevel.Warn,
+            // Peso 0 ou moderado/situacional é opcional: desligado não é problema a corrigir automaticamente.
+            Level = avoid != null || (!on && optionalOrRestricted) ? CheckLevel.Info : on ? CheckLevel.Ok : TweakLevelBad.Contains(t.Id) ? CheckLevel.Bad : CheckLevel.Warn,
         };
         if (!on && avoid == null)
         {
@@ -694,8 +703,7 @@ public static class GamerAudit
                 s.Save();
                 return SafeRead(t) == true ? "" : "O Windows não aceitou a mudança (precisa do app como administrador).";
             };
-            if (t.Weight == 0) c.TurboSkip = "Ajuste avançado: só vale para quem tem o problema que ele resolve. Aplique à mão, se precisar.";
-            else if (laptop && t.LaptopCaution) c.TurboSkip = "Gasta mais bateria: em notebook, aplique à mão se for jogar na tomada.";
+            if (!elig.Eligible) c.TurboSkip = elig.Reason;
         }
         return c;
     }

@@ -32,6 +32,8 @@ public sealed class Tweak : INotifyPropertyChanged
     internal Func<bool> Available { get; init; } = () => true;
     /// <summary>Motivo para NÃO aplicar neste PC (ex.: Ryzen X3D com dois CCDs), ou null.</summary>
     internal Func<string, string?> AvoidFor { get; init; } = _ => null;
+    internal bool AvoidDualCcdX3d { get; init; }
+    internal bool AvoidHybridCpu { get; init; }
     internal Func<bool?> Read { get; init; } = () => null;
     internal Action<bool, AppSettings> Write { get; init; } = (_, _) => { };
     internal Action<AppSettings> Restore { get; init; } = _ => { };
@@ -77,6 +79,7 @@ public static partial class WindowsTweaks
         System.Text.RegularExpressions.Regex.IsMatch(cpu ?? "", @"\b((7900|7950|9900|9950)X3D|(7945|9955)HX3D)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private const string X3DReason = "Ryzen X3D com dois CCDs: a AMD recomenda o plano Equilibrado para o driver mandar o jogo ao CCD com 3D V-Cache.";
+    internal const string DualCcdX3dReason = X3DReason;
 
     /// <summary>Valores a gravar ao restaurar o mouse: o que havia antes, e o padrão do Windows (1/6/10) onde não havia nada.</summary>
     internal static string[] MouseRestoreValues(IDictionary<string, string?> backup)
@@ -113,6 +116,7 @@ public static partial class WindowsTweaks
         new Tweak
         {
             Id = "power", Title = "Plano de energia para jogos", Weight = 6, LaptopCaution = true, Impact = TweakImpact.High,
+            AvoidDualCcdX3d = true,
             AvoidFor = cpu => IsDualCcdX3D(cpu) ? X3DReason : null,
             Description = "Desktop: Desempenho Máximo (Ultimate Performance), o plano que tira até as micro-economias de energia. " +
                           "Notebook: Alto desempenho. A CPU fica pronta para subir o clock na hora.",
@@ -246,8 +250,8 @@ public static partial class WindowsTweaks
             "Mantém todos os núcleos da CPU disponíveis no plano de energia ativo, em vez de \"estacionar\" os ociosos.",
             "Ganho costuma ser pequeno e varia por jogo: pode ajudar o 1% low onde threads acordam e dormem o tempo todo. Mais consumo em repouso.",
             SubProcessor, CoreParkingMinCores, on: 100, weight: 1, laptopCaution: true,
-            avoidFor: cpu => IsDualCcdX3D(cpu) ? X3DReason + " O core parking é justamente o que faz isso funcionar."
-                : CpuTopology.IsHybrid ? "CPU com núcleos P e E: o Windows e o Thread Director usam o core parking para mandar o jogo aos núcleos P. Deixe no padrão." : null,
+            avoidFor: cpu => IsDualCcdX3D(cpu) ? X3DReason + " O core parking é justamente o que faz isso funcionar." : null,
+            avoidDualCcdX3d: true, avoidHybridCpu: true,
             impact: TweakImpact.Situational, safety: TweakSafety.Moderate),
         MultiRegTweak("mmcss", "Prioridade multimídia para jogos (MMCSS)",
             "Ajusta parâmetros da categoria MMCSS \"Games\" no registro (SystemResponsiveness, Priority, Scheduling Category e campos legados).",
@@ -898,13 +902,16 @@ public static partial class WindowsTweaks
     /// </summary>
     private static Tweak PowerSettingTweak(string id, string title, string desc, string effect, string sub, string setting, int on,
                                            int weight = 3, bool laptopCaution = false, Func<string, string?>? avoidFor = null,
-                                           TweakImpact? impact = null, TweakSafety safety = TweakSafety.Safe, Func<bool>? available = null) => new()
+                                           TweakImpact? impact = null, TweakSafety safety = TweakSafety.Safe, Func<bool>? available = null,
+                                           bool avoidDualCcdX3d = false, bool avoidHybridCpu = false) => new()
     {
         Id = id, Title = title, Description = desc, Effect = effect, Weight = weight, LaptopCaution = laptopCaution,
         Impact = impact ?? (weight >= 5 ? TweakImpact.High : weight == 0 ? TweakImpact.Situational : TweakImpact.Medium),
         Safety = safety,
         Available = available ?? (() => true),
         AvoidFor = avoidFor ?? (_ => null),
+        AvoidDualCcdX3d = avoidDualCcdX3d,
+        AvoidHybridCpu = avoidHybridCpu,
         Read = () => AcIndex("scheme_current", sub, setting) is int v ? v == on : null,
         Write = (enable, s) =>
         {
