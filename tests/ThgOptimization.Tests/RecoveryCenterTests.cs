@@ -600,4 +600,60 @@ public class RecoveryCenterTests
         public void Flush() { }
         public (bool Found, bool Automatic, IReadOnlyList<string> Addresses) ReadDns(string nicName) => ReadResult;
     }
+
+    [Fact]
+    public void L008_qos_process_died_mid_restore_persists_pending_across_reload_and_retry_is_idempotent()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l008-crash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l008-crash");
+            var store = new FakeQosStore { Nla = null };
+            store.Policies["OutraPolitica"] = new() { ["Application Name"] = "discord.exe", ["DSCP Value"] = "18" };
+            store.Policies["tHg DSCP46 cs2.exe"] = new() { ["Application Name"] = "cs2.exe", ["DSCP Value"] = "32" };
+
+            var s = new AppSettings();
+            s.TweakBackup["net.dns"] = "Ethernet|1.1.1.1";
+            Assert.Equal("", NetExtra.SetQosCore(true, s, store));
+            s.SaveTo(dir, vault);
+
+            // Falha no meio da restauração: cs2.exe volta, mas cod.exe e NLA falham e o processo encerra.
+            store.FailDeleteOn = "tHg DSCP46 cod.exe";
+            store.FailNlaWrite = true;
+            var failed1 = NetExtra.RestoreQosCore(s, store);
+            s.SaveTo(dir, vault);
+            Assert.NotEmpty(failed1);
+
+            // Recarrega do cofre temporário após queda do processo: pendências sobrevivem e cs2.exe já saiu.
+            var reloaded = AppSettings.LoadFrom(dir, vault);
+            Assert.False(reloaded.TweakBackup.ContainsKey("net.qos.pol.tHg DSCP46 cs2.exe"));
+            Assert.True(reloaded.TweakBackup.ContainsKey("net.qos.pol.tHg DSCP46 cod.exe"));
+            Assert.True(reloaded.TweakBackup.ContainsKey("net.qos.nla"));
+            Assert.Equal("Ethernet|1.1.1.1", reloaded.TweakBackup["net.dns"]);
+
+            // Segunda chamada com a mesma falha é idempotente: preserva pendências e não toca no DNS.
+            var keysBeforeRetry = reloaded.TweakBackup.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+            var failed2 = NetExtra.RestoreQosCore(reloaded, store);
+            Assert.NotEmpty(failed2);
+            Assert.Equal(keysBeforeRetry, reloaded.TweakBackup.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList());
+
+            // Falha sanada: retomada conclui a limpeza e persiste no disco.
+            store.FailDeleteOn = null;
+            store.FailNlaWrite = false;
+            var failed3 = NetExtra.RestoreQosCore(reloaded, store);
+            reloaded.SaveTo(dir, vault);
+            Assert.Empty(failed3);
+
+            var finalReload = AppSettings.LoadFrom(dir, vault);
+            Assert.DoesNotContain(finalReload.TweakBackup.Keys, k => k.StartsWith("net.qos.", StringComparison.Ordinal));
+            Assert.Equal("Ethernet|1.1.1.1", finalReload.TweakBackup["net.dns"]);
+            Assert.Equal("32", store.Policies["tHg DSCP46 cs2.exe"]["DSCP Value"]);
+            Assert.Equal("18", store.Policies["OutraPolitica"]["DSCP Value"]);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }
