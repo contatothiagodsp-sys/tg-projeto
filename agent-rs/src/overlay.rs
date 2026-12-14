@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use windows::core::{w, Interface};
-use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{s, w, Interface};
+use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -34,30 +34,35 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromWindow, HBRUSH, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    GetWindowLongPtrW, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, GWLP_USERDATA, LWA_ALPHA,
     HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_APP, WM_DESTROY, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_APP_UPDATE: u32 = WM_APP + 1;
 const WM_APP_CLOSE: u32 = WM_APP + 2;
 const WM_APP_HOTKEY: u32 = WM_APP + 3;
+const WM_APP_REPOSITION: u32 = WM_APP + 4;
 const HOTKEY_TOGGLE_ID: i32 = 1;
 const TIMER_REFRESH_ID: usize = 1;
 const HUD_WIDTH: u32 = 340;
 const HUD_HEIGHT: u32 = 86;
+const HUD_MARGIN_LOGICAL: i32 = 20;
+const DEFAULT_DPI: u32 = 96;
+const POSITION_FLAGS_RAW: u32 = SWP_NOSIZE.0 | SWP_NOACTIVATE.0;
 
 #[derive(Clone, Default)]
 pub struct OverlayMetrics {
@@ -150,6 +155,21 @@ pub fn request_close(state: &Arc<AppState>) {
     }
 }
 
+/// Pede à thread do overlay para recalcular a posição (jogo mudou de janela, de monitor ou de área útil).
+pub fn request_reposition(state: &Arc<AppState>) {
+    let raw = state.overlay_hwnd.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut _)),
+                WM_APP_REPOSITION,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
 /// A UI diz quem é o dono do atalho do overlay. True = a UI é a dona (o agente desregistra); false = a UI fechou
 /// (o agente registra o Ctrl+Shift+O). A mudança é aplicada na thread do overlay, dona da janela e do WM_HOTKEY.
 pub fn set_hotkey_owner(state: &Arc<AppState>, ui_owns: bool) {
@@ -165,6 +185,173 @@ pub fn set_hotkey_owner(state: &Arc<AppState>, ui_owns: bool) {
 /// Decide se o agente deve registrar o atalho agora. Puro, para os testes: só a interface viva desliga o atalho do agente.
 fn should_register_hotkey(state: &Arc<AppState>) -> bool {
     !state.ui_owns_overlay_hotkey.load(Ordering::Acquire)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WorkArea {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+trait PlacementEnvironment {
+    fn monitor_from_window(&self, hwnd: isize) -> Option<isize>;
+    fn primary_monitor(&self) -> Option<isize>;
+    fn work_area(&self, monitor: isize) -> Option<WorkArea>;
+    fn dpi_for(&self, monitor: isize, hwnd: isize) -> u32;
+}
+
+fn scale_logical_margin(logical_px: i32, dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { DEFAULT_DPI } else { dpi };
+    let rounding = (DEFAULT_DPI / 2) as i64;
+    ((logical_px as i64 * dpi as i64 + rounding) / DEFAULT_DPI as i64) as i32
+}
+
+fn overlay_origin_for(work: WorkArea, dpi: u32) -> (i32, i32) {
+    let margin = scale_logical_margin(HUD_MARGIN_LOGICAL, dpi);
+    (work.left + margin, work.top + margin)
+}
+
+fn target_window(overlay_hwnd: isize, foreground_hwnd: isize) -> isize {
+    if foreground_hwnd != 0 && foreground_hwnd != overlay_hwnd {
+        foreground_hwnd
+    } else {
+        overlay_hwnd
+    }
+}
+
+fn resolve_overlay_origin(
+    target_hwnd: isize,
+    env: &impl PlacementEnvironment,
+) -> Option<(i32, i32)> {
+    let monitor = env
+        .monitor_from_window(target_hwnd)
+        .filter(|monitor| env.work_area(*monitor).is_some())
+        .or_else(|| {
+            env.primary_monitor()
+                .filter(|monitor| env.work_area(*monitor).is_some())
+        })?;
+    let work = env.work_area(monitor)?;
+    let dpi = env.dpi_for(monitor, target_hwnd);
+    Some(overlay_origin_for(work, dpi))
+}
+
+type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+type GetDpiForMonitorFn =
+    unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> i32;
+type SetThreadDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> isize;
+
+static GET_DPI_FOR_WINDOW: OnceLock<Option<GetDpiForWindowFn>> = OnceLock::new();
+static GET_DPI_FOR_MONITOR: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
+static SET_THREAD_DPI_AWARENESS: OnceLock<Option<SetThreadDpiAwarenessContextFn>> =
+    OnceLock::new();
+
+fn dpi_for_window(hwnd: HWND) -> u32 {
+    let resolved = GET_DPI_FOR_WINDOW.get_or_init(|| unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let addr = GetProcAddress(user32, s!("GetDpiForWindow"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            GetDpiForWindowFn,
+        >(addr))
+    });
+    match *resolved {
+        Some(func) => unsafe { func(hwnd) },
+        None => 0,
+    }
+}
+
+fn dpi_for_monitor(monitor: HMONITOR) -> u32 {
+    let resolved = GET_DPI_FOR_MONITOR.get_or_init(|| unsafe {
+        let shcore = LoadLibraryW(w!("shcore.dll")).ok()?;
+        let addr = GetProcAddress(shcore, s!("GetDpiForMonitor"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            GetDpiForMonitorFn,
+        >(addr))
+    });
+    match *resolved {
+        Some(func) => {
+            let mut dx = 0u32;
+            let mut dy = 0u32;
+            let hr = unsafe { func(monitor, 0, &mut dx, &mut dy) };
+            if hr == 0 && dx > 0 {
+                dx
+            } else {
+                0
+            }
+        }
+        None => 0,
+    }
+}
+
+/// O overlay precisa de coordenadas físicas por monitor para a margem lógica acompanhar a escala do monitor do jogo.
+unsafe fn enable_per_monitor_dpi() {
+    let resolved = SET_THREAD_DPI_AWARENESS.get_or_init(|| unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let addr = GetProcAddress(user32, s!("SetThreadDpiAwarenessContext"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            SetThreadDpiAwarenessContextFn,
+        >(addr))
+    });
+    if let Some(func) = *resolved {
+        let _ = unsafe { func(-4) };
+    }
+}
+
+struct WindowsPlacement;
+
+impl PlacementEnvironment for WindowsPlacement {
+    fn monitor_from_window(&self, hwnd: isize) -> Option<isize> {
+        let monitor = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY) };
+        if monitor.0.is_null() {
+            None
+        } else {
+            Some(monitor.0 as isize)
+        }
+    }
+
+    fn primary_monitor(&self) -> Option<isize> {
+        let monitor = unsafe { MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY) };
+        if monitor.0.is_null() {
+            None
+        } else {
+            Some(monitor.0 as isize)
+        }
+    }
+
+    fn work_area(&self, monitor: isize) -> Option<WorkArea> {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut info).into() } {
+            Some(WorkArea {
+                left: info.rcWork.left,
+                top: info.rcWork.top,
+                right: info.rcWork.right,
+                bottom: info.rcWork.bottom,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn dpi_for(&self, monitor: isize, hwnd: isize) -> u32 {
+        let dpi = dpi_for_monitor(HMONITOR(monitor as *mut _));
+        if dpi > 0 {
+            return dpi;
+        }
+        if hwnd != 0 {
+            let dpi = dpi_for_window(HWND(hwnd as *mut _));
+            if dpi > 0 {
+                return dpi;
+            }
+        }
+        DEFAULT_DPI
+    }
 }
 
 /// Aplica a decisão de dono do atalho na janela do overlay, guardando o resultado do registro (sem engolir o erro).
@@ -391,6 +578,7 @@ unsafe fn draw(hwnd: HWND, ctx: &mut WindowCtx, m: &OverlayMetrics) {
 
 unsafe fn run_overlay_thread(state: Arc<AppState>) {
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    enable_per_monitor_dpi();
     let hinst = GetModuleHandleW(None).unwrap_or_default();
     let cls_name = w!("tHgOverlayDCompClass");
 
@@ -460,21 +648,24 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
 }
 
 unsafe fn position_on_active_monitor(hwnd: HWND) {
-    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
+    let overlay_raw = hwnd.0 as isize;
+    let foreground_raw = crate::game_watch::foreground_hwnd_raw();
+    let candidate = target_window(overlay_raw, foreground_raw);
+    let candidate_hwnd = HWND(candidate as *mut _);
+    let target = if IsWindow(Some(candidate_hwnd)).as_bool() {
+        candidate
+    } else {
+        overlay_raw
     };
-    if GetMonitorInfoW(mon, &mut mi).into() {
-        let rc: RECT = mi.rcWork;
+    if let Some((x, y)) = resolve_overlay_origin(target, &WindowsPlacement) {
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
-            rc.left + 20,
-            rc.top + 20,
+            x,
+            y,
             0,
             0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
+            windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(POSITION_FLAGS_RAW),
         );
     }
 }
@@ -505,6 +696,7 @@ unsafe extern "system" fn wnd_proc(
                 let snapshot = ctx.state.overlay.lock().ok().map(|g| g.clone());
                 if let Some(m) = snapshot {
                     if m.visible {
+                        position_on_active_monitor(hwnd);
                         let _ = SetWindowPos(
                             hwnd,
                             Some(HWND_TOPMOST),
@@ -529,6 +721,7 @@ unsafe extern "system" fn wnd_proc(
                 let ctx = &mut *ptr;
                 let visible = ctx.state.overlay.lock().map(|g| g.visible).unwrap_or(false);
                 if visible {
+                    position_on_active_monitor(hwnd);
                     if let Some(sample) = nvml::sample_gpu() {
                         if let Some(temp) = sample.temp_c {
                             if let Ok(mut m) = ctx.state.overlay.lock() {
@@ -550,6 +743,18 @@ unsafe extern "system" fn wnd_proc(
                 let ctx = &*ptr;
                 apply_hotkey(hwnd, &ctx.state);
             }
+            LRESULT(0)
+        }
+        WM_APP_REPOSITION => {
+            position_on_active_monitor(hwnd);
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            position_on_active_monitor(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DPICHANGED => {
+            position_on_active_monitor(hwnd);
             LRESULT(0)
         }
         WM_APP_CLOSE => {
@@ -617,5 +822,152 @@ mod tests {
         // A UI fecha: o atalho volta a ser do agente.
         set_hotkey_owner(&state, false);
         assert!(should_register_hotkey(&state));
+    }
+
+    struct FakeMonitor {
+        work: Option<WorkArea>,
+        dpi: u32,
+    }
+
+    struct FakeEnvironment {
+        monitors: HashMap<isize, FakeMonitor>,
+        window_monitor: HashMap<isize, isize>,
+        primary: isize,
+    }
+
+    impl FakeEnvironment {
+        fn new(primary: isize, monitors: &[(isize, WorkArea, u32)]) -> Self {
+            Self {
+                monitors: monitors
+                    .iter()
+                    .map(|&(id, work, dpi)| (id, FakeMonitor { work: Some(work), dpi }))
+                    .collect(),
+                window_monitor: HashMap::new(),
+                primary,
+            }
+        }
+    }
+
+    impl PlacementEnvironment for FakeEnvironment {
+        fn monitor_from_window(&self, hwnd: isize) -> Option<isize> {
+            self.window_monitor.get(&hwnd).copied()
+        }
+
+        fn primary_monitor(&self) -> Option<isize> {
+            Some(self.primary)
+        }
+
+        fn work_area(&self, monitor: isize) -> Option<WorkArea> {
+            self.monitors.get(&monitor).and_then(|m| m.work)
+        }
+
+        fn dpi_for(&self, monitor: isize, _hwnd: isize) -> u32 {
+            self.monitors.get(&monitor).map(|m| m.dpi).unwrap_or(96)
+        }
+    }
+
+    #[test]
+    fn game_on_secondary_monitor_with_negative_origin_at_150_percent() {
+        let primary = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let secondary = WorkArea {
+            left: -1920,
+            top: -180,
+            right: 0,
+            bottom: 900,
+        };
+        let mut env = FakeEnvironment::new(1, &[(1, primary, 96), (2, secondary, 144)]);
+        env.window_monitor.insert(0x100, 1); // overlay criado no primário
+        env.window_monitor.insert(0x200, 1); // jogo também no primário
+        assert_eq!(resolve_overlay_origin(0x200, &env), Some((20, 20)));
+
+        // O jogo muda para o monitor secundário: origem negativa e margem lógica de 20 vira 30 px.
+        env.window_monitor.insert(0x200, 2);
+        assert_eq!(
+            resolve_overlay_origin(0x200, &env),
+            Some((-1890, -150))
+        );
+    }
+
+    #[test]
+    fn disconnected_monitor_falls_back_to_primary() {
+        let primary = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let secondary = WorkArea {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let mut env = FakeEnvironment::new(1, &[(1, primary, 96), (2, secondary, 144)]);
+        env.window_monitor.insert(0x200, 2);
+        assert_eq!(resolve_overlay_origin(0x200, &env), Some((1950, 30)));
+
+        // Monitor desconectado: sem área útil, o overlay volta para o primário.
+        if let Some(monitor) = env.monitors.get_mut(&2) {
+            monitor.work = None;
+        }
+        assert_eq!(resolve_overlay_origin(0x200, &env), Some((20, 20)));
+    }
+
+    #[test]
+    fn work_area_and_dpi_change_reposition_the_overlay() {
+        let work = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let mut env = FakeEnvironment::new(1, &[(1, work, 96)]);
+        env.window_monitor.insert(0x200, 1);
+        assert_eq!(resolve_overlay_origin(0x200, &env), Some((20, 20)));
+
+        // Barra de tarefas desloca a área útil e o monitor passa a 125%.
+        if let Some(monitor) = env.monitors.get_mut(&1) {
+            monitor.work = Some(WorkArea {
+                left: 0,
+                top: 40,
+                right: 1920,
+                bottom: 1000,
+            });
+            monitor.dpi = 120;
+        }
+        assert_eq!(resolve_overlay_origin(0x200, &env), Some((25, 65)));
+    }
+
+    #[test]
+    fn overlay_follows_foreground_window_not_its_own() {
+        assert_eq!(target_window(0x100, 0x200), 0x200);
+        assert_eq!(target_window(0x100, 0), 0x100);
+        assert_eq!(target_window(0x100, 0x100), 0x100);
+    }
+
+    #[test]
+    fn logical_margin_rounds_per_monitor_dpi() {
+        assert_eq!(scale_logical_margin(20, 0), 20);
+        assert_eq!(scale_logical_margin(20, 96), 20);
+        assert_eq!(scale_logical_margin(20, 120), 25);
+        assert_eq!(scale_logical_margin(20, 144), 30);
+        assert_eq!(scale_logical_margin(20, 168), 35);
+        assert_eq!(scale_logical_margin(20, 192), 40);
+    }
+
+    #[test]
+    fn positioning_does_not_activate_or_show_the_window() {
+        assert_ne!(POSITION_FLAGS_RAW & SWP_NOACTIVATE.0, 0);
+        assert_ne!(POSITION_FLAGS_RAW & SWP_NOSIZE.0, 0);
+        assert_eq!(POSITION_FLAGS_RAW & SWP_NOMOVE.0, 0);
+        assert_eq!(
+            POSITION_FLAGS_RAW & windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW.0,
+            0
+        );
     }
 }
