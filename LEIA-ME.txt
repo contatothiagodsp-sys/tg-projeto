@@ -11,9 +11,12 @@ Desempenho, segurança e diagnóstico para PC gamer.
 - Sensores, benchmarks, stress test, overlay de FPS, detector de gargalo, drivers e muito mais.
 
 REQUISITOS
-- Windows 10 ou 11, 64 bits. Não precisa instalar o .NET (já vem dentro do programa).
-- Aceite o pedido de administrador ao abrir (necessário para sensores e ajustes).
-- Para temperatura e consumo da CPU, o driver PawnIO (o instalador oferece; ou: winget install namazso.PawnIO).
+- Windows 10 build 17763 (1809) ou superior, ou Windows 11, 64 bits. Não precisa instalar o .NET (já vem dentro do programa).
+- O app abre com os privilégios de quem o abriu (não eleva a interface). As tarefas que precisam de administrador passam pelo
+  agente ThgAgent, registrado pelo instalador como tarefa agendada; sem o agente, esses recursos ficam indisponíveis.
+- Para temperatura e consumo da CPU, o driver PawnIO. O instalador tenta instalá-lo pelo winget na instalação nova,
+  se estiver disponível; sem winget, sem internet ou em atualização, instale depois: winget install namazso.PawnIO
+  (ou pelo instalador oficial).
 
 VERSÃO PORTÁTIL (ZIP)
 - O ZIP portátil não leva o agente ThgAgent: ele traz só o tHg Optimization e este LEIA-ME.
@@ -28,8 +31,22 @@ COMO USAR
 - Se o Windows mostrar "O Windows protegeu o computador", clique em "Mais informações" e em "Executar assim mesmo"
   (o programa ainda não tem assinatura digital paga).
 - Overlay: Ctrl + Shift + O liga e desliga.
-- Tudo que o app muda pode ser desfeito: "Desfazer tudo" (TURBO), "Desfazer" (SHIELD), "Restaurar driver" (Modo Jogo).
-  Use-os ANTES de desinstalar, se quiser voltar o Windows ao estado anterior.
+
+O QUE VOLTA E O QUE NÃO VOLTA
+- A Central de Restauração (Otimizar › Restaurar) devolve o que o tHg guardou com valor original: ajustes do Windows,
+  ajustes competitivos, taxa de atualização dos monitores, SHIELD, perfis do driver NVIDIA, DNS, prioridade de rede (QoS),
+  serviços e recursos desligados pela Limpeza, proteção de tela OLED, itens de inicialização, GAME BOOST e curvas de fan.
+  Os botões "Desfazer tudo" e "Desfazer" das páginas usam o mesmo backup. Só volta o que tem valor original guardado pelo
+  tHg; ajustes feitos fora dele ou sem cópia não entram, e uma pendência que não confirmar na releitura continua guardada.
+- Arquivos e caches apagados pela Limpeza do Windows (temporários, relatórios de erro, cache de entrega, cache de shaders e,
+  se marcada, a Lixeira) não têm cópia e não são recuperados pelo app. O cache de shaders é recriado pelos jogos; a Lixeira
+  é esvaziada de vez.
+- O driver removido pelo DDU não volta pela Central de Restauração. O DDU apaga pacotes e serviços do driver de vídeo (e,
+  se marcados, caches e sobras); para voltar, reinstale o driver pelo backup feito em Documentos\tHgOptimization-DDU, se
+  você pediu backup na limpeza, ou pelo instalador do fabricante.
+- Desinstalar o tHg remove o app, o agente e os atalhos, mas não desfaz os ajustes já aplicados no Windows e não apaga as
+  configurações, o histórico e as cópias guardadas em %ProgramData%\tHgOptimization. Para deixar o Windows como antes, use a
+  Central de Restauração antes de desinstalar.
 
 OBSERVAÇÕES
 - Configurações e histórico ficam em %ProgramData%\tHgOptimization (pasta que só administradores alteram).

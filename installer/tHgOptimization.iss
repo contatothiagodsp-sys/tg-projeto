@@ -70,8 +70,9 @@ Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Messages]
 ptbr.WelcomeLabel1=tHg Optimization
-ptbr.WelcomeLabel2=Desempenho, segurança e diagnóstico para o seu PC gamer.%n%nO instalador vai:%n  • instalar o tHg Optimization {#AppVersion}%n  • criar atalhos na Área de Trabalho e no Menu Iniciar%n  • instalar o driver PawnIO (temperatura e consumo da CPU)%n%nNada no Windows é alterado até você escolher, dentro do app. Leva menos de um minuto.
+ptbr.WelcomeLabel2=Desempenho, segurança e diagnóstico para o seu PC gamer.%n%nRequer Windows 10 build 17763 (1809) ou superior, ou Windows 11, 64 bits.%n%nO instalador vai:%n  • instalar o tHg Optimization {#AppVersion}%n  • criar atalhos na Área de Trabalho e no Menu Iniciar%n  • registrar o agente ThgAgent como administrador (roda na sessão de quem fizer logon e fica ativo depois de fechar o app)%n  • tentar instalar o driver PawnIO pelo winget, se estiver disponível e não for atualização; sem winget ou internet, instale depois pelo comando indicado no app%n%nA instalação não aplica ajustes de desempenho ou segurança no Windows: eles só rodam quando você escolher dentro do app, que abre com os privilégios de quem o iniciou.%n%nO que volta e o que não volta: antes de desinstalar, a Central de Restauração (Otimizar › Restaurar) devolve os ajustes que têm valor original guardado. Arquivos e caches apagados pela Limpeza e o driver removido pelo DDU (reinstale pelo backup ou pelo instalador do fabricante) não voltam por ela. Desinstalar o tHg remove o app, o agente e os atalhos, mas não desfaz os ajustes nem apaga as configurações e cópias em %ProgramData%\tHgOptimization. Leva menos de um minuto.
 ptbr.SetupWindowTitle=Instalar tHg Optimization
+ptbr.ConfirmUninstall=Remover %1? O app, o agente e os atalhos serão removidos, mas os ajustes aplicados no Windows não são desfeitos e as configurações e cópias em %ProgramData%\tHgOptimization ficam. Para voltar os ajustes, cancele e use a Central de Restauração (Otimizar › Restaurar) antes de desinstalar.
 ptbr.StatusExtractFiles=Copiando o tHg Optimization…
 
 [Files]
@@ -112,8 +113,8 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ThgAgent.exe"; Flags: runhid
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization Agent"" /F"; Flags: runhidden; RunOnceId: "DelAgentTask"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""tHg Optimization"" /F"; Flags: runhidden; RunOnceId: "DelStartupTask"
 
-; As configurações do usuário (%AppData%\tHgOptimization) ficam ao desinstalar: guardam os valores originais
-; dos ajustes do Windows. Para desfazer os ajustes, use "Desfazer tudo" no app ANTES de desinstalar.
+; As configurações e as cópias em %ProgramData%\tHgOptimization ficam ao desinstalar: guardam os valores originais
+; dos ajustes do Windows. A desinstalação não desfaz ajustes; para desfazer, use a Central de Restauração ANTES.
 
 [Code]
 function WingetPath(Param: String): String;
