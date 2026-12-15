@@ -77,6 +77,7 @@ internal static class TestSetup
         AppSettings.UseFolderForTests(Folder);
         CryptoVault.UseDefaultForTests(CryptoVault.ForDirectory(Folder, "S-1-5-21-CORETESTS"));
         AgentIpc.OfflineForTests = true;
+        WindowsTweaks.PciWmiQuery = static (_, _, _) => new List<string>();
     }
 
     [ModuleInitializer]

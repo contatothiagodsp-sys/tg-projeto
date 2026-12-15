@@ -30,6 +30,8 @@ public sealed class Tweak : INotifyPropertyChanged
     public string SafetyBadge => AntiCheatSafe ? (Safety == TweakSafety.Safe ? "REVERSÍVEL · ANTI-CHEAT OK" : "AVANÇADO · ANTI-CHEAT OK") : "REVISAR ANTI-CHEAT";
     /// <summary>Existe neste Windows (ex.: recursos só do Windows 11).</summary>
     internal Func<bool> Available { get; init; } = () => true;
+    /// <summary>A disponibilidade depende de consulta de hardware/WMI e é resolvida em segundo plano pelo catálogo.</summary>
+    internal bool DeferredAvailability { get; init; }
     /// <summary>Motivo para NÃO aplicar neste PC (ex.: Ryzen X3D com dois CCDs), ou null.</summary>
     internal Func<string, string?> AvoidFor { get; init; } = _ => null;
     internal bool AvoidDualCcdX3d { get; init; }
@@ -94,7 +96,25 @@ public static partial class WindowsTweaks
     public static bool IsWindows11 => Environment.OSVersion.Version.Build >= 22000;
 
     /// <summary>Todos os ajustes disponíveis neste Windows, na ordem em que o TURBO aplica (plano antes das opções do plano).</summary>
-    public static List<Tweak> All() => Definitions().Where(t => { try { return t.Available(); } catch { return false; } }).ToList();
+    public static List<Tweak> All() => Definitions().Where(IsAvailable).ToList();
+
+    /// <summary>
+    /// Descritores puros de todos os ajustes, na ordem de <see cref="All"/>: monta metadados sem consultar WMI nem
+    /// disponibilidade de hardware.
+    /// </summary>
+    public static List<Tweak> Descriptors() => Definitions();
+
+    /// <summary>
+    /// Resolve a disponibilidade de todos os descritores num único trabalho de fundo. As consultas WMI de PCI
+    /// (gpumsi/iomsi) ficam aqui, fora do construtor da janela.
+    /// </summary>
+    public static Task<List<Tweak>> ResolveAvailableAsync(IReadOnlyList<Tweak> descriptors, CancellationToken ct = default) =>
+        Task.Run(() => descriptors.Where(IsAvailable).ToList(), ct);
+
+    internal static bool IsAvailable(Tweak t)
+    {
+        try { return t.Available(); } catch { return false; }
+    }
 
     /// <summary>
     /// Catálogo somente de reversão (independente de <see cref="Tweak.Available"/>), reunindo ajustes do Windows,
@@ -1015,6 +1035,10 @@ public static partial class WindowsTweaks
     /// <summary>Dispositivo entrou ou saiu: a próxima leitura dos ajustes MSI consulta o WMI de novo.</summary>
     public static void InvalidateDeviceCache() => PciCache.Clear();
 
+    /// <summary>Consulta WMI usada só para descobrir dispositivos PCI dos ajustes MSI; os testes substituem por um falso.</summary>
+    internal static Func<string, string, Func<Infrastructure.WmiRow, string>, List<string>> PciWmiQuery { get; set; } =
+        (area, wql, map) => Infrastructure.Wmi.Query(area, wql, map);
+
     /// <summary>Começa as consultas do WMI dos ajustes MSI em segundo plano, enquanto a janela é montada.</summary>
     public static void PrewarmDeviceKeys() => Task.Run(() => { GpuMsiKeys(); IoMsiKeys(); });
 
@@ -1031,7 +1055,7 @@ public static partial class WindowsTweaks
     private static List<string> QueryPciKeys(string wql, string? vendorRegex)
     {
         var list = new List<string>();
-        foreach (string id in Infrastructure.Wmi.Query("windowstweaks", wql, o => o.RawStr("PNPDeviceID") ?? ""))
+        foreach (string id in PciWmiQuery("windowstweaks", wql, o => o.RawStr("PNPDeviceID") ?? ""))
         {
             if (!id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase)) continue;
             if (vendorRegex != null && !System.Text.RegularExpressions.Regex.IsMatch(id, vendorRegex, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
@@ -1057,7 +1081,7 @@ public static partial class WindowsTweaks
     /// </summary>
     private static Tweak MsiTweak(string id, string title, string desc, string effect, Func<List<string>> keys, int weight) => new()
     {
-        Id = id, Weight = weight, NeedsRestart = true, Available = () => keys().Count > 0,
+        Id = id, Weight = weight, NeedsRestart = true, Available = () => keys().Count > 0, DeferredAvailability = true,
         Title = title, Description = desc, Effect = effect,
         Read = () => keys() is { Count: > 0 } ks && ks.All(k => ReadDword(Registry.LocalMachine, k, "MSISupported") == 1),
         Write = (on, s) =>

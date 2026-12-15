@@ -45,6 +45,7 @@ internal static class TestIsolation
         AppSettings.UseFolderForTests(Folder);
         CryptoVault.UseDefaultForTests(CryptoVault.ForDirectory(Folder, "S-1-5-21-UITESTS"));
         AgentIpc.OfflineForTests = true;
+        WindowsTweaks.PciWmiQuery = static (_, _, _) => new List<string>();
     }
 
     /// <summary>A versão do produto, lida do Directory.Build.props (a fonte única), para nenhum teste fixar um número.</summary>

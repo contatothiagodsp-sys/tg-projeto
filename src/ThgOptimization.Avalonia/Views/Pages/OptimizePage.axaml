@@ -144,9 +144,9 @@
                             <TextBlock x:Name="TxtTweaksSummary" Text="{Binding Summary}" Classes="Muted" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="1" x:Name="BtnApplyRecTweaks" Classes="Primary" Content="Aplicar recomendados" Margin="0,0,10,0"
-                                Command="{Binding ApplyRecommendedCommand}" IsEnabled="{Binding !Working}" />
+                                Command="{Binding ApplyRecommendedCommand}" IsEnabled="{Binding CanStartActions}" />
                         <Button Grid.Column="2" x:Name="BtnRestoreTweaks" Classes="Subtle" Content="Restaurar originais"
-                                Command="{Binding RestoreAllCommand}" IsEnabled="{Binding !Working}" />
+                                Command="{Binding RestoreAllCommand}" IsEnabled="{Binding CanStartActions}" />
                     </Grid>
 
                     <Grid ColumnDefinitions="Auto,*,Auto">

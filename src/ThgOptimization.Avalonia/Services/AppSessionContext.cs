@@ -5,6 +5,16 @@ namespace ThgOptimization.Services;
 /// <summary>Estado compartilhado e serviços vivos entregues às 7 páginas carregadas sob demanda.</summary>
 public sealed class AppSessionContext
 {
+    private readonly List<Tweak> _descriptorTweaks;
+    private Task? _tweakCatalogTask;
+
+    public AppSessionContext()
+    {
+        // Descritores puros de imediato; a disponibilidade (WMI de PCI) é resolvida em segundo plano por EnsureTweaksReadyAsync.
+        _descriptorTweaks = WindowsTweaks.Descriptors();
+        Tweaks = _descriptorTweaks.Where(t => !t.DeferredAvailability && WindowsTweaks.IsAvailable(t)).ToList();
+    }
+
     public required AppSettings Settings { get; init; }
     public required SensorMonitor Monitor { get; init; }
     public required FrameMonitor Frames { get; init; }
@@ -18,7 +28,33 @@ public sealed class AppSessionContext
     public List<GpuInfo> Gpus { get; set; } = new();
     public List<InfoNode> SystemInfo { get; set; } = new();
     public string CpuName { get; set; } = "";
-    public List<Tweak> Tweaks { get; } = WindowsTweaks.All();
+    public List<Tweak> Tweaks { get; }
+    /// <summary>O catálogo já teve a disponibilidade resolvida (os ajustes de PCI/MSI entraram ou saíram).</summary>
+    public bool TweaksReady { get; private set; }
+    public event Action? TweaksChanged;
+    internal Func<IReadOnlyList<Tweak>, Task<List<Tweak>>>? TweakAvailabilityResolver { get; init; }
+
+    /// <summary>Resolve a disponibilidade uma única vez, em segundo plano, e atualiza <see cref="Tweaks"/> ao terminar.</summary>
+    public Task EnsureTweaksReadyAsync() => _tweakCatalogTask ??= LoadTweakCatalogAsync();
+
+    private async Task LoadTweakCatalogAsync()
+    {
+        List<Tweak> available;
+        try
+        {
+            var resolver = TweakAvailabilityResolver ?? (descriptors => WindowsTweaks.ResolveAvailableAsync(descriptors));
+            available = await resolver(_descriptorTweaks);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.AppLog.Warn("tweaks", ex);
+            available = _descriptorTweaks.Where(t => !t.DeferredAvailability && WindowsTweaks.IsAvailable(t)).ToList();
+        }
+        Tweaks.Clear();
+        Tweaks.AddRange(available);
+        TweaksReady = true;
+        TweaksChanged?.Invoke();
+    }
     public LatencyResult? LastLatency { get; set; }
     public UpdateInfo? AvailableUpdate { get; set; }
     public bool BoostActive => Settings.AutoGameMode;

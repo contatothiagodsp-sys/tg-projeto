@@ -12,7 +12,9 @@ public sealed record TweaksServices(
     Action Save,
     Func<string, string, string, string, Task<bool>> Confirm,
     Action<string, string> Toast,
-    Func<TweakEligibilityContext>? Context = null);
+    Func<TweakEligibilityContext>? Context = null,
+    Func<Task>? EnsureCatalogAsync = null,
+    Func<bool>? CatalogReady = null);
 
 /// <summary>Um cartão da lista. Mexer no interruptor aplica ou desfaz o ajuste pelo ViewModel.</summary>
 public sealed partial class TweakRow : ObservableObject
@@ -45,7 +47,8 @@ public sealed partial class TweakRow : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanToggle))]
     private bool _busy;
 
-    public bool CanToggle => !Busy;
+    public bool CanToggle => !Busy && _owner.CatalogReady;
+    internal void NotifyCanToggle() => OnPropertyChanged(nameof(CanToggle));
 
     partial void OnIsOnChanged(bool value)
     {
@@ -88,6 +91,7 @@ public sealed partial class TweaksViewModel : ObservableObject
     {
         _svc = services;
         _all = services.Tweaks().Select(t => new TweakRow(t, this)).ToList();
+        _catalogReady = services.CatalogReady?.Invoke() ?? true;
         Render();
     }
 
@@ -100,12 +104,33 @@ public sealed partial class TweaksViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsEmpty))]
     private int _visibleCount;
-    [ObservableProperty] private bool _working;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanStartActions))]
+    private bool _working;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanStartActions))]
+    private bool _catalogReady = true;
 
     public bool IsEmpty => VisibleCount == 0;
+    public bool CanStartActions => CatalogReady && !Working;
+
+    private bool CanRunCatalogAction() => CanStartActions;
 
     partial void OnFilterChanged(string value) => Render();
     partial void OnSearchChanged(string value) => Render();
+
+    partial void OnCatalogReadyChanged(bool value)
+    {
+        foreach (var row in _all) row.NotifyCanToggle();
+        ApplyRecommendedCommand.NotifyCanExecuteChanged();
+        RestoreAllCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnWorkingChanged(bool value)
+    {
+        ApplyRecommendedCommand.NotifyCanExecuteChanged();
+        RestoreAllCommand.NotifyCanExecuteChanged();
+    }
 
     private static bool? ReadState(Tweak tw)
     {
@@ -120,6 +145,15 @@ public sealed partial class TweaksViewModel : ObservableObject
         _readRunning = true;
         try
         {
+            if (!CatalogReady)
+            {
+                if (_svc.EnsureCatalogAsync != null) await _svc.EnsureCatalogAsync();
+                bool ready = _svc.CatalogReady?.Invoke() ?? (_svc.EnsureCatalogAsync == null);
+                if (!ready) return;
+                RebuildRowsFromCatalog();
+                CatalogReady = true;
+                Render();
+            }
             do
             {
                 _rereadPending = false;
@@ -139,6 +173,13 @@ public sealed partial class TweaksViewModel : ObservableObject
         finally { _readRunning = false; }
     }
 
+    private void RebuildRowsFromCatalog()
+    {
+        _all.Clear();
+        _all.AddRange(_svc.Tweaks().Select(t => new TweakRow(t, this)));
+        _statesKnown = false;
+    }
+
     /// <summary>Só filtra o que já foi lido: nunca toca no Windows.</summary>
     private void Render()
     {
@@ -146,9 +187,11 @@ public sealed partial class TweaksViewModel : ObservableObject
         int partial = _all.Count(r => r.State != true && r.HasPendingBackup);
         int recPending = _all.Count(r => r.State != true && r.Recommended);
         string partialNote = partial > 0 ? $" · {partial} parcial(is) com backup" : "";
-        Summary = _statesKnown
-            ? $"{applied} ativo(s) de {_all.Count}{partialNote} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
-            : $"Lendo o estado dos {_all.Count} ajustes…";
+        Summary = !CatalogReady
+            ? "Carregando o catálogo de ajustes…"
+            : _statesKnown
+                ? $"{applied} ativo(s) de {_all.Count}{partialNote} · {recPending} recomendado(s) disponível(is) · passe o mouse para detalhes"
+                : $"Lendo o estado dos {_all.Count} ajustes…";
 
         string q = Search ?? "";
         var rows = _all.Where(r =>
@@ -178,6 +221,7 @@ public sealed partial class TweaksViewModel : ObservableObject
 
     internal async Task ToggleAsync(TweakRow row, bool on)
     {
+        if (!CatalogReady) { row.SetState(row.State); return; }
         row.Busy = true;
         try
         {
@@ -202,9 +246,10 @@ public sealed partial class TweaksViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunCatalogAction))]
     private async Task ApplyRecommended()
     {
+        if (!CatalogReady) return;
         Working = true;
         try
         {
@@ -252,9 +297,10 @@ public sealed partial class TweaksViewModel : ObservableObject
         finally { Working = false; }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunCatalogAction))]
     private async Task RestoreAll()
     {
+        if (!CatalogReady) return;
         if (!await _svc.Confirm("Restaurar padrões originais?",
                 "Desfazer os ajustes salvos no backup e voltar o Windows ao estado anterior?", "Restaurar", "Cancelar"))
             return;

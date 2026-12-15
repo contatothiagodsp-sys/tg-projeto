@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -71,6 +72,73 @@ public sealed class AvaloniaUiTests
         finally
         {
             win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L023_construtor_nao_espera_wmi_de_pci_e_catalogo_chega_depois()
+    {
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var previous = WindowsTweaks.PciWmiQuery;
+        int calls = 0;
+        WindowsTweaks.PciWmiQuery = (area, wql, map) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(2));
+            }
+            return new List<string> { @"PCI\VEN_10DE&DEV_2684\0000", @"PCI\VEN_8086&DEV_15F3\0000" };
+        };
+        try
+        {
+            WindowsTweaks.InvalidateDeviceCache();
+            using var monitor = new SensorMonitor();
+            var sw = Stopwatch.StartNew();
+            var win = new MainWindow(new AppSettings(), monitor, null);
+            sw.Stop();
+            try
+            {
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+                    $"O construtor levou {sw.Elapsed.TotalMilliseconds:0} ms e deveria abrir antes da consulta WMI.");
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "A consulta WMI falsa deveria começar em segundo plano.");
+                Assert.False(win.SessionContext.TweaksReady);
+                Assert.DoesNotContain(win.SessionContext.Tweaks, t => t.Id == "gpumsi");
+
+                win.NavigateTo("Optimize");
+                var page = Assert.IsType<OptimizePage>(win.PageHost.Content);
+                var tweaksVm = page.Tweaks!;
+                Assert.False(tweaksVm.CatalogReady);
+                Assert.False(tweaksVm.CanStartActions);
+                Assert.False(tweaksVm.ApplyRecommendedCommand.CanExecute(null));
+                Assert.NotEmpty(tweaksVm.Visible);
+                Assert.All(tweaksVm.Visible, r => Assert.False(r.CanToggle));
+
+                release.Set();
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                while (!(win.SessionContext.TweaksReady && tweaksVm.CatalogReady) && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(20);
+                    Dispatcher.UIThread.RunJobs();
+                }
+                Assert.True(win.SessionContext.TweaksReady);
+                Assert.True(tweaksVm.CatalogReady);
+                Assert.True(tweaksVm.CanStartActions);
+                Assert.Contains(win.SessionContext.Tweaks, t => t.Id == "gpumsi");
+                Assert.Contains(win.SessionContext.Tweaks, t => t.Id == "iomsi");
+                page.SetTweakFilter("all");
+                Dispatcher.UIThread.RunJobs();
+                Assert.Contains(tweaksVm.Visible, r => r.Title.Contains("MSI", StringComparison.Ordinal));
+                Assert.All(tweaksVm.Visible, r => Assert.True(r.CanToggle));
+            }
+            finally { release.Set(); win.ExitApp(); }
+        }
+        finally
+        {
+            release.Set();
+            WindowsTweaks.PciWmiQuery = previous;
+            WindowsTweaks.InvalidateDeviceCache();
         }
     }
 

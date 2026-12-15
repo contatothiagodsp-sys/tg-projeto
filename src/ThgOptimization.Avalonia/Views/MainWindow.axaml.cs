@@ -157,6 +157,8 @@ public partial class MainWindow : Window
         };
         Activated += (_, _) => { if (ThemeManager.Mode == ThemeManager.System) ThemeManager.SetMode(ThemeManager.System); };
         Closing += OnWindowClosing;
+        // O catálogo já nasce com os descritores puros; a disponibilidade (WMI de PCI) termina em segundo plano sem segurar a janela.
+        _ = _ctx.EnsureTweaksReadyAsync();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -435,16 +437,7 @@ public partial class MainWindow : Window
             if (_settings.AutoGameMode)
                 await StartGameModeEngineAsync();
             else if (GameBoostSession.HasPendingSession(_settings))
-            {
-                var pendingRes = await Task.Run(() => GameBoostSession.ResumePendingOnStartup(_settings, _ctx.Tweaks));
-                if (pendingRes is not null)
-                {
-                    _ctx.LastBoostRevert = pendingRes;
-                    ShowToast(
-                        pendingRes.PendingCount == 0 && pendingRes.Notes.Count == 0 ? "GAME BOOST restaurado" : "Pendências do GAME BOOST",
-                        GameBoostSession.FormatRevertSummary(pendingRes));
-                }
-            }
+                _ = ResumePendingBoostAsync();
         }
         catch (Exception ex) { AppLog.Warn("intelligence", ex); }
 
@@ -472,8 +465,25 @@ public partial class MainWindow : Window
         catch (Exception ex) { AppLog.Warn("modo jogo", ex); }
     }
 
+    private async Task ResumePendingBoostAsync()
+    {
+        try
+        {
+            await _ctx.EnsureTweaksReadyAsync();
+            if (_settings.AutoGameMode || !GameBoostSession.HasPendingSession(_settings)) return;
+            var pendingRes = await Task.Run(() => GameBoostSession.ResumePendingOnStartup(_settings, _ctx.Tweaks));
+            if (pendingRes is null) return;
+            _ctx.LastBoostRevert = pendingRes;
+            ShowToast(
+                pendingRes.PendingCount == 0 && pendingRes.Notes.Count == 0 ? "GAME BOOST restaurado" : "Pendências do GAME BOOST",
+                GameBoostSession.FormatRevertSummary(pendingRes));
+        }
+        catch (Exception ex) { AppLog.Warn("boost", ex); }
+    }
+
     private async Task ApplyBoostAsync()
     {
+        await _ctx.EnsureTweaksReadyAsync();
         bool laptop = GamerAudit.Power().HasBattery;
         bool hasNv = _ctx.Gpus.Any(g => g.Vendor == "NVIDIA");
         var report = await Task.Run(() => GamerBoostOrchestrator.Execute(
@@ -485,6 +495,7 @@ public partial class MainWindow : Window
 
     private async Task RevertBoostAsync()
     {
+        await _ctx.EnsureTweaksReadyAsync();
         var res = await Task.Run(() => GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks));
         _ctx.LastBoostRevert = res;
         _settings.AutoGameMode = false;

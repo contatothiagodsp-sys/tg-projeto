@@ -26,7 +26,9 @@ public partial class OptimizePage : UserControl, ILazyPage
             ctx.CpuName,
             GamerAudit.Power().HasBattery,
             Infrastructure.CpuTopologySnapshot.Current.IsHybrid,
-            Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache));
+            Infrastructure.CpuTopologySnapshot.Current.HasAsymmetricCache),
+        ctx.EnsureTweaksReadyAsync,
+        () => ctx.TweaksReady);
 
     internal ViewModels.AuditViewModel? Turbo { get; }
     internal ViewModels.AuditViewModel? Shield { get; }
@@ -91,7 +93,11 @@ public partial class OptimizePage : UserControl, ILazyPage
         InitializeComponent();
         _tweaks = new ViewModels.TweaksViewModel(TweaksFor(ctx));
         PanelTweaks.DataContext = _tweaks;
-        Turbo = new ViewModels.AuditViewModel(AuditFor(ctx, () => GamerAudit.Run(TurboContext(ctx))), "TURBO", "Auditoria TURBO",
+        Turbo = new ViewModels.AuditViewModel(AuditFor(ctx, () =>
+        {
+            ctx.EnsureTweaksReadyAsync().GetAwaiter().GetResult();
+            return GamerAudit.Run(TurboContext(ctx));
+        }), "TURBO", "Auditoria TURBO",
             "Auditando hardware, BIOS, Windows e rede…", security: false, canFix: true);
         PanelTurbo.DataContext = Turbo;
         Shield = new ViewModels.AuditViewModel(AuditFor(ctx, SecurityAudit.Run), "SHIELD", "SHIELD — Segurança para Gamer",
