@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ThgOptimization.Core\ThgOptimization.Core.csproj" />
     <ProjectReference Include="..\..\src\ThgOptimization.Avalonia\ThgOptimization.Avalonia.csproj" />
+    <ProjectReference Include="..\..\.github\scripts\InstallerDataProbe\InstallerDataProbe.csproj" />
   </ItemGroup>
 
   <ItemGroup>

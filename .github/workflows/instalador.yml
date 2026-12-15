@@ -41,6 +41,12 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DSourceDir=..\dist-app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Compilar a sonda de dados do instalador
+        shell: pwsh
+        run: |
+          dotnet publish .github/scripts/InstallerDataProbe/InstallerDataProbe.csproj -c Release -o probe -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Baixar o instalador da última release
         shell: pwsh
         env:
@@ -60,6 +66,9 @@ jobs:
           $novoSetup = (Get-ChildItem dist\tHgOptimization-Setup-*.exe | Select-Object -First 1).FullName
           $baseSetup = (Resolve-Path base\tHgOptimization-Setup.exe).Path
           $novaVersao = (Get-Item dist-app\tHgOptimization.exe).VersionInfo.ProductVersion
+          $sonda = (Resolve-Path probe\InstallerDataProbe.exe).Path
+          $fixture = (Resolve-Path .github\scripts\instalador-dados-fixture.json).Path
+          $validador = (Resolve-Path .github\scripts\conferir-dados-instalador.ps1).Path
           function Confere($ok, $texto) { if ($ok) { Write-Host "OK      $texto" } else { throw "FALHOU  $texto" } }
           function Rodar($arquivo, $argumentos) {
             $p = Start-Process $arquivo -ArgumentList $argumentos -PassThru
@@ -85,6 +94,12 @@ jobs:
           function Desinstalador() { (Get-ChildItem $app -Filter 'unins*.exe' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName }
           $desinstalador = Desinstalador
           Confere ([bool]$desinstalador) "desinstalador presente: $desinstalador"
+          $pastaDados = (@(& $sonda pasta) | Where-Object { $_ -and $_.Trim() } | Select-Object -Last 1)
+          $codigoPasta = $LASTEXITCODE
+          if ($pastaDados) { $pastaDados = $pastaDados.Trim() }
+          Confere ($codigoPasta -eq 0 -and $pastaDados -and (Test-Path $pastaDados)) "pasta de dados do usuário localizada: $pastaDados"
+          & $sonda semear $pastaDados $fixture
+          Confere ($LASTEXITCODE -eq 0) "fixture sintética (preferência, sessão e original) gravada antes de abrir a versão base"
 
           Write-Host "== 2. Abrir a versão instalada e deixar aberta (a atualização precisa fechá-la)"
           Start-Process $exe
@@ -96,17 +111,19 @@ jobs:
           $antes = @(Get-ChildItem $dados -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'thg.log' } | ForEach-Object { $_.FullName })
           Write-Host "        arquivos de dados antes da atualização: $($antes.Count)"
           $antes | ForEach-Object { Write-Host "          $_" }
-          $config = $antes | Where-Object { $_ -like '*settings.json' } | Select-Object -First 1
-          $configAntes = if ($config) { (Get-FileHash $config -Algorithm SHA256).Hash } else { $null }
+          $antesJson = Join-Path $env:RUNNER_TEMP 'dados-antes.json'
+          & $sonda ler $pastaDados $antesJson
+          Confere ($LASTEXITCODE -eq 0 -and (Test-Path $antesJson)) "leitura lógica dos dados antes da atualização"
 
           Write-Host "== 3. Atualização por cima, com os argumentos do atualizador do app, e o app aberto"
           $log = Join-Path $env:RUNNER_TEMP 'instalacao.log'
           $code = Rodar $novoSetup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /UPDATE `"/LOG=$log`""
           if ($code -ne 0 -and (Test-Path $log)) { Get-Content $log -Tail 60 | ForEach-Object { Write-Host "          setup-log: $_" } }
           Confere ($code -eq 0) "instalador novo terminou com código 0"
-          Confere ((Versao) -eq $novaVersao) "a versão instalada agora é $novaVersao (era $versaoBase)"
+          Confere ((Versao) -eq $novaVersao -and $novaVersao -eq (Get-Item dist-app\tHgOptimization.exe).VersionInfo.ProductVersion) "a versão instalada agora é $novaVersao (era $versaoBase)"
           Confere ((Get-FileHash $exe -Algorithm SHA256).Hash -eq (Get-FileHash dist-app\tHgOptimization.exe -Algorithm SHA256).Hash) "o .exe instalado é idêntico ao gerado (SHA-256)"
           Confere (Test-Path (Join-Path $app 'ThgAgent.exe')) "o agente leve (ThgAgent.exe) foi instalado em $app"
+          Confere ((Get-FileHash (Join-Path $app 'ThgAgent.exe') -Algorithm SHA256).Hash -eq (Get-FileHash dist-app\ThgAgent.exe -Algorithm SHA256).Hash) "o agente instalado é idêntico ao gerado (SHA-256)"
           Confere (-not (Get-Process -Id $pidAntigo -ErrorAction SilentlyContinue)) "o processo da versão antiga foi fechado"
           Confere (Esperar { (Aberto).Count -gt 0 } 60) "o instalador reabriu o app sozinho depois de atualizar"
           Start-Sleep 30
@@ -115,9 +132,13 @@ jobs:
           $faltando = @($antes | Where-Object { -not (Test-Path $_) })
           $faltando | ForEach-Object { Write-Host "          sumiu: $_" }
           Confere ($faltando.Count -eq 0) "nenhum arquivo de dados do usuário sumiu na atualização"
-          if ($config) { Confere (Test-Path $config) "settings.json preservado (SHA-256 antes: $configAntes, depois: $((Get-FileHash $config -Algorithm SHA256).Hash))" }
           $atalhos | ForEach-Object { Confere (Test-Path $_) "atalho continua lá: $_" }
           SemFalhas "versão $novaVersao depois de atualizar"
+          $depoisJson = Join-Path $env:RUNNER_TEMP 'dados-depois.json'
+          & $sonda ler $pastaDados $depoisJson
+          Confere ($LASTEXITCODE -eq 0 -and (Test-Path $depoisJson)) "leitura lógica dos dados depois da atualização"
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File $validador -Fixture $fixture -Antes $antesJson -Depois $depoisJson
+          Confere ($LASTEXITCODE -eq 0) "preferência, sessão e original da fixture foram preservados na atualização"
           Get-ChildItem $dados -Recurse -File -Filter thg.log -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 25 | ForEach-Object { Write-Host "          log: $_" } }
 
           Write-Host "== 4. Desinstalar"

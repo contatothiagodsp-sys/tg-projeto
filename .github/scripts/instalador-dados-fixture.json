@@ -1,0 +1,19 @@
+{
+  "preferencia": {
+    "ThemeMode": "dark",
+    "OverlayCorner": "BR",
+    "LightMaxFps": 17
+  },
+  "sessao": {
+    "Start": "2026-01-02T03:04:05Z",
+    "Game": "Jogo Sintetico",
+    "Minutes": 12.5,
+    "AvgFps": 60,
+    "Low1Fps": 45,
+    "AfterTurbo": false
+  },
+  "original": {
+    "chave": "sec.sintetico.teste",
+    "valor": "valor-original-sintetico"
+  }
+}
