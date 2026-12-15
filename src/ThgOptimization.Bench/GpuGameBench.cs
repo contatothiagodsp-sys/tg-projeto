@@ -612,7 +612,7 @@ float4 PostPS(FsOut i) : SV_TARGET
         }
         finally
         {
-            for (int i = keep.Count - 1; i >= 0; i--) try { keep[i].Dispose(); } catch { }
+            for (int i = keep.Count - 1; i >= 0; i--) try { keep[i].Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
             if (hwnd != IntPtr.Zero) DestroyWindow(hwnd);
             UnregisterClassW(cls, hInst);
             Thread.CurrentThread.Priority = oldPriority;

@@ -132,7 +132,7 @@ void Check(uint3 id : SV_DispatchThreadID)
         finally
         {
             for (int i = disposables.Count - 1; i >= 0; i--)
-                try { disposables[i].Dispose(); } catch { }
+                try { disposables[i].Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         }
     }
 

@@ -22,7 +22,7 @@ public static class BenchWorker
                 while ((line = Console.In.ReadLine()) != null)
                     if (line.Trim() == "stop") break;
             }
-            catch { }
+            catch { /* o fim da entrada padrão só encerra a leitura do comando stop */ }
             stop.Cancel();
         }) { IsBackground = true, Name = "stop" };
         input.Start();

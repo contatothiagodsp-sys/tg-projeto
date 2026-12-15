@@ -349,7 +349,7 @@ float4 PS(PSIn i) : SV_TARGET
         {
             ReleaseTargets();
             for (int i = disposables.Count - 1; i >= 0; i--)
-                try { disposables[i].Dispose(); } catch { }
+                try { disposables[i].Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
             if (hwnd != IntPtr.Zero) DestroyWindow(hwnd);
             UnregisterClassW(cls, hInst);
             Fps = 0;
