@@ -323,3 +323,161 @@ public class SettingsSnapshotTests
         }
     }
 }
+
+public class SettingsGenerationStoreTests
+{
+    private static Infrastructure.SettingsGenerationDocuments Docs(int marker) => new(
+        SettingsJson: $$$"""{"SettingsVersion":3,"LastSeenVersion":"3.2.1","OcAutoProfile":{{{marker}}}}""",
+        BackupsJson: $$$"""{"TweakBackup":{"power":"origem-{{{marker}}}"},"PendingMeasurement":{"Kind":"timer","Game":"jogo-{{{marker}}}","TimerOff":false,"BenchmarkKind":"session","Timestamp":"2026-12-15T10:00:00Z","StateAtStart":false,"Reminded":false}}""",
+        SessionsJson: $$$"""{"BenchRecords":[{"Date":"2026-12-15T10:00:00Z","Test":"gpu","Score":{{{marker * 100}}},"Summary":"geracao {{{marker}}}"}],"GameSessions":[]}""");
+
+    private static void AssertGeneration(Infrastructure.SettingsGeneration? generation, long expectedGeneration, long? expectedMarker = null)
+    {
+        long marker = expectedMarker ?? expectedGeneration;
+        Assert.NotNull(generation);
+        Assert.Equal(expectedGeneration, generation!.Generation);
+        using var settings = JsonDocument.Parse(generation.Documents.SettingsJson);
+        Assert.Equal(marker, settings.RootElement.GetProperty("OcAutoProfile").GetInt64());
+        using var backups = JsonDocument.Parse(generation.Documents.BackupsJson);
+        Assert.Equal($"origem-{marker}", backups.RootElement.GetProperty("TweakBackup").GetProperty("power").GetString());
+        Assert.Equal($"jogo-{marker}", backups.RootElement.GetProperty("PendingMeasurement").GetProperty("Game").GetString());
+        using var sessions = JsonDocument.Parse(generation.Documents.SessionsJson);
+        var record = sessions.RootElement.GetProperty("BenchRecords")[0];
+        Assert.Equal(marker * 100, record.GetProperty("Score").GetDouble());
+        Assert.Equal($"geracao {marker}", record.GetProperty("Summary").GetString());
+    }
+
+    [Fact]
+    public void L060_writer_publishes_backups_first_and_index_last_and_reader_returns_latest_generation()
+    {
+        var storage = new FakeGenerationStorage();
+        var writer = new Infrastructure.SettingsGenerationWriter(storage);
+
+        long first = writer.Write(Docs(1));
+        Assert.Equal(1, first);
+        Assert.Equal(new[]
+        {
+            Infrastructure.SettingsGenerationFormat.DocumentPath(1, Infrastructure.SettingsGenerationFormat.BackupsDocument),
+            Infrastructure.SettingsGenerationFormat.DocumentPath(1, Infrastructure.SettingsGenerationFormat.SessionsDocument),
+            Infrastructure.SettingsGenerationFormat.DocumentPath(1, Infrastructure.SettingsGenerationFormat.SettingsDocument),
+            Infrastructure.SettingsGenerationFormat.IndexPath,
+        }, storage.Writes);
+
+        long second = writer.Write(Docs(2));
+        Assert.Equal(2, second);
+        Assert.Equal(Infrastructure.SettingsGenerationFormat.IndexPath, storage.Writes[^1]);
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(storage).Read(), 2);
+
+        // O diário de originais da geração anterior continua guardado, mesmo depois de publicar a nova.
+        string oldBackupsPath = Infrastructure.SettingsGenerationFormat.DocumentPath(1, Infrastructure.SettingsGenerationFormat.BackupsDocument);
+        Assert.True(storage.Exists(oldBackupsPath));
+        Assert.Contains("origem-1", storage.ReadText(oldBackupsPath));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void L060_interruption_after_each_file_and_before_index_keeps_the_previous_generation(int failBeforeWrite)
+    {
+        var storage = new FakeGenerationStorage();
+        var writer = new Infrastructure.SettingsGenerationWriter(storage);
+        writer.Write(Docs(1));
+        storage.Writes.Clear();
+
+        storage.FailBeforeWrite = failBeforeWrite;
+        Assert.Throws<IOException>(() => writer.Write(Docs(2)));
+
+        Assert.Equal(failBeforeWrite - 1, storage.Writes.Count);
+        Assert.DoesNotContain(storage.Writes, path => path == Infrastructure.SettingsGenerationFormat.IndexPath);
+        if (failBeforeWrite == 4)
+        {
+            // Os três arquivos novos existem, mas sem o índice a geração não é confirmada.
+            Assert.True(storage.Exists(Infrastructure.SettingsGenerationFormat.DocumentPath(2, Infrastructure.SettingsGenerationFormat.SettingsDocument)));
+            Assert.True(storage.Exists(Infrastructure.SettingsGenerationFormat.DocumentPath(2, Infrastructure.SettingsGenerationFormat.BackupsDocument)));
+            Assert.True(storage.Exists(Infrastructure.SettingsGenerationFormat.DocumentPath(2, Infrastructure.SettingsGenerationFormat.SessionsDocument)));
+        }
+
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(storage).Read(), 1);
+
+        // Depois da interrupção, a próxima gravação completa avança sem sobrescrever a tentativa anterior.
+        storage.FailBeforeWrite = null;
+        long recovered = writer.Write(Docs(2));
+        Assert.True(recovered > 1);
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(storage).Read(), recovered, 2);
+    }
+
+    [Fact]
+    public void L060_first_write_interrupted_before_index_is_not_confirmed()
+    {
+        var storage = new FakeGenerationStorage { FailBeforeWrite = 4 };
+        var writer = new Infrastructure.SettingsGenerationWriter(storage);
+        Assert.Throws<IOException>(() => writer.Write(Docs(1)));
+
+        Assert.True(storage.Exists(Infrastructure.SettingsGenerationFormat.DocumentPath(1, Infrastructure.SettingsGenerationFormat.SettingsDocument)));
+        Assert.Null(new Infrastructure.SettingsGenerationReader(storage).Read());
+
+        storage.FailBeforeWrite = null;
+        Assert.Equal(2, writer.Write(Docs(2)));
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(storage).Read(), 2);
+    }
+
+    [Fact]
+    public void L060_reader_rejects_incomplete_or_mismatched_generation_and_selects_previous_complete()
+    {
+        static FakeGenerationStorage Seed()
+        {
+            var storage = new FakeGenerationStorage();
+            var writer = new Infrastructure.SettingsGenerationWriter(storage);
+            writer.Write(Docs(1));
+            writer.Write(Docs(2));
+            return storage;
+        }
+
+        // Falta um dos três arquivos da geração confirmada pelo índice.
+        var missing = Seed();
+        missing.Remove(Infrastructure.SettingsGenerationFormat.DocumentPath(2, Infrastructure.SettingsGenerationFormat.SettingsDocument));
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(missing).Read(), 1);
+
+        // Um documento da geração 1 misturado no lugar de um da geração 2.
+        var mismatched = Seed();
+        string gen1Sessions = mismatched.ReadText(Infrastructure.SettingsGenerationFormat.DocumentPath(1, Infrastructure.SettingsGenerationFormat.SessionsDocument))!;
+        mismatched.Corrupt(Infrastructure.SettingsGenerationFormat.DocumentPath(2, Infrastructure.SettingsGenerationFormat.SessionsDocument), gen1Sessions);
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(mismatched).Read(), 1);
+
+        // Arquivo corrompido.
+        var corrupt = Seed();
+        corrupt.Corrupt(Infrastructure.SettingsGenerationFormat.DocumentPath(2, Infrastructure.SettingsGenerationFormat.BackupsDocument), "não é json");
+        AssertGeneration(new Infrastructure.SettingsGenerationReader(corrupt).Read(), 1);
+
+        // Sem índice válido não há geração confirmada, mesmo com os três arquivos completos.
+        var noIndex = Seed();
+        noIndex.Remove(Infrastructure.SettingsGenerationFormat.IndexPath);
+        Assert.Null(new Infrastructure.SettingsGenerationReader(noIndex).Read());
+    }
+
+    private sealed class FakeGenerationStorage : Infrastructure.ISettingsGenerationStorage
+    {
+        private readonly Dictionary<string, string> _files = new(StringComparer.Ordinal);
+        public List<string> Writes { get; } = new();
+        public int? FailBeforeWrite { get; set; }
+
+        public bool Exists(string path) => _files.ContainsKey(path);
+
+        public string? ReadText(string path) => _files.TryGetValue(path, out string? content) ? content : null;
+
+        public void WriteText(string path, string content)
+        {
+            if (FailBeforeWrite == Writes.Count + 1) throw new IOException("interrupção simulada");
+            Writes.Add(path);
+            _files[path] = content;
+        }
+
+        public IReadOnlyList<string> EnumeratePaths() => _files.Keys.OrderBy(path => path, StringComparer.Ordinal).ToArray();
+
+        public void Remove(string path) => _files.Remove(path);
+
+        public void Corrupt(string path, string content) => _files[path] = content;
+    }
+}
