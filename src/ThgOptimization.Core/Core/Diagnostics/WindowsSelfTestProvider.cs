@@ -14,6 +14,9 @@ public sealed class WindowsSelfTestProvider : ISelfTestProvider
     private AppSettings? _settings;
     private readonly Dictionary<string, Dictionary<string, string?>> _roundTripBackupSnapshot = new(StringComparer.Ordinal);
 
+    /// <summary>Instância da janela injetada; sem ela (linha de comando --autoteste), carrega a pasta como antes.</summary>
+    public WindowsSelfTestProvider(AppSettings? settings = null) => _settings = settings;
+
     private AppSettings Settings => _settings ??= AppSettings.Load();
 
     public SelfTestSensorResults ReadSensors() => _sensors ??= ReadSensorsCore();
@@ -146,6 +149,12 @@ public sealed class WindowsSelfTestProvider : ISelfTestProvider
         EnsureTweaks();
         if (_tweakMap is null || !_tweakMap.TryGetValue(tweak.Id, out Tweak? real))
             return SelfTestProbeResult.Failed("Ajuste não encontrado no catálogo.");
+        return ApplyTweakCore(real);
+    }
+
+    internal SelfTestProbeResult ApplyTweakCore(Tweak real)
+    {
+        ArgumentNullException.ThrowIfNull(real);
         try
         {
             AppSettings s = Settings;
@@ -190,10 +199,14 @@ public sealed class WindowsSelfTestProvider : ISelfTestProvider
         if (_tweakMap is null || !_tweakMap.TryGetValue(tweak.Id, out Tweak? real)) return;
         if (!_roundTripBackupSnapshot.TryGetValue(real.Id, out var before)) return;
         AppSettings s = Settings;
-        var added = s.Read(x => x.TweakBackup.Keys
-            .Where(k => WindowsTweaks.BackupMatchesTweak(k, real.Id) && !before.ContainsKey(k))
-            .ToList());
-        foreach (string key in added) s.TweakBackup.Remove(key);
+        var added = new List<string>();
+        s.Mutate(() =>
+        {
+            added = s.TweakBackup.Keys
+                .Where(k => WindowsTweaks.BackupMatchesTweak(k, real.Id) && !before.ContainsKey(k))
+                .ToList();
+            foreach (string key in added) s.TweakBackup.Remove(key);
+        });
         _roundTripBackupSnapshot.Remove(real.Id);
         if (added.Count > 0) s.Save();
     }

@@ -29,8 +29,8 @@ public partial class SettingsPage : UserControl, ILazyPage
     }
 
     internal static SelfTestUiServices SelfTestFor(AppSessionContext ctx) => new(
-        RunRead: () => SelfTest.RunRead(new WindowsSelfTestProvider()),
-        RunRoundTrip: () => SelfTest.RunRoundTrip(new WindowsSelfTestProvider(), confirmed: true),
+        RunRead: () => SelfTest.RunRead(new WindowsSelfTestProvider(ctx.Settings)),
+        RunRoundTrip: () => SelfTest.RunRoundTrip(new WindowsSelfTestProvider(ctx.Settings), confirmed: true),
         ReportFolder: () => AppSettings.Folder,
         OpenFolder: folder =>
         {
