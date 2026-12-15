@@ -2,6 +2,60 @@
 
 Histórico completo das versões anteriores em [NOVIDADES.md](NOVIDADES.md).
 
+## [3.3.0] - 2026-12-15
+Onda E0 do plano 4.0: correções de confiabilidade, restauração e interface, mais autoteste. Publicada direto na versão estável.
+
+### Novidades
+
+- **Iniciar com o Windows (Configurações › Inicialização), desligado por padrão:** o usuário escolhe se o tHg abre com o Windows. Quando ligado, abre direto na bandeja. Sem administrador, pelo registro do próprio usuário. Instalações antigas que registravam a tarefa agendada "tHg Optimization" são migradas pelo instalador; desligar a opção remove a tarefa antiga e, se o Windows negar, mostra o comando para rodar como administrador. A opção também está no menu da bandeja e é perguntada na primeira abertura.
+- **Iniciar o agente com o Windows:** liga ou desliga a tarefa "tHg Optimization Agent" (pede a permissão de administrador do Windows uma vez). Ligado por padrão, como antes.
+- **Bandeja de volta:** o ícone da bandeja não aparecia na 3.2.x, e fechar a janela deixava o app rodando sem ícone. Agora o ícone é registrado de verdade, e, se a bandeja não estiver disponível, fechar minimiza a janela em vez de escondê-la. Menu da bandeja com "Sair e parar o agente".
+- **Autoteste (Configurações › Autoteste e `tHgOptimization.exe --autoteste`):** confere, só lendo, se cada parte do app responde neste PC (sensores, GPU, agente, ajustes, plano de energia, biblioteca de jogos, PresentMon e o cofre das configurações) e gera um relatório em JSON e texto. O modo ida e volta aplica e desfaz ajustes seguros e confere a releitura.
+- **"Desfazer tudo" inclui itens de inicialização:** programas de inicialização desativados pelo tHg voltam ao estado anterior, listados antes de confirmar; o que foi mudado fora do tHg é preservado.
+
+### Restauração e segurança das alterações
+
+- A Central de Restauração só apaga uma cópia quando a releitura confirma o valor original (Windows, SHIELD, NVIDIA, DNS, QoS, energia, mouse e monitores); falhas parciais ficam como pendências em vez de sumirem.
+- Valores originais de energia, mouse e DNS são gravados antes de alterar o sistema; gravações concorrentes da configuração não se atropelam mais, e a leitura de um arquivo de configuração danificado não zera os originais.
+- Ajustes com leitura indisponível não viram mais candidatos automáticos, e Ajustes, TURBO e GAME BOOST usam o mesmo critério de elegibilidade.
+- O GAME BOOST mostra no resumo o que falhou e mantém as pendências na Central; uma alternância de Boost por vez entre botão, bandeja, atalho e Central.
+- DDU: as confirmações acontecem antes de preparar o sistema, e uma falha no meio é compensada.
+- Entradas permanentes passam por prévia de 15 s, e o modo OLED preserva o tempo exato e o plano de energia.
+
+### Overclock, stress e testes
+
+- Confirmação de overclock independente do ciclo da janela, com prazo armado antes de salvar e releitura na volta; sensor congelado é detectado.
+- Testes de stress e de VRAM terminam de forma confiável (sem depender de trocar de página), não contam passada interrompida e liberam a sessão só depois de os workers pararem; a cena de GPU tem prazos e cancelamento.
+- Performance Lab A/B recorta uma janela estável de 30 s; o 1% low usa um único percentil em todo o app.
+
+### Overlay, GPU, fans e RGB
+
+- Um único dono do atalho do overlay entre a interface e o agente; o overlay segue a janela em primeiro plano e a escala do monitor e usa a leitura mais recente.
+- Seleção única e estável da GPU entre os motores; canais de fan desconectados ficam pendentes até reconectar; sessão RGB anterior é encerrada ao trocar de inventário.
+
+### Interface
+
+- Curva de fan operável pelo teclado e com campos numéricos; verde de texto com contraste 4,5:1; botões da janela com nome para leitores de tela.
+- Busca nas listas de inicialização e drivers sem o corte em 40 itens; nome e descrição do ajuste de NVMe corrigidos.
+- Fechar a janela durante o carregamento inicial cancela o que ainda estava em andamento; a auditoria tem prazo total e mostra "Auditoria incompleta" em vez de travar.
+- O guia (LEIA-ME) e o instalador dizem o que volta e o que não volta ao desfazer (cache apagado, driver removido pelo DDU, app desinstalado).
+
+### Abertura, atualização e consumo
+
+- Consultas WMI de PCI saíram da abertura da janela; o catálogo de ajustes é publicado por troca atômica e invalidado na troca de hardware.
+- Trocar o canal de atualização invalida a oferta anterior; a consulta é compartilhada e cancelada ao fechar.
+- Consumo medido no CI sem GPU: memória e primeira pintura iguais às da 3.2.1 (cerca de 106 a 109 MB e 1,6 s).
+
+### Robustez interna
+
+- Endurecimento da pasta protegida, do instalador, do teste de disco e da comunicação com o agente.
+- 121 blocos `catch` vazios revisados: 27 passaram a registrar no log e os demais ganharam a justificativa.
+- Pacote: versões do Inno Setup e do CycloneDX fixadas, somas SHA-256 por canal, conferência do pacote portátil e do índice do ZIP; o build do agente roda o clippy.
+
+### O que não foi testado em uso real
+
+Tudo acima passou pelas suítes automáticas (2282 + 75 testes) e pelo CI, mas **não rodou num PC real**: bandeja e "Iniciar com o Windows" depois de reiniciar, a janela de permissão (UAC) do agente, a migração da tarefa antiga pelo instalador, overlay, fans, RGB, overclock e sensores com hardware de verdade, leitores de tela. O Autoteste (`--autoteste`) é o primeiro passo para conferir no seu PC.
+
 ## [3.2.1] - 2026-12-11
 
 ### Correções

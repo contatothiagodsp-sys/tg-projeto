@@ -18,7 +18,7 @@ Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 12 + Skia 
 
 ---
 
-## Principais recursos (v3.2.1)
+## Principais recursos (v3.3.0)
 
 Esta lista traz só o que a interface oferece hoje. O que já tem código no núcleo mas ainda não está ligado a um botão fica em **Em desenvolvimento**, mais abaixo.
 
