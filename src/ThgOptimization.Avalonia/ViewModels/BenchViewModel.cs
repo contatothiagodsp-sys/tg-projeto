@@ -23,6 +23,7 @@ public partial class BenchViewModel : ObservableObject
     private readonly Action _save;
     private readonly Func<string> _cpuName, _gpuName;
     private readonly Func<GpuWorkerRequest, GpuWorkerClient> _gpuFactory;
+    private readonly TimeProvider _time;
     private readonly Dictionary<string, BenchOutcome> _last = new();
     private CancellationTokenSource? _cts;
     private Func<(double Progress, string Text)>? _progressSource;
@@ -31,6 +32,9 @@ public partial class BenchViewModel : ObservableObject
     /// <summary>Só nos testes: encurta a simulação de jogo.</summary>
     internal TimeSpan SimDuration { get; init; } = TimeSpan.FromSeconds(20);
     internal TimeSpan GpuDuration { get; init; } = TimeSpan.FromSeconds(60);
+    internal TimeSpan GpuStartTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    internal TimeSpan? GpuFinishTimeout { get; init; }
+    internal TimeSpan GpuStopGrace { get; init; } = TimeSpan.FromSeconds(3);
     internal string? CardFolder { get; init; }
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(Idle))] private bool _busy;
@@ -47,13 +51,14 @@ public partial class BenchViewModel : ObservableObject
     public bool Idle => !Busy;
 
     public BenchViewModel(AppSettings settings, Action save, Func<string> cpuName, Func<string> gpuName,
-                          Func<GpuWorkerRequest, GpuWorkerClient>? gpuFactory = null)
+                          Func<GpuWorkerRequest, GpuWorkerClient>? gpuFactory = null, TimeProvider? timeProvider = null)
     {
         _settings = settings;
         _save = save;
         _cpuName = cpuName;
         _gpuName = gpuName;
         _gpuFactory = gpuFactory ?? (r => new GpuWorkerClient(r));
+        _time = timeProvider ?? TimeProvider.System;
         foreach (string test in new[] { BenchTests.CpuMulti, BenchTests.CpuSingle, BenchTests.GameSim, BenchTests.GpuGame })
             if (BenchHistory.For(Records(), test).FirstOrDefault() is { } r)
                 SetText(test, $"Último: {r.Summary} ({r.Date:dd/MM HH:mm})");
@@ -108,21 +113,69 @@ public partial class BenchViewModel : ObservableObject
         finally { End(); }
     }
 
+    private enum WaitOutcome { Done, Timeout, Cancelled }
+
+    private async Task<WaitOutcome> WaitWithDeadlineAsync(Task target, TimeSpan delay, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return WaitOutcome.Cancelled;
+        if (target.IsCompleted) return WaitOutcome.Done;
+        if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var timer = Task.Delay(delay, _time, linked.Token);
+        await Task.WhenAny(target, timer).ConfigureAwait(true);
+        linked.Cancel();
+        if (ct.IsCancellationRequested) return WaitOutcome.Cancelled;
+        return target.IsCompleted ? WaitOutcome.Done : WaitOutcome.Timeout;
+    }
+
+    private static string SecondsText(TimeSpan t) =>
+        t.TotalSeconds >= 1 ? $"{t.TotalSeconds:0} s" : $"{t.TotalMilliseconds:0} ms";
+
     [RelayCommand]
     public async Task RunGpuAsync()
     {
         if (!Begin()) return;
         var (w, h) = GpuResolutionIndex == 1 ? (2560, 1440) : (1920, 1080);
-        var client = _gpuFactory(new GpuWorkerRequest(GpuWorkerRequest.Game, w, h, Seconds: (int)GpuDuration.TotalSeconds, Adapter: _gpuName()));
-        _gpu = client;
-        _progressSource = () => (client.Progress, client.Fps > 0 ? $"Cena de jogo {w}×{h} · {client.Fps:0} FPS" : "Abrindo a cena de jogo…");
+        var ct = _cts!.Token;
+        GpuWorkerClient? client = null;
         try
         {
+            client = _gpuFactory(new GpuWorkerRequest(GpuWorkerRequest.Game, w, h, Seconds: (int)GpuDuration.TotalSeconds, Adapter: _gpuName()));
+            client.StopGrace = GpuStopGrace;
+            _gpu = client;
+            _progressSource = () => (client.Progress, client.Fps > 0 ? $"Cena de jogo {w}×{h} · {client.Fps:0} FPS" : "Abrindo a cena de jogo…");
             client.Start();
-            var r = await client.Completion;
+
+            var startWait = Task.WhenAny(client.Started, client.Completion);
+            var startOutcome = await WaitWithDeadlineAsync(startWait, GpuStartTimeout, ct).ConfigureAwait(true);
+            if (startOutcome == WaitOutcome.Cancelled)
+            {
+                SetText(BenchTests.GpuGame, "Cancelado");
+                return;
+            }
+            if (startOutcome == WaitOutcome.Timeout && !client.Completion.IsCompleted)
+            {
+                SetText(BenchTests.GpuGame, $"Tempo esgotado: a cena de GPU não abriu em {SecondsText(GpuStartTimeout)}. Nada foi gravado no histórico.");
+                return;
+            }
+
+            var finishTimeout = GpuFinishTimeout ?? GpuDuration + TimeSpan.FromSeconds(30);
+            var finishOutcome = await WaitWithDeadlineAsync(client.Completion, finishTimeout, ct).ConfigureAwait(true);
+            if (finishOutcome == WaitOutcome.Cancelled || ct.IsCancellationRequested)
+            {
+                SetText(BenchTests.GpuGame, "Cancelado");
+                return;
+            }
+            if (finishOutcome == WaitOutcome.Timeout && !client.Completion.IsCompleted)
+            {
+                SetText(BenchTests.GpuGame, $"Tempo esgotado: a cena de GPU não terminou em {SecondsText(finishTimeout)}. Nada foi gravado no histórico.");
+                return;
+            }
+
+            var r = await client.Completion.ConfigureAwait(true);
             if (r == null)
             {
-                SetText(BenchTests.GpuGame, client.Failure ?? (_cts!.IsCancellationRequested ? "Cancelado" : "Interrompido"));
+                SetText(BenchTests.GpuGame, client.Failure ?? (ct.IsCancellationRequested ? "Cancelado" : "Interrompido"));
                 return;
             }
             string adapter = r.Adapter ?? client.Adapter;
@@ -132,7 +185,11 @@ public partial class BenchViewModel : ObservableObject
         catch (Exception ex) { SetText(BenchTests.GpuGame, "Falhou: " + ex.Message); }
         finally
         {
-            client.Dispose();
+            if (client != null)
+            {
+                try { await client.DisposeAsync().ConfigureAwait(true); }
+                catch (Exception ex) { Infrastructure.AppLog.Debug("bench", ex); }
+            }
             _gpu = null;
             End();
         }
@@ -142,7 +199,6 @@ public partial class BenchViewModel : ObservableObject
     public void Cancel()
     {
         _cts?.Cancel();
-        _gpu?.Stop();
     }
 
     /// <summary>Resultados medidos fora daqui (RAM e disco) entram no mesmo histórico.</summary>

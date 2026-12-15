@@ -78,7 +78,7 @@ public sealed record GpuWorkerMessage(string Kind, double Fps = 0, long Frames =
 /// Direct3D derruba o processo, só ele cai: o app, os sensores e o stress de CPU seguem, e a queda vira erro no resumo.
 /// Parar = "stop" na entrada; sem resposta em 3 s, o processo é encerrado.
 /// </summary>
-public sealed class GpuWorkerClient : IStressLoad, IDisposable
+public class GpuWorkerClient : IStressLoad, IDisposable, IAsyncDisposable
 {
     private readonly GpuWorkerRequest _request;
     private readonly string _exe;
@@ -86,6 +86,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     private Process? _proc;
     private volatile bool _stopRequested;
     private readonly TaskCompletionSource<GpuWorkerMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <param name="exe">Padrão: o exe do próprio app.</param>
     /// <param name="argsOverride">Só nos testes: troca os argumentos (ex.: cmd /c echo).</param>
@@ -96,6 +97,9 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
         _argsOverride = argsOverride;
     }
 
+    /// <summary>Prazo de espera pela saída depois de pedir a parada; passado ele, o processo é encerrado.</summary>
+    public TimeSpan StopGrace { get; set; } = TimeSpan.FromSeconds(3);
+
     public double Fps { get; private set; }
     public long Frames { get; private set; }
     public double Progress { get; private set; }
@@ -105,13 +109,15 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     public bool ClosedByUser { get; private set; }
     public bool Cancelled { get; private set; }
     public bool Running => _proc is { HasExited: false };
-    public Task<GpuWorkerMessage?> Completion => _done.Task;
+    public virtual Task<GpuWorkerMessage?> Completion => _done.Task;
+    /// <summary>Conclui na primeira linha de saída do processo (sinal de que o worker iniciou).</summary>
+    public Task Started => _started.Task;
 
     public string? Failure { get; private set; }
     public bool FailureIsError { get; private set; }
     public string Status => Error != null ? "GPU: erro" : TestedGb > 0 ? $"VRAM {TestedGb:0.0} GB · {Errors} erro(s)" : Fps > 0 ? $"GPU {Fps:0} FPS" : "GPU iniciando";
 
-    public void Start()
+    public virtual void Start()
     {
         if (_proc != null) return;
         var psi = new ProcessStartInfo(_exe)
@@ -145,7 +151,11 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
         try
         {
             string? line;
-            while ((line = p.StandardOutput.ReadLine()) != null) Feed(line);
+            while ((line = p.StandardOutput.ReadLine()) != null)
+            {
+                _started.TrySetResult();
+                Feed(line);
+            }
             p.WaitForExit();
         }
         catch (Exception ex) { Infrastructure.AppLog.Debug("gpuworker", ex); }
@@ -158,6 +168,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
     internal void Feed(string line)
     {
         if (GpuWorkerMessage.TryParse(line) is not { } m) return;
+        _started.TrySetResult();
         if (m.Adapter is { Length: > 0 } a) Adapter = a;
         switch (m.Kind)
         {
@@ -168,6 +179,7 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
             case "result":
                 Result = m; Frames = m.Frames; Progress = 1;
                 Vram(m);
+                _done.TrySetResult(Result);
                 break;
             case "error":
                 Error = m.Message ?? "erro desconhecido";
@@ -220,26 +232,54 @@ public sealed class GpuWorkerClient : IStressLoad, IDisposable
         Failure = reason;
     }
 
-    public void Stop()
+    public void Stop() => StopAsync().GetAwaiter().GetResult();
+
+    /// <summary>Pede a parada e espera a saída sem bloquear a thread; passado o prazo, encerra a árvore de processos.</summary>
+    public virtual async Task StopAsync(TimeSpan? grace = null)
     {
         _stopRequested = true;
         var p = Volatile.Read(ref _proc);
         if (p == null) return;
         try
         {
-            if (!p.HasExited)
+            if (HasExited(p)) return;
+            try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+            var wait = grace ?? StopGrace;
+            if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
+            try
             {
-                try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); } catch (IOException) { }
-                if (!p.WaitForExit(3000)) p.Kill(entireProcessTree: true);
+                await p.WaitForExitAsync().WaitAsync(wait).ConfigureAwait(false);
+                return;
             }
+            catch (TimeoutException) { }
+            catch (InvalidOperationException) { return; }
+            if (!HasExited(p)) p.Kill(entireProcessTree: true);
+            try { await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch (Exception ex) { Infrastructure.AppLog.Debug("gpuworker", ex); }
         }
         catch (Exception ex) { Infrastructure.AppLog.Debug("gpuworker", ex); }
+    }
+
+    private static bool HasExited(Process p)
+    {
+        try { return p.HasExited; }
+        catch (InvalidOperationException) { return true; }
     }
 
     public void Dispose()
     {
         Stop();
-        _done.Task.Wait(1000);
+        try { _done.Task.Wait(1000); } catch (Exception ex) { Infrastructure.AppLog.Debug("gpuworker", ex); }
+        Volatile.Read(ref _proc)?.Dispose();
+    }
+
+    public virtual async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        try { await _done.Task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
+        catch (Exception ex) { Infrastructure.AppLog.Debug("gpuworker", ex); }
         Volatile.Read(ref _proc)?.Dispose();
     }
 }

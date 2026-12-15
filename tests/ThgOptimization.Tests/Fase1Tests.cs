@@ -85,6 +85,19 @@ public class GpuWorkerProtocolTests
     }
 
     [Fact]
+    public async Task Resultado_sem_EOF_conclui_ao_receber_result()
+    {
+        string script = Path.Combine(Path.GetTempPath(), $"thg-worker-{Guid.NewGuid():N}.cmd");
+        File.WriteAllText(script, "@echo off\r\necho THG {\"kind\":\"result\",\"avgFps\":100,\"frames\":6000}\r\nset /p x=\r\n");
+        using var c = new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Game), Cmd, new[] { "/c", script });
+        c.Start();
+        var r = await c.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(r);
+        Assert.Equal(100, r!.AvgFps);
+        c.Stop();
+    }
+
+    [Fact]
     public async Task Processo_que_cai_reprova()
     {
         using var c = new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Burn), Cmd, new[] { "/c", "exit 3" });

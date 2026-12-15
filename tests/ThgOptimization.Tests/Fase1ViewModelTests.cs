@@ -135,6 +135,44 @@ public class BenchViewModelTests
 {
     private static string Cmd => Path.Combine(Environment.SystemDirectory, "cmd.exe");
 
+    private sealed class FakeGpuClient : GpuWorkerClient
+    {
+        private readonly TaskCompletionSource<GpuWorkerMessage?> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly bool _emitStatusOnStart;
+
+        public FakeGpuClient(bool emitStatusOnStart = true) : base(new GpuWorkerRequest(GpuWorkerRequest.Game)) =>
+            _emitStatusOnStart = emitStatusOnStart;
+
+        public bool Disposed { get; private set; }
+        public override Task<GpuWorkerMessage?> Completion => _completion.Task;
+
+        public override void Start()
+        {
+            if (_emitStatusOnStart) Feed(new GpuWorkerMessage("status", Fps: 600, Adapter: "Placa Falsa").Format());
+        }
+
+        public void CompleteResult(double avgFps = 500)
+        {
+            var m = new GpuWorkerMessage("result", AvgFps: avgFps, Low1Fps: 400, Frames: 30000, Width: 1920, Height: 1080, Adapter: "Placa Falsa");
+            Feed(m.Format());
+            _completion.TrySetResult(m);
+        }
+
+        public void Interrupt()
+        {
+            Feed(new GpuWorkerMessage("closed").Format());
+            _completion.TrySetResult(null);
+        }
+
+        public override Task StopAsync(TimeSpan? grace = null) => Task.CompletedTask;
+
+        public override ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private static GpuWorkerClient FakeGpu(string json)
     {
         string script = Path.Combine(Path.GetTempPath(), $"thg-vm-{Guid.NewGuid():N}.cmd");
@@ -180,6 +218,125 @@ public class BenchViewModelTests
             _ => new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Game), Cmd, new[] { "/c", script }));
         await vm.RunGpuAsync();
         Assert.Contains("TDR", vm.GpuText);
+        Assert.Empty(settings.BenchRecords);
+    }
+
+    [Fact]
+    public async Task Falha_ao_criar_cliente_limpa_busy_e_nao_grava()
+    {
+        var settings = new AppSettings();
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "",
+            _ => throw new InvalidOperationException("sem worker"));
+        await vm.RunGpuAsync();
+        Assert.False(vm.Busy);
+        Assert.Contains("Falhou", vm.GpuText);
+        Assert.Empty(settings.BenchRecords);
+    }
+
+    [Fact]
+    public async Task Cancelar_cena_sem_resposta_nao_bloqueia_a_ui()
+    {
+        var settings = new AppSettings();
+        string script = Path.Combine(Path.GetTempPath(), $"thg-vm-{Guid.NewGuid():N}.cmd");
+        File.WriteAllText(script, "@echo off\r\n:l\r\ngoto l\r\n");
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "",
+            _ => new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Game), Cmd, new[] { "/c", script }))
+        { GpuStopGrace = TimeSpan.FromMilliseconds(100) };
+        var run = vm.RunGpuAsync();
+        var sw = Stopwatch.StartNew();
+        vm.Cancel();
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"Cancel bloqueou a UI por {sw.Elapsed.TotalSeconds:0.0} s");
+        await run.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.False(vm.Busy);
+        Assert.Equal("Cancelado", vm.GpuText);
+        Assert.Empty(settings.BenchRecords);
+    }
+
+    [Fact]
+    public async Task Gpu_com_resultado_sem_EOF_grava_e_limpa_busy()
+    {
+        var settings = new AppSettings();
+        string script = Path.Combine(Path.GetTempPath(), $"thg-vm-{Guid.NewGuid():N}.cmd");
+        File.WriteAllText(script, "@echo off\r\necho THG {\"kind\":\"result\",\"avgFps\":500,\"low1Fps\":400,\"frames\":30000,\"width\":1920,\"height\":1080,\"adapter\":\"Placa Falsa\"}\r\nset /p x=\r\n");
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "",
+            _ => new GpuWorkerClient(new GpuWorkerRequest(GpuWorkerRequest.Game), Cmd, new[] { "/c", script }))
+        { GpuStopGrace = TimeSpan.FromMilliseconds(100) };
+        await vm.RunGpuAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(vm.Busy);
+        Assert.Single(settings.BenchRecords);
+        Assert.Equal(5000, settings.BenchRecords[0].Score);
+        Assert.DoesNotContain("Tempo esgotado", vm.GpuText);
+    }
+
+    [Fact]
+    public async Task Cena_sem_saida_estoura_o_prazo_de_inicio_e_limpa_busy()
+    {
+        var time = new TestTimeProvider();
+        var client = new FakeGpuClient(emitStatusOnStart: false);
+        var settings = new AppSettings();
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "", _ => client, time)
+        { GpuStartTimeout = TimeSpan.FromSeconds(5), GpuFinishTimeout = TimeSpan.FromSeconds(10) };
+        var run = vm.RunGpuAsync();
+        time.Advance(TimeSpan.FromSeconds(5));
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.Busy);
+        Assert.Contains("Tempo esgotado", vm.GpuText);
+        Assert.Contains("não abriu", vm.GpuText);
+        Assert.Empty(settings.BenchRecords);
+        Assert.Null(vm.Last(BenchTests.GpuGame));
+    }
+
+    [Fact]
+    public async Task Cena_parada_estoura_o_prazo_de_termino_e_nao_grava()
+    {
+        var time = new TestTimeProvider();
+        var client = new FakeGpuClient();
+        var settings = new AppSettings();
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "", _ => client, time)
+        { GpuStartTimeout = TimeSpan.FromSeconds(5), GpuFinishTimeout = TimeSpan.FromSeconds(10) };
+        var run = vm.RunGpuAsync();
+        time.Advance(TimeSpan.FromSeconds(10));
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.Busy);
+        Assert.Contains("Tempo esgotado", vm.GpuText);
+        Assert.Contains("não terminou", vm.GpuText);
+        Assert.Empty(settings.BenchRecords);
+        Assert.Null(vm.Last(BenchTests.GpuGame));
+        Assert.True(client.Disposed);
+    }
+
+    [Fact]
+    public async Task Cena_com_resultado_no_limite_e_aceita()
+    {
+        var time = new TestTimeProvider();
+        var client = new FakeGpuClient();
+        var settings = new AppSettings();
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "", _ => client, time)
+        { GpuStartTimeout = TimeSpan.FromSeconds(5), GpuFinishTimeout = TimeSpan.FromSeconds(10) };
+        var run = vm.RunGpuAsync();
+        client.CompleteResult(500);
+        time.Advance(TimeSpan.FromSeconds(10));
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.Busy);
+        Assert.DoesNotContain("Tempo esgotado", vm.GpuText);
+        Assert.Single(settings.BenchRecords);
+        Assert.Equal(5000, settings.BenchRecords[0].Score);
+    }
+
+    [Fact]
+    public async Task Cena_interrompida_distingue_de_timeout_e_falha()
+    {
+        var client = new FakeGpuClient();
+        var settings = new AppSettings();
+        var vm = new BenchViewModel(settings, () => { }, () => "", () => "", _ => client);
+        var run = vm.RunGpuAsync();
+        client.Interrupt();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.Busy);
+        Assert.StartsWith("Interrompido", vm.GpuText);
+        Assert.DoesNotContain("Tempo esgotado", vm.GpuText);
+        Assert.DoesNotContain("Falhou", vm.GpuText);
         Assert.Empty(settings.BenchRecords);
     }
 
