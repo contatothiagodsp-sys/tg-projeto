@@ -2726,4 +2726,79 @@ public sealed class AvaloniaUiTests
             win.ExitApp();
         }
     }
+
+    [AvaloniaFact]
+    public async Task L063_fechar_durante_carregamento_inicial_impede_continuacao_tardia()
+    {
+        using var inventoryStarted = new ManualResetEventSlim(false);
+        using var releaseInventory = new ManualResetEventSlim(false);
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings
+        {
+            CloseToTray = false,
+            AutoGameMode = false,
+            BoostKeepAfterExit = false,
+            UpdateTriedVersion = "99.0.0",
+        };
+        foreach (var action in Enum.GetValues<HotkeyAction>())
+            GlobalHotkeys.Disable(settings, action);
+        var win = new MainWindow(settings, monitor, null);
+        var dash = Assert.IsType<DashPage>(win.PageHost.Content);
+        string initialSubtitle = dash.Dash!.Subtitle;
+        win.InventoryHooks = new MainWindow.StartupInventoryHooks
+        {
+            SystemInfo = () =>
+            {
+                inventoryStarted.Set();
+                releaseInventory.Wait(TimeSpan.FromSeconds(10));
+                return new List<InfoNode>();
+            },
+            Gpus = () => new List<GpuInfo>(),
+            CpuName = () =>
+            {
+                releaseInventory.Wait(TimeSpan.FromSeconds(10));
+                return "CPU de teste";
+            },
+            Sensors = _ => Task.CompletedTask,
+        };
+        try
+        {
+            win.Show();
+            var enteredDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!inventoryStarted.IsSet && DateTime.UtcNow < enteredDeadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(10);
+            }
+            Assert.True(inventoryStarted.IsSet, "O inventário falso deveria ter começado.");
+            Dispatcher.UIThread.RunJobs();
+
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(win.IsVisible);
+            Assert.False(win.HasToast);
+            Assert.False(win.SessionContext.HardwareReady);
+            Assert.Null(win.SessionContext.Intelligence);
+
+            releaseInventory.Set();
+            var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(700);
+            while (DateTime.UtcNow < deadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(10);
+            }
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(win.SessionContext.HardwareReady, "Não deveria haver ação automática depois de encerrar.");
+            Assert.True(win.SessionContext.Intelligence is null, "Nenhum serviço deveria ser criado depois de encerrar.");
+            Assert.Null(win.SessionContext.GameMode);
+            Assert.Equal(initialSubtitle, dash.Dash!.Subtitle);
+            Assert.False(win.HasToast, "Nenhuma mensagem deveria aparecer depois de encerrar.");
+        }
+        finally
+        {
+            releaseInventory.Set();
+            win.ExitApp();
+        }
+    }
 }

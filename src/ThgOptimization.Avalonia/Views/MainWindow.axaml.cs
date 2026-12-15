@@ -70,7 +70,9 @@ public partial class MainWindow : Window
     private bool _lastStartWithWindowsState;
     private ToastWindow? _toast;
     private OverlayWindow? _overlay;
-    private bool _exiting;
+    private volatile bool _exiting;
+    private Task _startupTask = Task.CompletedTask;
+    private bool _shutdownFinished;
     private bool _hardwareLoadStarted;
     private bool _agentStartAttempted;
     private bool _usingRustOverlay;
@@ -80,9 +82,19 @@ public partial class MainWindow : Window
     private IntPtr _hwnd, _prevWndProc;
     private WndProcDelegate? _wndProcDelegate;
 
+    internal sealed class StartupInventoryHooks
+    {
+        public required Func<List<InfoNode>> SystemInfo { get; init; }
+        public required Func<List<GpuInfo>> Gpus { get; init; }
+        public required Func<string> CpuName { get; init; }
+        public required Func<CancellationToken, Task> Sensors { get; init; }
+    }
+
     internal IReadOnlyCollection<string> InstantiatedPages => _pageCache.Keys;
     internal string CurrentArea { get; private set; } = "";
     internal AppSessionContext SessionContext => _ctx;
+    internal StartupInventoryHooks? InventoryHooks { get; set; }
+    internal bool HasToast => _toast != null;
 
     public MainWindow() : this(new AppSettings(), new SensorMonitor(), null, null) { }
 
@@ -170,35 +182,62 @@ public partial class MainWindow : Window
         _tickTimer.Start();
 
         ThemeManager.Changed += ApplyDwmThemeAttributes;
-        Opened += async (_, _) =>
+        Opened += (_, _) => _startupTask = RunStartupAsync(_lifetime.Token);
+        Activated += (_, _) => { if (ThemeManager.Mode == ThemeManager.System) ThemeManager.SetMode(ThemeManager.System); };
+        Closing += OnWindowClosing;
+        // O catálogo já nasce com os descritores puros; a disponibilidade (WMI de PCI) termina em segundo plano sem segurar a janela.
+        _ = _ctx.EnsureTweaksReadyAsync();
+    }
+
+    private async Task RunStartupAsync(CancellationToken ct)
+    {
+        try
         {
+            ct.ThrowIfCancellationRequested();
             StartupLog.Mark("MainWindow.Opened");
             StartupLog.Flush();
             // O segundo quadro só é pedido depois que o primeiro foi desenhado: a marca fica logo após a primeira pintura.
             // O medir.yml lê esta linha e compara com a meta de 1,5 s.
             RequestAnimationFrame(_ => RequestAnimationFrame(_ => StartupLog.Mark("Primeira pintura")));
             // Retrato da memória com o app parado (o medir.yml mede aos 60 s): quanto é do .NET e o que foi carregado.
-            _ = Task.Delay(TimeSpan.FromSeconds(55)).ContinueWith(_ => AppLog.Info("memória", DescribeMemoryWithSkia()), TaskScheduler.Default);
+            _ = LogMemoryLaterAsync(ct);
             ApplyDwmThemeAttributes();
             InstallDeviceChangeHook();
             RegisterAllHotkeys();
-            await ClaimOverlayHotkeyOwnershipAsync();
-            await LoadHardwareAsync();
+            await ClaimOverlayHotkeyOwnershipAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (_exiting) return;
+            await LoadHardwareAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (_exiting) return;
             if (FirstRunAssistant.ShouldRun(_settings) && IsVisible)
             {
                 try
                 {
-                    await new FirstRunAssistant((t, m, yes, no) => DialogWindow.ConfirmAsync(this, t, m, yes, no), NavigateTo, () => _settings.RequestSave(),
+                    await new FirstRunAssistant(
+                        (t, m, yes, no) => { ct.ThrowIfCancellationRequested(); return DialogWindow.ConfirmAsync(this, t, m, yes, no); },
+                        area => { ct.ThrowIfCancellationRequested(); NavigateTo(area); },
+                        () => { ct.ThrowIfCancellationRequested(); _settings.RequestSave(); },
                         SetStartWithWindows).RunAsync(_settings);
-                    if (PageHost.Content is ILazyPage lp) lp.OnActivated();
+                    ct.ThrowIfCancellationRequested();
+                    if (!_exiting && PageHost.Content is ILazyPage lp) lp.OnActivated();
                 }
-                catch (Exception ex) { AppLog.Warn("primeira abertura", ex); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("primeira abertura", ex); }
             }
-        };
-        Activated += (_, _) => { if (ThemeManager.Mode == ThemeManager.System) ThemeManager.SetMode(ThemeManager.System); };
-        Closing += OnWindowClosing;
-        // O catálogo já nasce com os descritores puros; a disponibilidade (WMI de PCI) termina em segundo plano sem segurar a janela.
-        _ = _ctx.EnsureTweaksReadyAsync();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("abertura", ex); }
+    }
+
+    private static async Task LogMemoryLaterAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(55), ct);
+            AppLog.Info("memória", DescribeMemoryWithSkia());
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -426,33 +465,47 @@ public partial class MainWindow : Window
 
     // ---------------- Hardware, Agente e Game Boost ----------------
 
-    private async Task LoadHardwareAsync()
+    private async Task LoadHardwareAsync(CancellationToken ct)
     {
         if (_hardwareLoadStarted) return;
         _hardwareLoadStarted = true;
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
 
+        var hooks = InventoryHooks;
         var infoTask = Task.Run(() =>
         {
-            try { _ctx.SystemInfo = SystemInfoCollector.Collect(); } catch (Exception ex) { AppLog.Warn("sistema", ex); }
+            try
+            {
+                var info = hooks is not null ? hooks.SystemInfo() : SystemInfoCollector.Collect();
+                if (!ct.IsCancellationRequested && !_exiting) _ctx.SystemInfo = info;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("sistema", ex); }
         });
 
         // Abrir os sensores é lento e vai para o fundo. A primeira leitura é chamada daqui, da janela: o RefreshAsync já lê
         // o hardware em segundo plano e só aplica nas linhas (Rows, PropertyChanged) de volta na janela. Chamá-lo de dentro
         // do Task.Run fazia a lista mudar numa thread do pool enquanto a janela a percorria.
-        var sensorTask = SensorStartupAsync();
-        async Task SensorStartupAsync()
+        var sensorTask = hooks is not null ? hooks.Sensors(ct) : SensorStartupAsync(ct);
+        async Task SensorStartupAsync(CancellationToken token)
         {
             try
             {
-                await Task.Run(() => _monitor.OpenAsync());
+                token.ThrowIfCancellationRequested();
+                await _monitor.OpenAsync();
+                token.ThrowIfCancellationRequested();
                 await _monitor.RefreshAsync(light: false);
+                token.ThrowIfCancellationRequested();
             }
-            catch (Exception ex) { AppLog.Error("sensores", ex); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex) { if (!token.IsCancellationRequested && !_exiting) AppLog.Error("sensores", ex); }
         }
 
-        async Task AutoApplyOcProfileAsync()
+        async Task AutoApplyOcProfileAsync(CancellationToken token)
         {
             // Perfil 1 de energia/teto da GPU NVIDIA, se o usuário pediu. Cancelado sozinho se o PC travou ou o driver caiu depois do último ajuste.
+            if (token.IsCancellationRequested || _exiting) return;
             if (_settings.OcAutoProfile < 0 || !SensorMonitor.IsElevated) return;
             var gpu = _ctx.Gpus?.FirstOrDefault(g => g.Vendor == "NVIDIA" && g.NvmlHandle != IntPtr.Zero);
             if (gpu == null) return;
@@ -460,36 +513,59 @@ public partial class MainWindow : Window
             {
                 string? msg = await Task.Run(() => ViewModels.OcViewModel.AutoApply(_settings, new Core.Oc.NvmlGpuTuningDevice(gpu.NvmlHandle),
                     Core.Oc.OcRisk.HardwareId(gpu.Vendor, gpu.Name), Core.Oc.OcWatchdog.BlockReason, Core.Oc.OcWatchdog.Arm, Core.Oc.OcWatchdog.Disarm));
+                token.ThrowIfCancellationRequested();
+                if (_exiting) return;
                 _settings.Save();
                 if (msg != null) { AppLog.Info("oc", msg); ShowToast("Perfil de overclock", msg); }
             }
-            catch (Exception ex) { AppLog.Error("oc", ex); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex) { if (!token.IsCancellationRequested && !_exiting) AppLog.Error("oc", ex); }
         }
 
         var gpuTask = Task.Run(() =>
         {
-            try { _ctx.Gpus = GpuInfoCollector.Collect(); } catch (Exception ex) { AppLog.Warn("gpu", ex); }
+            try
+            {
+                var gpus = hooks is not null ? hooks.Gpus() : GpuInfoCollector.Collect();
+                if (!ct.IsCancellationRequested && !_exiting) _ctx.Gpus = gpus;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("gpu", ex); }
         });
 
         var cpuTask = Task.Run(() =>
         {
-            _ctx.CpuName = NativeSystemInfo.ReadCpuName() ?? "";
+            try
+            {
+                string cpu = hooks is not null ? hooks.CpuName() : NativeSystemInfo.ReadCpuName() ?? "";
+                if (!ct.IsCancellationRequested && !_exiting) _ctx.CpuName = cpu;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         });
 
         await Task.WhenAll(infoTask, sensorTask, gpuTask, cpuTask);
-        await AutoApplyOcProfileAsync();
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
+        await AutoApplyOcProfileAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
         _ctx.NotifyHardwareReady();
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
 
         try
         {
             _ctx.Intelligence = new IntelligenceService(_settings);
             if (_settings.AutoGameMode)
-                await StartGameModeEngineAsync();
+                await StartGameModeEngineAsync(ct);
             else if (GameBoostSession.HasPendingSession(_settings))
-                _ = ResumePendingBoostAsync();
+                await ResumePendingBoostAsync(ct);
         }
-        catch (Exception ex) { AppLog.Warn("intelligence", ex); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("intelligence", ex); }
 
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
         EnsureAgentRunningAsync();
         _ = StartUpdateCheckAsync();
         _ctx.RefreshDashboard();
@@ -497,8 +573,10 @@ public partial class MainWindow : Window
         if (PageHost.Content is ILazyPage lp) lp.OnActivated();
     }
 
-    private async Task StartGameModeEngineAsync()
+    private async Task StartGameModeEngineAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
         if (_ctx.GameMode != null) return;
         var gm = new GameModeEngine(_settings);
         gm.CpuName = _ctx.CpuName;
@@ -509,25 +587,30 @@ public partial class MainWindow : Window
         try
         {
             var library = await Task.Run(() => GameLibrary.ScanCached(custom));
-            if (ReferenceEquals(_ctx.GameMode, gm)) gm.SetLibrary(library);
+            ct.ThrowIfCancellationRequested();
+            if (!_exiting && ReferenceEquals(_ctx.GameMode, gm)) gm.SetLibrary(library);
         }
-        catch (Exception ex) { AppLog.Warn("modo jogo", ex); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("modo jogo", ex); }
     }
 
-    private async Task ResumePendingBoostAsync()
+    private async Task ResumePendingBoostAsync(CancellationToken ct)
     {
         try
         {
             await _ctx.EnsureTweaksReadyAsync();
-            if (_settings.AutoGameMode || !GameBoostSession.HasPendingSession(_settings)) return;
+            ct.ThrowIfCancellationRequested();
+            if (_exiting || _settings.AutoGameMode || !GameBoostSession.HasPendingSession(_settings)) return;
             var pendingRes = await Task.Run(() => GameBoostSession.ResumePendingOnStartup(_settings, _ctx.Tweaks));
-            if (pendingRes is null) return;
+            ct.ThrowIfCancellationRequested();
+            if (_exiting || pendingRes is null) return;
             _ctx.LastBoostRevert = pendingRes;
             ShowToast(
                 pendingRes.PendingCount == 0 && pendingRes.Notes.Count == 0 ? "GAME BOOST restaurado" : "Pendências do GAME BOOST",
                 GameBoostSession.FormatRevertSummary(pendingRes));
         }
-        catch (Exception ex) { AppLog.Warn("boost", ex); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Warn("boost", ex); }
     }
 
     private async Task ApplyBoostAsync()
@@ -664,16 +747,18 @@ public partial class MainWindow : Window
         {
             try
             {
+                if (_exiting) return;
                 var resultado = await AgentIpc.EnsureAgentRunningResultAsync(elevate: false, parentPid: Environment.ProcessId).ConfigureAwait(false);
+                if (_exiting) return;
                 if (resultado != AgentIpcOutcome.Ok)
                 {
                     AppLog.Info("agente", $"ThgAgent indisponível ({AgentIpc.Code(resultado)}).");
                     return;
                 }
-                if (await AgentClient.GetStatusAsync().ConfigureAwait(false) is { Ok: true, Status: { } st })
+                if (await AgentClient.GetStatusAsync().ConfigureAwait(false) is { Ok: true, Status: { } st } && !_exiting)
                     AppLog.Info("agente", $"ThgAgent ativo (PID {st.Pid}, {st.PrivateMb} MB privados).");
             }
-            catch (Exception ex) { AppLog.Warn("agente", ex); }
+            catch (Exception ex) { if (!_exiting) AppLog.Warn("agente", ex); }
         });
     }
 
@@ -894,7 +979,7 @@ public partial class MainWindow : Window
 
     private async Task StartUpdateCheckAsync()
     {
-        if (AppUpdater.Repo == null) return;
+        if (AppUpdater.Repo == null || _exiting) return;
         var ct = _lifetime.Token;
         if (Version.TryParse(_settings.UpdateTriedVersion, out var tried))
         {
@@ -1143,6 +1228,27 @@ public partial class MainWindow : Window
         ReleaseOverlayHotkeyOwnershipBestEffort();
         RemoveDeviceChangeHook();
 
+        try { _tray?.Dispose(); _tray = null; } catch { }
+        try { Close(); } catch { }
+
+        if (_startupTask.IsCompleted)
+            FinishExit();
+        else
+            _ = FinishExitAfterStartupAsync(_startupTask);
+    }
+
+    private async Task FinishExitAfterStartupAsync(Task startup)
+    {
+        try { await startup; }
+        catch (Exception ex) { AppLog.Debug("saida", ex); }
+        FinishExit();
+    }
+
+    private void FinishExit()
+    {
+        if (_shutdownFinished) return;
+        _shutdownFinished = true;
+
         try { _ctx.Intelligence?.Dispose(); } catch { }
         try { _ctx.GameMode?.Dispose(); } catch { }
         if (!_settings.BoostKeepAfterExit)
@@ -1167,8 +1273,6 @@ public partial class MainWindow : Window
 
         ReleaseAgentBestEffort(stopBoost: !_settings.BoostKeepAfterExit);
 
-        try { _tray?.Dispose(); _tray = null; } catch { }
-        try { Close(); } catch { }
         _desktop?.Shutdown();
     }
 

@@ -51,24 +51,30 @@ public partial class MainWindow
     /// Ctrl+Shift+O fixo, tenta registrar de novo o atalho configurado (o primeiro registro pode ter falhado se o
     /// agente subiu antes) e, se ainda não der, avisa o usuário.
     /// </summary>
-    private async Task ClaimOverlayHotkeyOwnershipAsync()
+    private async Task ClaimOverlayHotkeyOwnershipAsync(CancellationToken ct = default)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows() || ct.IsCancellationRequested || _exiting) return;
         if (AgentClient.IsPipePresent())
         {
             try
             {
                 await AgentClient.SetOverlayHotkeyOwnerAsync(true, timeoutMs: 600).ConfigureAwait(true);
             }
-            catch (Exception ex) { AppLog.Debug("atalhos", ex); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) { if (!ct.IsCancellationRequested && !_exiting) AppLog.Debug("atalhos", ex); }
+            ct.ThrowIfCancellationRequested();
+            if (_exiting) return;
             // O agente aplica o desregistro na thread do overlay (mensagem): tenta algumas vezes até pegar o atalho.
-            for (int i = 0; i < 10 && _hwnd != IntPtr.Zero; i++)
+            for (int i = 0; i < 10 && _hwnd != IntPtr.Zero && !_exiting; i++)
             {
+                ct.ThrowIfCancellationRequested();
                 RegisterHotkey(HotkeyAction.Overlay);
                 if (_hotkeyActive.GetValueOrDefault(HotkeyAction.Overlay) || GlobalHotkeys.Get(_settings, HotkeyAction.Overlay).Disabled) break;
-                await Task.Delay(80).ConfigureAwait(true);
+                await Task.Delay(80, ct).ConfigureAwait(true);
             }
         }
+        ct.ThrowIfCancellationRequested();
+        if (_exiting) return;
         if (UnavailableHotkeysMessage(InactiveEnabledHotkeys(), _settings) is { } warning)
             ShowToast("Atalho global indisponível", warning);
     }
