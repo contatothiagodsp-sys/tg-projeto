@@ -15,6 +15,11 @@ REQUISITOS
 - Aceite o pedido de administrador ao abrir (necessário para sensores e ajustes).
 - Para temperatura e consumo da CPU, o driver PawnIO (o instalador oferece; ou: winget install namazso.PawnIO).
 
+VERSÃO PORTÁTIL (ZIP)
+- O ZIP portátil não leva o agente ThgAgent: ele traz só o tHg Optimization e este LEIA-ME.
+- Sem o agente ficam indisponíveis: overlay do agente, leitura de NVMe e limpeza de RAM pelo agente.
+- Para esses recursos, use o instalador, que leva o agente junto.
+
 COMO USAR
 - A barra lateral é organizada por tarefa (Início, Meu PC, Fans/telas/RGB, Jogos, Desempenho, Otimizar, Drivers e apps,
   Segurança, Avançado); as páginas de cada área ficam em abas no topo. Ctrl + K busca qualquer função pelo nome.

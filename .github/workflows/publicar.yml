@@ -225,6 +225,8 @@ jobs:
         run: |
           Copy-Item LEIA-ME.txt dist/LEIA-ME.txt
           Compress-Archive -Path dist/tHgOptimization.exe, dist/LEIA-ME.txt -DestinationPath tHgOptimization-portatil.zip
+          & .github/scripts/conferir-pacote-portatil.ps1 -ZipPath tHgOptimization-portatil.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Tamanho, SHA-256 e situação da assinatura de cada arquivo gerado, para conferir com o que foi publicado.
       - name: Resumo dos artefatos
