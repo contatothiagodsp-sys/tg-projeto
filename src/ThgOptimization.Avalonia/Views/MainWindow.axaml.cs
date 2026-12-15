@@ -986,12 +986,12 @@ public partial class MainWindow : Window
             if (AppUpdater.Current >= tried)
             {
                 _settings.UpdateTriedVersion = null;
-                try { _settings.Save(); } catch { }
+                try { _settings.Save(); } catch (Exception ex) { AppLog.Warn("settings", ex); }
             }
             else
             {
                 string? logPath = null;
-                try { logPath = Path.Combine(SecureFolder.Get("update"), "instalacao.log"); } catch { }
+                try { logPath = Path.Combine(SecureFolder.Get("update"), "instalacao.log"); } catch (Exception ex) { AppLog.Warn("secure-folder", ex); }
                 AppLog.Info("atualização", $"a {tried} não foi instalada; continua na {AppUpdater.Current}" + (logPath != null ? $" (registro: {logPath})" : ""));
                 ShowToast("Atualização não concluída", $"A {tried} não foi instalada e o tHg continua na {AppUpdater.Current}.");
             }
@@ -1221,15 +1221,15 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
-        try { _lifetime.Cancel(); } catch { }
+        try { _lifetime.Cancel(); } catch (ObjectDisposedException) { /* a janela já foi liberada */ }
         _tickTimer.Stop();
         ThemeManager.Changed -= ApplyDwmThemeAttributes;
         UnregisterAllHotkeys();
         ReleaseOverlayHotkeyOwnershipBestEffort();
         RemoveDeviceChangeHook();
 
-        try { _tray?.Dispose(); _tray = null; } catch { }
-        try { Close(); } catch { }
+        try { _tray?.Dispose(); _tray = null; } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { Close(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
 
         if (_startupTask.IsCompleted)
             FinishExit();
@@ -1249,27 +1249,27 @@ public partial class MainWindow : Window
         if (_shutdownFinished) return;
         _shutdownFinished = true;
 
-        try { _ctx.Intelligence?.Dispose(); } catch { }
-        try { _ctx.GameMode?.Dispose(); } catch { }
+        try { _ctx.Intelligence?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { _ctx.GameMode?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         if (!_settings.BoostKeepAfterExit)
         {
             if (_settings.AutoGameMode || GameBoostSession.HasPendingSession(_settings))
-                try { GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks); } catch { }
+                try { GameBoostSession.RevertDetailed(_settings, _ctx.Tweaks); } catch (Exception ex) { AppLog.Warn("boost", ex); }
             _settings.AutoGameMode = false;
         }
         if (!_settings.IncompleteLoad || _settings.TweakBackup.Count > 0)
             try { _settings.Save(); } catch (Exception ex) { AppLog.Warn("saida", ex); }
-        try { _ctx.Rgb?.Dispose(); } catch { }
+        try { _ctx.Rgb?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         foreach (var cached in _pageCache.Values)
             if (cached is IDisposable disposable)
                 try { disposable.Dispose(); } catch (Exception ex) { AppLog.Warn("saida", ex); }
-        try { _overlay?.Close(); } catch { }
-        try { _toast?.Close(); } catch { }
-        try { _frames.Dispose(); } catch { }
+        try { _overlay?.Close(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { _toast?.Close(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { _frames.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         try { _ctx.Lcd?.Dispose(); } catch (Exception ex) { AppLog.Warn("lcd", ex); }
         try { _ctx.Fans?.Dispose(); } catch (Exception ex) { AppLog.Warn("fans", ex); } // antes do monitor, que devolve as fans à BIOS
-        try { _monitor.Dispose(); } catch { }
-        try { _settings.FlushSave(); } catch { }
+        try { _monitor.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { _settings.FlushSave(); } catch (Exception ex) { AppLog.Warn("settings", ex); }
 
         ReleaseAgentBestEffort(stopBoost: !_settings.BoostKeepAfterExit);
 
@@ -1313,7 +1313,7 @@ public partial class MainWindow : Window
     private void RemoveDeviceChangeHook()
     {
         if (!OperatingSystem.IsWindows() || _hwnd == IntPtr.Zero || _prevWndProc == IntPtr.Zero) return;
-        try { SetWindowLongPtr(_hwnd, -4, _prevWndProc); } catch { }
+        try { SetWindowLongPtr(_hwnd, -4, _prevWndProc); } catch { /* restauração do WndProc no fechamento: melhor esforço */ }
         _prevWndProc = IntPtr.Zero;
         _hwnd = IntPtr.Zero;
     }

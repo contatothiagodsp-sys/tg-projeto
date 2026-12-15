@@ -114,7 +114,7 @@ public sealed class FanService : IDisposable
         v.Custom = text;
         v.Preset = "custom";
         try { await Task.Delay(TimeSpan.FromSeconds(10), cts.Token); }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { /* cancelamento esperado */ }
         finally
         {
             if (_tests.TryGetValue(v.Output.Id, out var cur) && ReferenceEquals(cur, cts))
@@ -130,7 +130,7 @@ public sealed class FanService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var t in _tests.Values) { try { t.Cancel(); } catch { } }
+        foreach (var t in _tests.Values) { try { t.Cancel(); } catch { /* o cancelamento pode já ter sido concluído */ } }
         // Para antes do SensorMonitor.Dispose, que devolve as saídas da placa-mãe à BIOS.
         try { _engine?.Dispose(); } catch (Exception ex) { AppLog.Warn("fans", ex); }
         if (_tlHub != null)

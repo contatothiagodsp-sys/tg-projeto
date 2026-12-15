@@ -45,9 +45,9 @@ internal static class Program
 
     internal static void ReleaseSyncObjects()
     {
-        try { _showWait?.Unregister(null); } catch { }
-        try { _showEvent?.Dispose(); } catch { }
-        try { _single?.Dispose(); } catch { }
+        try { _showWait?.Unregister(null); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { _showEvent?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
+        try { _single?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
     }
 
     [STAThread]
@@ -125,7 +125,7 @@ internal static class Program
 
         int at = Array.IndexOf(args, "--after");
         if (at >= 0 && at + 1 < args.Length && int.TryParse(args[at + 1], out int pid))
-            try { using var prev = Process.GetProcessById(pid); prev.WaitForExit(15_000); } catch { }
+            try { using var prev = Process.GetProcessById(pid); prev.WaitForExit(15_000); } catch { /* o processo anterior pode já ter saído */ }
 
         bool first;
         try { _single = new Mutex(true, @"Local\ThgOptimization.SingleInstance", out first); }
@@ -140,7 +140,7 @@ internal static class Program
                     using (show) { show.Set(); return 0; }
                 }
             }
-            catch { }
+            catch (Exception ex) { AppLog.Warn("instancia-unica", ex); }
             IntPtr h = FindWindow(null, "tHg Optimization");
             if (h != IntPtr.Zero)
             {
