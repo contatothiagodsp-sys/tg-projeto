@@ -77,6 +77,33 @@ public class RecoveryViewModelTests
     }
 
     [Fact]
+    public async Task L052_desfazer_tudo_lista_itens_de_inicializacao_antes_da_confirmacao()
+    {
+        string? body = null;
+        bool undone = false;
+        var vm = new RecoveryViewModel(new RecoveryServices(
+            () => new List<RecoveryGroup>
+            {
+                new("Itens de inicialização", "Programas de inicialização alterados pelo tHg: Discord, Steam.",
+                    2, "item(ns)", () =>
+                    {
+                        undone = true;
+                        return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+                    }, UndoItems: new[] { "Discord", "Steam" }),
+            },
+            (_, b, _, _) => { body = b; return Task.FromResult(false); },
+            (_, _) => { },
+            () => { }));
+        vm.Refresh();
+        await vm.UndoAllCommand.ExecuteAsync(null);
+        Assert.False(undone);
+        Assert.NotNull(body);
+        Assert.Contains("Discord", body);
+        Assert.Contains("Steam", body);
+        Assert.Contains("Itens de inicialização", body);
+    }
+
+    [Fact]
     public void Exibe_aviso_de_quarentena_quando_informado()
     {
         var vm = new RecoveryViewModel(new RecoveryServices(

@@ -46,8 +46,9 @@ public partial class OptimizePage
         foreach (var item in RecoveryCenter.Items(ctx.Settings))
         {
             string id = item.Id;
-            rows.Add(new(item.Title, item.Detail, item.Count, "valor(es) guardado(s)",
-                () => Task.Run(() => RecoveryCenter.Restore(id, ctx.Settings))));
+            string unit = id == RecoveryCenter.Startup ? "item(ns)" : "valor(es) guardado(s)";
+            rows.Add(new(item.Title, item.Detail, item.Count, unit,
+                () => Task.Run(() => RecoveryCenter.Restore(id, ctx.Settings)), UndoItems: item.Affected));
         }
         return rows;
     }

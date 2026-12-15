@@ -363,6 +363,51 @@ public sealed class AvaloniaUiTests
         finally { win.Close(); }
     }
 
+    [AvaloniaFact]
+    public async Task L052_recovery_screen_lists_startup_items_before_undo_all_confirmation()
+    {
+        string? body = null;
+        bool undone = false;
+        int count = 1;
+        var vm = new RecoveryViewModel(new RecoveryServices(
+            () => new List<RecoveryGroup>
+            {
+                new("Itens de inicialização", "Programas de inicialização alterados pelo tHg: Discord.",
+                    count, "item(ns)", () =>
+                    {
+                        undone = true;
+                        count = 0;
+                        return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+                    }, UndoItems: new[] { "Discord" }),
+            },
+            (_, b, _, _) => { body = b; return Task.FromResult(true); },
+            (_, _) => { },
+            () => { }));
+        vm.Refresh();
+        var page = new OptimizePage();
+        page.FindControl<Border>("PanelRecovery")!.DataContext = vm;
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            page.SelectTab("Recovery");
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            var list = page.FindControl<ItemsControl>("RecoveryList")!;
+            var texts = list.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToList();
+            Assert.Contains("Itens de inicialização", texts);
+            Assert.Contains(texts, t => t.Contains("Discord"));
+            var button = page.FindControl<Button>("BtnRecoveryAll")!;
+            Assert.True(button.IsEnabled);
+            button.Command!.Execute(null);
+            for (int i = 0; i < 100 && !undone; i++) await Task.Delay(10);
+            Assert.True(undone);
+            Assert.NotNull(body);
+            Assert.Contains("Discord", body);
+        }
+        finally { win.Close(); }
+    }
+
     private static MaintenanceViewModel MaintenanceStub(
         Func<List<StartupEntry>>? startup = null,
         Action<StartupEntry, bool>? setStartup = null,

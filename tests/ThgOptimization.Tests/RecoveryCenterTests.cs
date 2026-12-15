@@ -33,7 +33,8 @@ public class RecoveryCenterTests
         Assert.Equal(1, items.Single(i => i.Id == RecoveryCenter.Dns).Count);
         Assert.Equal(0, items.Single(i => i.Id == RecoveryCenter.Nvidia).Count);
         Assert.Equal(0, items.Single(i => i.Id == RecoveryCenter.Qos).Count);
-        Assert.Equal(9, items.Count);
+        Assert.Equal(0, items.Single(i => i.Id == RecoveryCenter.Startup).Count);
+        Assert.Equal(10, items.Count);
     }
 
     [Fact]
@@ -1223,6 +1224,177 @@ public class RecoveryCenterTests
             var finalReload = AppSettings.LoadFrom(dir, vault);
             Assert.False(finalReload.TweakBackup.ContainsKey("oled.screenoff"));
             Assert.Equal(90, store.SecondsByScheme[PowerPlan.Balanced]);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private sealed class FakeStartupApprovedStore : IStartupApprovedStore
+    {
+        public readonly Dictionary<(StartupApprovedHive Hive, string Kind, string Name), byte[]> Values = new();
+        public Action? BeforeWrite;
+
+        public byte[]? Read(StartupApprovedHive hive, string kind, string name) =>
+            Values.TryGetValue((hive, kind, name), out var value) ? (byte[])value.Clone() : null;
+
+        public void Write(StartupApprovedHive hive, string kind, string name, byte[]? data)
+        {
+            BeforeWrite?.Invoke();
+            if (data == null) Values.Remove((hive, kind, name));
+            else Values[(hive, kind, name)] = (byte[])data.Clone();
+        }
+
+        public void SetExternal(StartupApprovedHive hive, string kind, string name, byte[]? data)
+        {
+            if (data == null) Values.Remove((hive, kind, name));
+            else Values[(hive, kind, name)] = (byte[])data.Clone();
+        }
+    }
+
+    private static StartupEntry UserStartup(string name, bool enabled = true) => new()
+    {
+        Name = name, Command = $@"C:\Apps\{name}.exe", Source = "Registro · usuário", Machine = false, Kind = "Run", Enabled = enabled,
+    };
+
+    private static StartupEntry MachineStartup(string name, bool enabled = true) => new()
+    {
+        Name = name, Command = $@"C:\Apps\{name}.exe", Source = "Registro · todos os usuários", Machine = true, Kind = "Run", Enabled = enabled,
+    };
+
+    [Fact]
+    public async Task L052_startup_disabled_item_enters_undo_all_with_exact_previous_state_and_absence()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l052-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l052");
+            var store = new FakeStartupApprovedStore();
+            var s = new AppSettings();
+            var discord = UserStartup("Discord");
+            bool persistedBeforeWrite = false;
+            store.BeforeWrite = () =>
+            {
+                persistedBeforeWrite = s.StartupApproved.Count == 1 && s.StartupApproved[0].Name == "Discord";
+            };
+
+            // Persistir antes de escrever no registro e gravar no disco com pasta injetada.
+            StartupManager.SetEnabledCore(discord, false, s, store, () => s.SaveTo(dir, vault));
+            Assert.True(persistedBeforeWrite);
+            Assert.False(discord.Enabled);
+            Assert.Equal(3, store.Read(StartupApprovedHive.User, "Run", "Discord")![0]);
+            Assert.Single(s.StartupApproved);
+            Assert.Null(s.StartupApproved[0].Target!.Before);
+            Assert.Equal(3, s.StartupApproved[0].Target!.After![0]);
+
+            // Falha ao persistir não pode escrever no registro.
+            var steam = UserStartup("Steam");
+            Assert.Throws<IOException>(() => StartupManager.SetEnabledCore(steam, false, s, store, () => throw new IOException("disco cheio")));
+            Assert.Null(store.Read(StartupApprovedHive.User, "Run", "Steam"));
+            Assert.Single(s.StartupApproved);
+            Assert.True(steam.Enabled);
+
+            // Reabre do disco: o grupo aparece listado antes da confirmação e o desfazer devolve o estado ausente exato.
+            var reloaded = AppSettings.LoadFrom(dir, vault);
+            var startupItem = RecoveryCenter.Items(reloaded).Single(i => i.Id == RecoveryCenter.Startup);
+            Assert.Equal(1, startupItem.Count);
+            Assert.Contains("Discord", startupItem.Detail);
+            Assert.Equal(new[] { "Discord" }, startupItem.Affected);
+
+            var result = RecoveryCenter.RestoreGroup(RecoveryCenter.Startup, reloaded, store, () => reloaded.SaveTo(dir, vault));
+            Assert.True(result.AllRestored, string.Join("; ", result.Failures));
+            Assert.Null(store.Read(StartupApprovedHive.User, "Run", "Discord"));
+            Assert.Empty(reloaded.StartupApproved);
+            Assert.Equal(0, RecoveryCenter.Items(reloaded).Single(i => i.Id == RecoveryCenter.Startup).Count);
+
+            var finalReload = AppSettings.LoadFrom(dir, vault);
+            Assert.Empty(finalReload.StartupApproved);
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void L052_machine_override_and_external_change_report_conflict_and_preserve_other_items()
+    {
+        var store = new FakeStartupApprovedStore();
+        var s = new AppSettings();
+        var enabled = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        var disabled = new byte[] { 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+        store.SetExternal(StartupApprovedHive.Machine, "Run", "MachineApp", enabled);
+        store.SetExternal(StartupApprovedHive.User, "Run", "MachineApp", disabled);
+
+        // Religar item de máquina retira a preferência por usuário (override do HKCU); a cópia guarda as duas origens.
+        var machineApp = MachineStartup("MachineApp", enabled: false);
+        StartupManager.SetEnabledCore(machineApp, true, s, store, () => { });
+        Assert.Null(store.Read(StartupApprovedHive.User, "Run", "MachineApp"));
+        Assert.Equal(2, store.Read(StartupApprovedHive.Machine, "Run", "MachineApp")![0]);
+        var machineBackup = Assert.Single(s.StartupApproved, b => b.Name == "MachineApp");
+        Assert.Equal(disabled, machineBackup.Override!.Before);
+        Assert.Null(machineBackup.Override.After);
+        Assert.Equal(enabled, machineBackup.Target!.Before);
+
+        // Item de máquina desativado com estado ausente anterior: o desfazer apaga a chave criada.
+        var absentMachine = MachineStartup("AbsentMachine");
+        StartupManager.SetEnabledCore(absentMachine, false, s, store, () => { });
+        Assert.Null(Assert.Single(s.StartupApproved, b => b.Name == "AbsentMachine").Target!.Before);
+
+        // Item de usuário desativado e depois alterado fora do tHg.
+        var external = UserStartup("External");
+        StartupManager.SetEnabledCore(external, false, s, store, () => { });
+        var externalChanged = new byte[] { 2, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9 };
+        store.SetExternal(StartupApprovedHive.User, "Run", "External", externalChanged);
+
+        var item = RecoveryCenter.Items(s).Single(i => i.Id == RecoveryCenter.Startup);
+        Assert.Equal(3, item.Count);
+        Assert.Contains("MachineApp", item.Detail);
+        Assert.Contains("AbsentMachine", item.Detail);
+        Assert.Contains("External", item.Detail);
+
+        var result = RecoveryCenter.RestoreGroup(RecoveryCenter.Startup, s, store, () => { });
+        Assert.False(result.AllRestored);
+        Assert.Contains(result.Failures, f => f.Contains("External") && f.Contains("fora do tHg"));
+        Assert.Equal(externalChanged, store.Read(StartupApprovedHive.User, "Run", "External"));
+
+        // Os outros itens voltam exatamente, inclusive o override do HKCU e a ausência.
+        Assert.Equal(enabled, store.Read(StartupApprovedHive.Machine, "Run", "MachineApp"));
+        Assert.Equal(disabled, store.Read(StartupApprovedHive.User, "Run", "MachineApp"));
+        Assert.Null(store.Read(StartupApprovedHive.Machine, "Run", "AbsentMachine"));
+        var pending = Assert.Single(s.StartupApproved);
+        Assert.Equal("External", pending.Name);
+        Assert.Contains("External", result.PendingKeys);
+        Assert.Contains("MachineApp", result.RestoredKeys);
+    }
+
+    [Fact]
+    public void L052_restore_survives_process_death_between_registry_write_and_save()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "thg-l052-crash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var vault = Infrastructure.CryptoVault.ForDirectory(dir, "S-1-5-21-l052c");
+            var store = new FakeStartupApprovedStore();
+            var s = new AppSettings();
+            var discord = UserStartup("Discord");
+            StartupManager.SetEnabledCore(discord, false, s, store, () => s.SaveTo(dir, vault));
+            Assert.Single(AppSettings.LoadFrom(dir, vault).StartupApproved);
+
+            // Restaura o registro numa carga em memória, mas "morre" antes de gravar o disco.
+            var crashed = AppSettings.LoadFrom(dir, vault);
+            Assert.Empty(StartupManager.RestoreApprovedCore(crashed, store, () => { }));
+            Assert.Null(store.Read(StartupApprovedHive.User, "Run", "Discord"));
+
+            // O disco ainda tem a cópia; na próxima carga a restauração é idempotente, confirma pelo estado atual e limpa.
+            var reloaded = AppSettings.LoadFrom(dir, vault);
+            Assert.Single(reloaded.StartupApproved);
+            Assert.Empty(StartupManager.RestoreApprovedCore(reloaded, store, () => reloaded.SaveTo(dir, vault)));
+            Assert.Null(store.Read(StartupApprovedHive.User, "Run", "Discord"));
+            Assert.Empty(AppSettings.LoadFrom(dir, vault).StartupApproved);
         }
         finally
         {

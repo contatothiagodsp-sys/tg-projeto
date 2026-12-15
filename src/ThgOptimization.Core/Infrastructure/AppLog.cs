@@ -133,6 +133,7 @@ public static class SettingsMigration
         s.BenchRecords ??= new();
         s.TweakBackup ??= new();
         s.StartupRemoved ??= new();
+        s.StartupApproved ??= new();
         s.LightColorOrder ??= new();
         s.GameProfiles ??= new();
         s.CustomGames ??= new();

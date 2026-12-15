@@ -2,7 +2,7 @@ namespace ThgOptimization.Core.Performance;
 
 /// <summary>Um grupo de mudanças que o tHg fez e sabe desfazer.</summary>
 /// <param name="Count">Quantos valores originais estão guardados (0 = nada a desfazer).</param>
-public sealed record RecoveryItem(string Id, string Title, string Detail, int Count);
+public sealed record RecoveryItem(string Id, string Title, string Detail, int Count, IReadOnlyList<string>? Affected = null);
 
 /// <summary>Resultado detalhado da restauração de um grupo: o que foi confirmado por releitura, pendências e desconhecidas.</summary>
 public sealed record RecoveryResult(
@@ -25,7 +25,7 @@ public sealed record RecoveryResult(
 public static class RecoveryCenter
 {
     public const string Windows = "windows", Displays = "display", Shield = "shield", Nvidia = "nvidia", Dns = "dns",
-                        Qos = "qos", Competitive = "competitive", Cleanup = "cleanup", Oled = "oled";
+                        Qos = "qos", Competitive = "competitive", Cleanup = "cleanup", Oled = "oled", Startup = "startup";
 
     /// <summary>Grupo de uma chave de TweakBackup, ou null para as que não se desfazem por aqui.</summary>
     public static string? GroupOf(string key)
@@ -54,16 +54,31 @@ public static class RecoveryCenter
         (Qos, "Prioridade de rede (QoS)", "Políticas DSCP 46 e configuração NLA criadas na página Rede."),
         (Cleanup, "Limpeza do Windows", "Serviços e recursos desligados pela Limpeza."),
         (Oled, "Proteção de tela OLED", "Barra de tarefas escondida e desligamento da tela."),
+        (Startup, "Itens de inicialização", "Programas de inicialização que o tHg desativou ou religou."),
     };
 
     /// <summary>Os grupos com o que há para desfazer em cada um (inclui os vazios, para a tela mostrar "nada alterado").</summary>
-    public static List<RecoveryItem> Items(IEnumerable<string> backupKeys)
+    public static List<RecoveryItem> Items(IEnumerable<string> backupKeys, int startupCount = 0, IReadOnlyList<string>? startupNames = null)
     {
         var counts = backupKeys.Select(GroupOf).Where(g => g != null).GroupBy(g => g!).ToDictionary(g => g.Key, g => g.Count());
-        return Groups.Select(g => new RecoveryItem(g.Id, g.Title, g.Detail, counts.GetValueOrDefault(g.Id))).ToList();
+        counts[Startup] = startupCount;
+        return Groups.Select(g =>
+        {
+            IReadOnlyList<string>? affected = null;
+            string detail = g.Detail;
+            if (g.Id == Startup && startupNames is { Count: > 0 })
+            {
+                affected = startupNames;
+                detail = $"Programas de inicialização alterados pelo tHg: {string.Join(", ", startupNames)}. O desfazer devolve o estado anterior de cada um.";
+            }
+            return new RecoveryItem(g.Id, g.Title, detail, counts.GetValueOrDefault(g.Id), affected);
+        }).ToList();
     }
 
-    public static List<RecoveryItem> Items(AppSettings s) => Items(s.Read(x => x.TweakBackup.Keys.ToList()));
+    public static List<RecoveryItem> Items(AppSettings s) => s.Read(x => Items(
+        x.TweakBackup.Keys.ToList(),
+        x.StartupApproved.Count(b => b != null),
+        x.StartupApproved.Where(b => b != null).Select(StartupManager.ApprovedLabel).ToList()));
 
     /// <summary>Resumo da cópia em quarentena (.nao-confiavel-*) e do que foi descartado na importação; null se não houver.</summary>
     public static string? DescribeQuarantine(AppSettings s)
@@ -89,9 +104,23 @@ public static class RecoveryCenter
     public static RecoveryResult RestoreGroup(string id, AppSettings s) =>
         RestoreGroup(id, s, WindowsTweaks.RestoreCatalog(s));
 
+    internal static RecoveryResult RestoreGroup(string id, AppSettings s, IStartupApprovedStore store, Action? save = null) =>
+        id == Startup ? RestoreStartupGroup(s, store, save) : RestoreGroup(id, s, WindowsTweaks.RestoreCatalog(s));
+
+    private static RecoveryResult RestoreStartupGroup(AppSettings s, IStartupApprovedStore? store, Action? save)
+    {
+        var before = s.Read(x => x.StartupApproved.Where(b => b != null).Select(StartupManager.ApprovedLabel).ToList());
+        var failed = StartupManager.RestoreApprovedCore(s, store, save);
+        var after = s.Read(x => x.StartupApproved.Where(b => b != null).Select(StartupManager.ApprovedLabel).ToList());
+        var afterSet = after.ToHashSet(StringComparer.Ordinal);
+        var restored = before.Where(label => !afterSet.Contains(label)).ToList();
+        return new RecoveryResult(restored, after, Array.Empty<string>(), failed.ToList());
+    }
+
     /// <summary>Desfaz um grupo com catálogo explícito e devolve resultado parcial, pendências e chaves desconhecidas.</summary>
     public static RecoveryResult RestoreGroup(string id, AppSettings s, IReadOnlyList<Tweak> tweaks)
     {
+        if (id == Startup) return RestoreStartupGroup(s, null, null);
         var beforeKeys = s.Read(x => x.TweakBackup.Keys.Where(k => GroupOf(k) == id).ToList());
         var failed = new List<string>();
         var groupTweaks = Array.Empty<Tweak>() as IReadOnlyList<Tweak>;

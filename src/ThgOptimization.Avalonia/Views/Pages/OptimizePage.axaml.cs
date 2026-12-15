@@ -60,7 +60,7 @@ public partial class OptimizePage : UserControl, ILazyPage
         WindowsCleanup.Measure,
         t => WindowsCleanup.Clean(t, _ => { }),
         StartupManager.List,
-        StartupManager.SetEnabled,
+        (entry, on) => StartupManager.SetEnabled(entry, on, ctx.Settings),
         () =>
         {
             var cat = AppInstaller.Catalog();

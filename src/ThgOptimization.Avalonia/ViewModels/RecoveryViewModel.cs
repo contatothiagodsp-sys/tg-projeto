@@ -6,7 +6,7 @@ namespace ThgOptimization.ViewModels;
 
 /// <summary>Um grupo do que o tHg mudou: quantos itens estão alterados e como desfazer (devolve o que não voltou).</summary>
 public sealed record RecoveryGroup(string Title, string Detail, int Count, string Unit, Func<Task<IReadOnlyList<string>>> Undo,
-    Func<Task<IReadOnlyList<string>>>? Archive = null);
+    Func<Task<IReadOnlyList<string>>>? Archive = null, IReadOnlyList<string>? UndoItems = null);
 
 /// <summary>O que a Central de Restauração usa de fora. Os testes passam grupos falsos.</summary>
 public sealed record RecoveryServices(
@@ -95,8 +95,11 @@ public sealed partial class RecoveryViewModel : ObservableObject
     {
         var rows = _svc.Groups().Where(g => g.Count > 0).ToList();
         if (rows.Count == 0) return;
+        var listed = rows.Select(r => r.UndoItems is { Count: > 0 } items
+            ? $"{r.Title} ({string.Join(", ", items)})"
+            : r.Title);
         if (!await _svc.Confirm("Desfazer tudo o que o tHg mudou?",
-                "Volta ao valor original: " + string.Join(", ", rows.Select(r => r.Title)) + ". Alguns itens só valem depois de reiniciar o PC.",
+                "Volta ao valor original: " + string.Join("; ", listed) + ". Alguns itens só valem depois de reiniciar o PC.",
                 "Desfazer tudo", "Cancelar"))
             return;
         await RunAsync(rows);

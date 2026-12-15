@@ -32,6 +32,31 @@ public sealed class StartupBackup
     public string? Original { get; set; }  // pasta: caminho original
 }
 
+public sealed class StartupApprovedOrigin
+{
+    public byte[]? Before { get; set; }
+    public byte[]? After { get; set; }
+}
+
+public sealed class StartupApprovedBackup
+{
+    public string Kind { get; set; } = "";
+    public bool Machine { get; set; }
+    public string Name { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string Source { get; set; } = "";
+    public StartupApprovedOrigin? Target { get; set; } = new();
+    public StartupApprovedOrigin? Override { get; set; }
+}
+
+internal enum StartupApprovedHive { User, Machine }
+
+internal interface IStartupApprovedStore
+{
+    byte[]? Read(StartupApprovedHive hive, string kind, string name);
+    void Write(StartupApprovedHive hive, string kind, string name, byte[]? data);
+}
+
 /// <summary>
 /// Lista, ativa/desativa e remove programas de inicialização. Desativar usa as mesmas chaves StartupApproved do
 /// Gerenciador de Tarefas (a entrada continua lá e pode ser religada); remover apaga a entrada, com cópia para desfazer.
@@ -104,6 +129,55 @@ public static class StartupManager
     private static string ApprovedKind(StartupEntry e) => e.Kind == "Folder" ? "StartupFolder" : e.Kind;
     private static string ApprovedName(StartupEntry e) => e.Kind == "Folder" ? Path.GetFileName(e.FilePath!) : e.Name;
 
+    private sealed class RegistryStartupApprovedStore : IStartupApprovedStore
+    {
+        public static readonly RegistryStartupApprovedStore Instance = new();
+
+        private static RegistryKey Root(StartupApprovedHive hive) =>
+            hive == StartupApprovedHive.Machine ? Registry.LocalMachine : Registry.CurrentUser;
+
+        public byte[]? Read(StartupApprovedHive hive, string kind, string name)
+        {
+            using var key = Root(hive).OpenSubKey(ApprovedPath + kind);
+            return key?.GetValue(name) as byte[];
+        }
+
+        public void Write(StartupApprovedHive hive, string kind, string name, byte[]? data)
+        {
+            string sub = ApprovedPath + kind;
+            if (data == null)
+            {
+                using var key = Root(hive).OpenSubKey(sub, writable: true);
+                key?.DeleteValue(name, throwOnMissingValue: false);
+                return;
+            }
+            using var write = Root(hive).CreateSubKey(sub);
+            write.SetValue(name, data, RegistryValueKind.Binary);
+        }
+    }
+
+    internal static string ApprovedLabel(StartupApprovedBackup b) =>
+        !string.IsNullOrWhiteSpace(b.DisplayName) ? b.DisplayName : b.Name ?? "";
+
+    internal static bool IsValidApprovedBackup(StartupApprovedBackup? b) =>
+        b != null && !string.IsNullOrWhiteSpace(b.Name) && b.Name.Length <= 1024
+        && b.Name.IndexOf('\0') < 0 && b.Kind is "Run" or "Run32" or "StartupFolder"
+        && b.Target != null;
+
+    internal static StartupApprovedBackup CloneApprovedBackup(StartupApprovedBackup b) => new()
+    {
+        Kind = b.Kind, Machine = b.Machine, Name = b.Name, DisplayName = b.DisplayName, Source = b.Source,
+        Target = b.Target == null ? null : new StartupApprovedOrigin { Before = CopyBytes(b.Target.Before), After = CopyBytes(b.Target.After) },
+        Override = b.Override == null ? null : new StartupApprovedOrigin { Before = CopyBytes(b.Override.Before), After = CopyBytes(b.Override.After) },
+    };
+
+    private static byte[]? CopyBytes(byte[]? bytes) => bytes == null ? null : (byte[])bytes.Clone();
+    private static bool BytesEqual(byte[]? a, byte[]? b) =>
+        a == null ? b == null : b != null && a.AsSpan().SequenceEqual(b);
+
+    private static StartupApprovedBackup? FindApprovedBackup(AppSettings settings, bool machine, string kind, string name) =>
+        settings.Read(x => x.StartupApproved.FirstOrDefault(b => b != null && b.Machine == machine && b.Kind == kind && b.Name == name));
+
     private static bool IsApproved(bool machine, string kind, string name)
     {
         try
@@ -121,6 +195,147 @@ public static class StartupManager
         catch { return true; }
     }
 
+    public static void SetEnabled(StartupEntry e, bool enabled, AppSettings settings) =>
+        SetEnabledCore(e, enabled, settings, RegistryStartupApprovedStore.Instance);
+
+    internal static void SetEnabledCore(StartupEntry e, bool enabled, AppSettings settings, IStartupApprovedStore store, Action? save = null)
+    {
+        string kind = ApprovedKind(e);
+        string name = ApprovedName(e);
+        if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("Item de inicialização sem nome.");
+        var targetHive = e.Machine ? StartupApprovedHive.Machine : StartupApprovedHive.User;
+        var data = new byte[12];
+        data[0] = enabled ? (byte)2 : (byte)3;
+        if (!enabled) BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(data, 4);
+
+        byte[]? targetNow = store.Read(targetHive, kind, name);
+        byte[]? overrideNow = e.Machine ? store.Read(StartupApprovedHive.User, kind, name) : null;
+        var existing = FindApprovedBackup(settings, e.Machine, kind, name);
+        var beforeTarget = existing?.Target != null ? CopyBytes(existing.Target.Before) : CopyBytes(targetNow);
+        var beforeOverride = existing?.Override != null ? CopyBytes(existing.Override.Before) : (e.Machine ? CopyBytes(overrideNow) : null);
+        var afterTarget = CopyBytes(data);
+        var afterOverride = e.Machine ? (enabled ? null : CopyBytes(overrideNow)) : null;
+
+        bool needsBackup = !BytesEqual(beforeTarget, afterTarget) || (e.Machine && !BytesEqual(beforeOverride, afterOverride));
+        var updated = needsBackup
+            ? new StartupApprovedBackup
+            {
+                Kind = kind, Machine = e.Machine, Name = name,
+                DisplayName = string.IsNullOrWhiteSpace(e.Name) ? name : e.Name,
+                Source = e.Source,
+                Target = new StartupApprovedOrigin { Before = beforeTarget, After = afterTarget },
+                Override = e.Machine ? new StartupApprovedOrigin { Before = beforeOverride, After = afterOverride } : null,
+            }
+            : null;
+        var oldSnapshot = existing == null ? null : CloneApprovedBackup(existing);
+        bool recordChanged = existing != null || updated != null;
+        if (recordChanged)
+        {
+            settings.Mutate(() =>
+            {
+                settings.StartupApproved.RemoveAll(b => b != null && b.Machine == e.Machine && b.Kind == kind && b.Name == name);
+                if (updated != null) settings.StartupApproved.Add(updated);
+            });
+            try { (save ?? settings.Save)(); }
+            catch
+            {
+                settings.Mutate(() =>
+                {
+                    settings.StartupApproved.RemoveAll(b => b != null && b.Machine == e.Machine && b.Kind == kind && b.Name == name);
+                    if (oldSnapshot != null) settings.StartupApproved.Add(oldSnapshot);
+                });
+                throw;
+            }
+        }
+
+        store.Write(targetHive, kind, name, data);
+        if (e.Machine && enabled && overrideNow != null)
+            store.Write(StartupApprovedHive.User, kind, name, null);
+        e.Enabled = enabled;
+    }
+
+    public static IReadOnlyList<string> RestoreApproved(AppSettings settings) => RestoreApprovedCore(settings);
+
+    internal static IReadOnlyList<string> RestoreApprovedCore(AppSettings settings, IStartupApprovedStore? store = null, Action? save = null)
+    {
+        store ??= RegistryStartupApprovedStore.Instance;
+        var backups = settings.Read(x => x.StartupApproved.Where(b => b != null).Select(CloneApprovedBackup).ToList());
+        var failures = new List<string>();
+        var removed = new List<StartupApprovedBackup>();
+        foreach (var b in backups)
+        {
+            string label = ApprovedLabel(b);
+            if (!IsValidApprovedBackup(b) || b.Target == null)
+            {
+                failures.Add($"Cópia de inicialização inválida ({label}): mantida pendente.");
+                continue;
+            }
+            var origins = new List<(StartupApprovedHive Hive, StartupApprovedOrigin Origin)>
+            {
+                (b.Machine ? StartupApprovedHive.Machine : StartupApprovedHive.User, b.Target),
+            };
+            if (b.Machine && b.Override != null) origins.Add((StartupApprovedHive.User, b.Override));
+
+            bool conflict = false;
+            foreach (var (hive, origin) in origins)
+            {
+                if (BytesEqual(origin.Before, origin.After)) continue;
+                var current = store.Read(hive, b.Kind, b.Name);
+                if (BytesEqual(current, origin.After) || BytesEqual(current, origin.Before)) continue;
+                failures.Add($"{label}: StartupApproved foi alterado fora do tHg e foi preservado.");
+                conflict = true;
+                break;
+            }
+            if (conflict) continue;
+
+            bool confirmed = true;
+            foreach (var (hive, origin) in origins)
+            {
+                if (BytesEqual(origin.Before, origin.After)) continue;
+                try
+                {
+                    var current = store.Read(hive, b.Kind, b.Name);
+                    if (BytesEqual(current, origin.Before)) continue;
+                    store.Write(hive, b.Kind, b.Name, CopyBytes(origin.Before));
+                    var reread = store.Read(hive, b.Kind, b.Name);
+                    if (!BytesEqual(reread, origin.Before))
+                    {
+                        failures.Add($"{label}: não foi possível confirmar a restauração do estado anterior.");
+                        confirmed = false;
+                        break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Infrastructure.AppLog.Warn("startupmanager", ex);
+                    failures.Add($"{label}: {Infrastructure.FriendlyError.Of(ex)}");
+                    confirmed = false;
+                    break;
+                }
+            }
+            if (!confirmed) continue;
+            settings.Mutate(() => settings.StartupApproved.RemoveAll(x => x != null && x.Machine == b.Machine && x.Kind == b.Kind && x.Name == b.Name));
+            removed.Add(b);
+        }
+        if (removed.Count > 0)
+        {
+            try { (save ?? settings.Save)(); }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("startupmanager", ex);
+                settings.Mutate(() =>
+                {
+                    foreach (var b in removed)
+                        if (!settings.StartupApproved.Any(x => x != null && x.Machine == b.Machine && x.Kind == b.Kind && x.Name == b.Name))
+                            settings.StartupApproved.Add(CloneApprovedBackup(b));
+                });
+                failures.Add("Não foi possível salvar a limpeza das cópias de inicialização: " + Infrastructure.FriendlyError.Of(ex));
+            }
+        }
+        return failures;
+    }
+
+    [Obsolete("Use SetEnabled(entry, enabled, settings) para registrar o estado anterior.")]
     public static void SetEnabled(StartupEntry e, bool enabled)
     {
         var data = new byte[12];

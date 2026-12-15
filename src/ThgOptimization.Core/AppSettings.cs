@@ -107,6 +107,8 @@ public sealed class AppSettings
     public byte[]? ComDbBackup { get; set; }
     /// <summary>Programas de inicialização removidos, para "Restaurar removidos".</summary>
     public List<StartupBackup> StartupRemoved { get; set; } = new();
+    /// <summary>Estado anterior das aprovações de inicialização alteradas pelo tHg, para "Desfazer tudo".</summary>
+    public List<StartupApprovedBackup> StartupApproved { get; set; } = new();
 
     /// <summary>INTEGRAÇÃO: ordem dos canais de cada dispositivo de luz (chave = LightDevice.Key), ex.: "GRB" em fans ARGB.</summary>
     public Dictionary<string, string> LightColorOrder { get; set; } = new();
@@ -577,6 +579,7 @@ public sealed class AppSettings
         c.BenchRecords = Copy(BenchRecords)!;
         c.TweakBackup = TweakBackup == null ? null! : new SettingsMap(TweakBackup);
         c.StartupRemoved = Copy(StartupRemoved)!;
+        c.StartupApproved = StartupApproved == null ? null! : StartupApproved.Where(b => b != null).Select(StartupManager.CloneApprovedBackup).ToList();
         c.LightColorOrder = LightColorOrder == null ? null! : new Dictionary<string, string>(LightColorOrder);
         c.GameProfiles = GameProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value?.Copy()!)!;
         c.CustomGames = Copy(CustomGames)!;
@@ -804,6 +807,7 @@ public sealed class AppSettings
         public SettingsMap TweakBackup { get; set; } = new();
         public byte[]? ComDbBackup { get; set; }
         public List<StartupBackup> StartupRemoved { get; set; } = new();
+        public List<StartupApprovedBackup> StartupApproved { get; set; } = new();
         public List<string> RemovedApps { get; set; } = new();
         public List<string> BoostSessionTweaks { get; set; } = new();
         public List<string> BoostGpuPrefExes { get; set; } = new();
@@ -845,6 +849,7 @@ public sealed class AppSettings
     private static AppBackupsDoc ExtractBackups(AppSettings c) => new()
     {
         TweakBackup = c.TweakBackup, ComDbBackup = c.ComDbBackup, StartupRemoved = c.StartupRemoved,
+        StartupApproved = c.StartupApproved,
         RemovedApps = c.RemovedApps, BoostSessionTweaks = c.BoostSessionTweaks, BoostGpuPrefExes = c.BoostGpuPrefExes,
         SuspendedPids = c.SuspendedPids, SuspendedPidNames = c.SuspendedPidNames, BgCorePids = c.BgCorePids,
         ClientDemotedPids = c.ClientDemotedPids, StoppedServices = c.StoppedServices, QuietRestore = c.QuietRestore,
@@ -869,6 +874,7 @@ public sealed class AppSettings
         s.TweakBackup = b.TweakBackup ?? new();
         s.ComDbBackup = b.ComDbBackup;
         s.StartupRemoved = b.StartupRemoved ?? new();
+        s.StartupApproved = b.StartupApproved ?? new();
         s.RemovedApps = b.RemovedApps ?? new();
         s.BoostSessionTweaks = b.BoostSessionTweaks ?? new();
         s.BoostGpuPrefExes = b.BoostGpuPrefExes ?? new();
@@ -1015,6 +1021,9 @@ internal static class LegacySettingsMigration
         int startupRejected = s.StartupRemoved.Count(b => b == null || b.Machine || b.Kind == "Folder");
         if (startupRejected > 0) discarded.Add($"{startupRejected} item(ns) de inicialização (máquina/pasta)");
 
+        int startupApprovedRejected = s.StartupApproved.Count(b => !StartupManager.IsValidApprovedBackup(b) || b.Machine);
+        if (startupApprovedRejected > 0) discarded.Add($"{startupApprovedRejected} item(ns) de aprovação de inicialização (máquina/inválido)");
+
         if (s.ComDbBackup != null) discarded.Add("cópia de portas COM");
         if (s.RemovedApps.Count > 0) discarded.Add($"{s.RemovedApps.Count} app(s) removido(s)");
         if (s.PendingDriver != null) discarded.Add("instalador de driver pendente");
@@ -1071,6 +1080,7 @@ internal static class LegacySettingsMigration
         // lugar (Folder) ou criaria um programa de inicialização para todos os usuários (Machine). O registro do próprio
         // usuário fica: quem escreveu o arquivo já consegue gravar lá.
         s.StartupRemoved = s.StartupRemoved.Where(b => b != null && !b.Machine && b.Kind != "Folder").ToList();
+        s.StartupApproved = s.StartupApproved.Where(b => StartupManager.IsValidApprovedBackup(b) && !b.Machine).ToList();
         s.ComDbBackup = null;
 
         // Estado de uma sessão que não existe mais: nestes PIDs e serviços o tHg agiria sem perguntar.
