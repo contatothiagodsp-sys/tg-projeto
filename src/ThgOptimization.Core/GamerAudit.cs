@@ -84,7 +84,7 @@ public static class GamerAudit
     public sealed class Context
     {
         public List<GpuInfo> Gpus { get; init; } = new();
-        public List<Tweak> Tweaks { get; init; } = new();
+        public IReadOnlyList<Tweak> Tweaks { get; init; } = Array.Empty<Tweak>();
         public string CpuName { get; init; } = "";
         public bool? IsLaptop { get; init; }
         public bool? IsHybridCpu { get; init; }

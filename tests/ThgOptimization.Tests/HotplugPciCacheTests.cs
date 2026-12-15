@@ -91,6 +91,67 @@ public sealed class HotplugPciCacheTests
     }
 
     [Fact]
+    public async Task A023_republicacao_troca_referencia_e_lista_capturada_nao_muda()
+    {
+        using var monitor = new SensorMonitor(enableStorage: false, enableMotherboard: false);
+        using var frames = new FrameMonitor();
+        var settings = new AppSettings();
+        int calls = 0;
+        var resolver = (Func<IReadOnlyList<Tweak>, Task<List<Tweak>>>)(descriptors =>
+            Task.FromResult(WithDeferred(descriptors, Interlocked.Increment(ref calls) == 1 ? "gpumsi" : "iomsi")));
+
+        var ctx = CreateContext(settings, monitor, frames, resolver);
+        await CompleteWithinAsync(ctx.EnsureTweaksReadyAsync(), "O catálogo inicial deveria ficar pronto.");
+
+        var captured = ctx.Tweaks;
+        var capturedIds = captured.Select(t => t.Id).ToArray();
+        Assert.Contains("gpumsi", capturedIds);
+
+        await CompleteWithinAsync(ctx.RefreshTweaksOnDevicesChangedAsync(), "A republicação deveria publicar a lista nova.");
+
+        Assert.NotSame(captured, ctx.Tweaks);
+        Assert.Equal(capturedIds, captured.Select(t => t.Id).ToArray());
+        Assert.DoesNotContain("iomsi", captured.Select(t => t.Id));
+        Assert.Contains("iomsi", ctx.Tweaks.Select(t => t.Id));
+    }
+
+    [Fact]
+    public async Task A023_enumera_lista_capturada_durante_republicacoes_sem_excecao()
+    {
+        using var monitor = new SensorMonitor(enableStorage: false, enableMotherboard: false);
+        using var frames = new FrameMonitor();
+        var settings = new AppSettings();
+        int calls = 0;
+        var resolver = (Func<IReadOnlyList<Tweak>, Task<List<Tweak>>>)(descriptors =>
+            Task.FromResult(WithDeferred(descriptors, Interlocked.Increment(ref calls) % 2 == 0 ? "gpumsi" : "iomsi")));
+
+        var ctx = CreateContext(settings, monitor, frames, resolver);
+        await CompleteWithinAsync(ctx.EnsureTweaksReadyAsync(), "O catálogo inicial deveria ficar pronto.");
+
+        var captured = ctx.Tweaks;
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enumerating = Task.Run(() =>
+        {
+            start.Task.GetAwaiter().GetResult();
+            for (int i = 0; i < 1000; i++)
+            {
+                int count = 0;
+                foreach (var tweak in captured)
+                {
+                    _ = tweak.Id;
+                    count++;
+                }
+                Assert.True(count > 0);
+            }
+        });
+
+        start.SetResult();
+        for (int i = 0; i < 50; i++)
+            await CompleteWithinAsync(ctx.RefreshTweaksOnDevicesChangedAsync(), "Cada republicação deveria terminar.");
+        await enumerating;
+    }
+
+    [Fact]
     public async Task L024_ui_reconstroi_linhas_quando_catalogo_muda()
     {
         Tweak Make(string id) => new()

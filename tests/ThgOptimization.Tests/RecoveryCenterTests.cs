@@ -834,9 +834,9 @@ public class RecoveryCenterTests
                 CheckUpdateManualAsync = () => Task.CompletedTask,
                 ToggleOverlay = () => { },
                 ToggleBoostAsync = () => Task.CompletedTask,
+                TweakAvailabilityResolver = _ => Task.FromResult(tweaks),
             };
-            ctx.Tweaks.Clear();
-            ctx.Tweaks.AddRange(tweaks);
+            await ctx.EnsureTweaksReadyAsync();
 
             // BoostGpuPrefExes também entra na contagem da Central e retém item que falha na reversão (provedor falso).
             reloaded.BoostGpuPrefExes.Add(@"C:\Jogos\jogo-l011.exe");

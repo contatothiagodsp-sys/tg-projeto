@@ -7,6 +7,8 @@ public sealed class AppSessionContext
 {
     private readonly List<Tweak> _descriptorTweaks;
     private readonly object _tweakCatalogLock = new();
+    private List<Tweak> _tweaks;
+    private volatile bool _tweaksReady;
     private Task? _tweakCatalogTask;
     private int _tweakCatalogGeneration;
 
@@ -14,7 +16,7 @@ public sealed class AppSessionContext
     {
         // Descritores puros de imediato; a disponibilidade (WMI de PCI) é resolvida em segundo plano por EnsureTweaksReadyAsync.
         _descriptorTweaks = WindowsTweaks.Descriptors();
-        Tweaks = _descriptorTweaks.Where(t => !t.DeferredAvailability && WindowsTweaks.IsAvailable(t)).ToList();
+        _tweaks = _descriptorTweaks.Where(t => !t.DeferredAvailability && WindowsTweaks.IsAvailable(t)).ToList();
     }
 
     public required AppSettings Settings { get; init; }
@@ -30,9 +32,10 @@ public sealed class AppSessionContext
     public List<GpuInfo> Gpus { get; set; } = new();
     public List<InfoNode> SystemInfo { get; set; } = new();
     public string CpuName { get; set; } = "";
-    public List<Tweak> Tweaks { get; }
+    /// <summary>Catálogo publicado: a referência é trocada inteira, nunca alterada depois de publicada.</summary>
+    public IReadOnlyList<Tweak> Tweaks => Volatile.Read(ref _tweaks);
     /// <summary>O catálogo já teve a disponibilidade resolvida (os ajustes de PCI/MSI entraram ou saíram).</summary>
-    public bool TweaksReady { get; private set; }
+    public bool TweaksReady => _tweaksReady;
     public event Action? TweaksChanged;
     internal Func<IReadOnlyList<Tweak>, Task<List<Tweak>>>? TweakAvailabilityResolver { get; init; }
 
@@ -73,9 +76,8 @@ public sealed class AppSessionContext
         lock (_tweakCatalogLock)
         {
             if (generation != _tweakCatalogGeneration) return;
-            Tweaks.Clear();
-            Tweaks.AddRange(available);
-            TweaksReady = true;
+            Volatile.Write(ref _tweaks, available);
+            _tweaksReady = true;
         }
         TweaksChanged?.Invoke();
     }
