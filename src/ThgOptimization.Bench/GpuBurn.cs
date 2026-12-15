@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Vortice.D3DCompiler;
@@ -177,19 +178,21 @@ float4 PS(PSIn i) : SV_TARGET
                                    IntPtr.Zero, IntPtr.Zero, hInst, IntPtr.Zero);
             if (hwnd == IntPtr.Zero) throw new InvalidOperationException("Não foi possível criar a janela de renderização.");
 
-            // ---- Dispositivo na GPU escolhida (por nome; senão a com mais VRAM) ----
+            // ---- Dispositivo na GPU escolhida pelo seletor único (nome explícito ou a de maior VRAM) ----
             var factory = Keep(DXGI.CreateDXGIFactory1<IDXGIFactory2>());
-            var candidates = new List<IDXGIAdapter1>();
+            var candidates = new List<(IDXGIAdapter1 Adapter, GpuAdapterCandidate Candidate)>();
             for (uint i = 0; factory.EnumAdapters1(i, out var a).Success; i++)
             {
                 Keep(a);
-                if ((a.Description1.Flags & AdapterFlags.Software) == 0) candidates.Add(a);
+                var d = a.Description1;
+                candidates.Add((a, new GpuAdapterCandidate(d.Description, (ulong)d.DedicatedVideoMemory,
+                    (d.Flags & AdapterFlags.Software) != 0, i.ToString(CultureInfo.InvariantCulture))));
             }
-            var adapter = candidates.FirstOrDefault(a => s.AdapterName.Length > 0 &&
-                              a.Description1.Description.Contains(s.AdapterName, StringComparison.OrdinalIgnoreCase))
-                          ?? candidates.OrderByDescending(a => a.Description1.DedicatedVideoMemory).FirstOrDefault()
-                          ?? throw new InvalidOperationException("Nenhuma GPU compatível com Direct3D 11.");
-            AdapterUsed = adapter.Description1.Description;
+            var selection = GpuAdapterSelector.Select(candidates.Select(c => c.Candidate), s.AdapterName);
+            if (!selection.Succeeded)
+                throw new InvalidOperationException(selection.Error ?? GpuAdapterSelector.MissingGpuMessage);
+            var adapter = candidates[selection.Index].Adapter;
+            AdapterUsed = selection.Adapter!.Name;
 
             D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport,
                                     new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0 },

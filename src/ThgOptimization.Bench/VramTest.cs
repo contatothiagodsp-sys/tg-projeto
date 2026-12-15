@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
@@ -68,17 +69,20 @@ void Check(uint3 id : SV_DispatchThreadID)
         try
         {
             var factory = Keep(DXGI.CreateDXGIFactory1<IDXGIFactory1>());
-            var candidates = new List<IDXGIAdapter1>();
+            var candidates = new List<(IDXGIAdapter1 Adapter, GpuAdapterCandidate Candidate)>();
             for (uint i = 0; factory.EnumAdapters1(i, out var a).Success; i++)
             {
                 Keep(a);
-                if ((a.Description1.Flags & AdapterFlags.Software) == 0) candidates.Add(a);
+                var d = a.Description1;
+                candidates.Add((a, new GpuAdapterCandidate(d.Description, (ulong)d.DedicatedVideoMemory,
+                    (d.Flags & AdapterFlags.Software) != 0, i.ToString(CultureInfo.InvariantCulture))));
             }
-            var adapter = candidates.FirstOrDefault(a => AdapterName.Length > 0 && a.Description1.Description.Contains(AdapterName, StringComparison.OrdinalIgnoreCase))
-                          ?? candidates.OrderByDescending(a => a.Description1.DedicatedVideoMemory).FirstOrDefault()
-                          ?? throw new InvalidOperationException("Nenhuma GPU compatível com Direct3D 11.");
-            AdapterUsed = adapter.Description1.Description;
-            ulong dedicated = (ulong)adapter.Description1.DedicatedVideoMemory;
+            var selection = GpuAdapterSelector.Select(candidates.Select(c => c.Candidate), AdapterName);
+            if (!selection.Succeeded)
+                throw new InvalidOperationException(selection.Error ?? GpuAdapterSelector.MissingGpuMessage);
+            var adapter = candidates[selection.Index].Adapter;
+            AdapterUsed = selection.Adapter!.Name;
+            ulong dedicated = selection.Adapter!.DedicatedVideoMemory;
             if (dedicated < 512UL << 20) throw new InvalidOperationException("A placa tem menos de 512 MB de memória dedicada: não há o que testar.");
 
             D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.None,

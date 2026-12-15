@@ -94,7 +94,11 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
     {
         var gpus = ctx.Gpus;
         if (gpus == null || gpus.Count == 0) return null;
-        return gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD" && !g.Name.Contains("Graphics", StringComparison.OrdinalIgnoreCase)) ?? gpus[0];
+        var candidates = gpus.Select(g => new GpuAdapterCandidate(g.Name, g.VramBytes,
+            g.Name.Contains("Basic Render", StringComparison.OrdinalIgnoreCase) || g.Name.Contains("Basic Display", StringComparison.OrdinalIgnoreCase),
+            $"{g.Vendor}|{g.Name}")).ToList();
+        var selection = GpuAdapterSelector.Select(candidates, "");
+        return selection.Succeeded ? gpus[selection.Index] : null;
     }
 
 #pragma warning disable THGOC001 // os provedores de offset passam pela trava OcGate antes de tocar no hardware
@@ -144,12 +148,7 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
         Open: path => Unelevated.OpenInShell(path).Process?.Dispose());
 
     /// <summary>A placa dedicada primeiro: é nela que o teste de GPU tem de rodar.</summary>
-    private string MainGpuName()
-    {
-        var gpus = _ctx?.Gpus;
-        if (gpus == null || gpus.Count == 0) return "";
-        return (gpus.FirstOrDefault(g => g.Vendor is "NVIDIA" or "AMD" && !g.Name.Contains("Graphics", StringComparison.OrdinalIgnoreCase)) ?? gpus[0]).Name;
-    }
+    private string MainGpuName() => _ctx == null ? "" : MainGpu(_ctx)?.Name ?? "";
 
     public void Dispose()
     {

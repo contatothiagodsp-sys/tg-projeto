@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Vortice.D3DCompiler;
@@ -363,15 +364,19 @@ float4 PostPS(FsOut i) : SV_TARGET
 
             // ---- Dispositivo ----
             var factory = K(DXGI.CreateDXGIFactory1<IDXGIFactory2>());
-            var adapters = new List<IDXGIAdapter1>();
+            var adapters = new List<(IDXGIAdapter1 Adapter, GpuAdapterCandidate Candidate)>();
             for (uint i = 0; factory.EnumAdapters1(i, out var a).Success; i++)
             {
                 K(a);
-                if ((a.Description1.Flags & AdapterFlags.Software) == 0) adapters.Add(a);
+                var d = a.Description1;
+                adapters.Add((a, new GpuAdapterCandidate(d.Description, (ulong)d.DedicatedVideoMemory,
+                    (d.Flags & AdapterFlags.Software) != 0, i.ToString(CultureInfo.InvariantCulture))));
             }
-            var adapter = adapters.FirstOrDefault(a => AdapterName.Length > 0 && a.Description1.Description.Contains(AdapterName, StringComparison.OrdinalIgnoreCase))
-                          ?? adapters.OrderByDescending(a => a.Description1.DedicatedVideoMemory).First();
-            string adapterName = adapter.Description1.Description;
+            var selection = GpuAdapterSelector.Select(adapters.Select(x => x.Candidate), AdapterName);
+            if (!selection.Succeeded)
+                throw new InvalidOperationException(selection.Error ?? GpuAdapterSelector.MissingGpuMessage);
+            var adapter = adapters[selection.Index].Adapter;
+            string adapterName = selection.Adapter!.Name;
             D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport,
                                     new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0 }, out ID3D11Device device, out ID3D11DeviceContext ctx).CheckError();
             K(device); K(ctx);
