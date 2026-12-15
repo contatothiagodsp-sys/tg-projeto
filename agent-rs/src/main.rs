@@ -8,6 +8,7 @@ mod overlay;
 mod tweaks;
 
 use std::ffi::c_void;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -97,7 +98,18 @@ fn acquire_single_instance() -> Option<HANDLE> {
     }
 }
 
-fn main() {
+/// Saída usada quando o serviço IPC não sobe; a interface separa essa falha de um início recusado.
+const AGENT_SERVICE_FAILURE_EXIT_CODE: u8 = 2;
+
+fn exit_code_for_serve(result: &std::io::Result<()>) -> u8 {
+    if result.is_ok() {
+        0
+    } else {
+        AGENT_SERVICE_FAILURE_EXIT_CODE
+    }
+}
+
+fn main() -> std::process::ExitCode {
     harden_process();
 
     let args: Vec<String> = std::env::args().collect();
@@ -127,13 +139,13 @@ fn main() {
     }
 
     if !is_valid_pipe_name(&pipe_name) {
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
 
     let _mutex_guard = if !custom_pipe {
         match acquire_single_instance() {
             Some(h) => Some(h),
-            None => return,
+            None => return std::process::ExitCode::SUCCESS,
         }
     } else {
         None
@@ -156,7 +168,14 @@ fn main() {
 
     // No pipe padrão, só o tHgOptimization.exe da mesma pasta manda no agente. O --pipe existe só para os testes, com um nome
     // próprio que o agente instalado nunca usa: lá a checagem fica de fora.
-    let _ = ipc::serve(&pipe_name, &state, !custom_pipe);
+    let serve_result = ipc::serve(&pipe_name, &state, !custom_pipe);
+    if let Err(err) = &serve_result {
+        state.shutdown.store(true, Ordering::SeqCst);
+        overlay::request_close(&state);
+        // Sem console no subsistema gráfico: o diagnóstico vai para stderr quando houver, e o código de saída avisa o pai.
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(stderr, "ThgAgent: falha no servico IPC: {err}");
+    }
     state.shutdown.store(true, Ordering::SeqCst);
 
     if let Some(h) = _mutex_guard {
@@ -164,6 +183,8 @@ fn main() {
             let _ = CloseHandle(h);
         }
     }
+
+    std::process::ExitCode::from(exit_code_for_serve(&serve_result))
 }
 
 fn spawn_parent_watch(pid: u32, state: Arc<AppState>) {
@@ -196,5 +217,15 @@ mod tests {
         assert!(!is_valid_pipe_name(r"a\b"));
         assert!(!is_valid_pipe_name("pipe name"));
         assert!(!is_valid_pipe_name(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn failed_serve_result_uses_service_failure_exit_code() {
+        let ok: std::io::Result<()> = Ok(());
+        let failed: std::io::Result<()> =
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "pipe negado"));
+        assert_eq!(exit_code_for_serve(&ok), 0);
+        assert_eq!(exit_code_for_serve(&failed), AGENT_SERVICE_FAILURE_EXIT_CODE);
+        assert_ne!(AGENT_SERVICE_FAILURE_EXIT_CODE, 0);
     }
 }

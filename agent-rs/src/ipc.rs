@@ -38,6 +38,14 @@ const PIPE_IO_TIMEOUT_MS: u32 = 3000;
 const REJECTED_CLIENT_DRAIN_MS: u32 = 200;
 /// Instâncias do pipe atendidas ao mesmo tempo (a UI faz no máximo umas poucas chamadas simultâneas).
 const PIPE_INSTANCES: u32 = 4;
+/// Capacidades anunciadas no status. Campo aditivo: clientes e agentes 3.2.1 continuam funcionando sem ele.
+pub const CAPABILITIES: &[&str] = &[
+    "overlay-hotkey-owner",
+    "overlay-metrics",
+    "game-boost",
+    "nvme-health",
+    "purge-ram",
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +67,7 @@ pub struct AgentStatusPayload {
     pub version: &'static str,
     /// Rodando como administrador (tarefa agendada)? Sem isso NVMe e limpeza de RAM não funcionam.
     pub elevated: bool,
+    pub capabilities: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -724,6 +733,7 @@ fn collect_status(state: &Arc<AppState>) -> AgentStatusPayload {
         avail_ram_mb: avail_mb,
         version: env!("CARGO_PKG_VERSION"),
         elevated: is_elevated(),
+        capabilities: CAPABILITIES.to_vec(),
     }
 }
 
@@ -819,6 +829,19 @@ mod tests {
         let status = parse_and_dispatch(br#"{"command":"status"}"#, &state).unwrap();
         assert!(status.ok);
         assert_eq!(status.status.unwrap().version, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn status_advertises_capabilities_additively() {
+        let state = AppState::new();
+        let status = parse_and_dispatch(br#"{"command":"status"}"#, &state).unwrap();
+        let payload = status.status.unwrap();
+        assert!(payload.capabilities.contains(&"overlay-hotkey-owner"));
+        assert_eq!(payload.capabilities, CAPABILITIES.to_vec());
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"capabilities\":["));
+        assert!(json.contains("\"version\":"));
+        assert!(json.contains("\"elevated\":"));
     }
 
     #[test]

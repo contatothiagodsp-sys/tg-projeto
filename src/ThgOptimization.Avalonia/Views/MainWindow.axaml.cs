@@ -604,8 +604,12 @@ public partial class MainWindow : Window
         {
             try
             {
-                if (!await AgentIpc.EnsureAgentRunningAsync(elevate: false, parentPid: Environment.ProcessId).ConfigureAwait(false))
+                var resultado = await AgentIpc.EnsureAgentRunningResultAsync(elevate: false, parentPid: Environment.ProcessId).ConfigureAwait(false);
+                if (resultado != AgentIpcOutcome.Ok)
+                {
+                    AppLog.Info("agente", $"ThgAgent indisponível ({AgentIpc.Code(resultado)}).");
                     return;
+                }
                 if (await AgentClient.GetStatusAsync().ConfigureAwait(false) is { Ok: true, Status: { } st })
                     AppLog.Info("agente", $"ThgAgent ativo (PID {st.Pid}, {st.PrivateMb} MB privados).");
             }

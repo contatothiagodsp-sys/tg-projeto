@@ -23,7 +23,12 @@ public sealed record AgentStatusPayload(
     long TotalRamMb,
     long AvailRamMb,
     string Version,
-    bool Elevated = false);
+    bool Elevated = false,
+    string[]? Capabilities = null)
+{
+    public bool Supports(string capability) =>
+        Capabilities is { Length: > 0 } && Array.IndexOf(Capabilities, capability) >= 0;
+}
 
 public sealed record AgentResponse(
     bool Ok,
@@ -31,6 +36,44 @@ public sealed record AgentResponse(
     AgentStatusPayload? Status = null,
     long FreedBytes = 0,
     string? Data = null);
+
+/// <summary>Resultado do IPC separado por categoria, para não confundir ausência, prazo, cancelamento e resposta inválida.</summary>
+internal enum AgentIpcOutcome
+{
+    Ok,
+    Unavailable,
+    Timeout,
+    Canceled,
+    InvalidResponse,
+    UntrustedServer,
+    RequestRejected,
+    LaunchFailed,
+    ServiceFailed,
+}
+
+internal sealed record AgentIpcResult(AgentIpcOutcome Outcome, AgentResponse? Response = null)
+{
+    public static AgentIpcResult Ok(AgentResponse response) => new(AgentIpcOutcome.Ok, response);
+    public static AgentIpcResult Fail(AgentIpcOutcome outcome) => new(outcome, null);
+}
+
+/// <summary>Contadores agregados por categoria; nenhuma falha esperada grava no disco a cada chamada.</summary>
+internal static class AgentIpcDiagnostics
+{
+    private static readonly long[] Counts = new long[Enum.GetValues<AgentIpcOutcome>().Length];
+
+    internal static void Record(AgentIpcOutcome outcome) => Interlocked.Increment(ref Counts[(int)outcome]);
+
+    internal static long Count(AgentIpcOutcome outcome) => Interlocked.Read(ref Counts[(int)outcome]);
+
+    internal static IReadOnlyDictionary<string, long> Snapshot()
+    {
+        var copy = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var outcome in Enum.GetValues<AgentIpcOutcome>())
+            copy[AgentIpc.Code(outcome)] = Count(outcome);
+        return copy;
+    }
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(AgentRequest))]
@@ -77,7 +120,28 @@ public static class AgentIpc
     public const string OverlayHotkeyOwnerCommand = "overlay-hotkey-owner";
     public const string OverlayHotkeyOwnerUi = "ui";
     public const string OverlayHotkeyOwnerAgent = "agent";
+    /// <summary>Capacidade anunciada no status aditivo pelos agentes que aceitam overlay-hotkey-owner.</summary>
+    public const string CapabilityOverlayHotkeyOwner = "overlay-hotkey-owner";
+    /// <summary>Código de saída do ThgAgent.exe quando o serviço IPC não sobe; a interface separa isso de falha de início.</summary>
+    public const int AgentServiceFailureExitCode = 2;
     internal const int MaxMessageBytes = 16 * 1024;
+
+    internal static string Code(AgentIpcOutcome outcome) => outcome switch
+    {
+        AgentIpcOutcome.Ok => "ok",
+        AgentIpcOutcome.Unavailable => "agente-ausente",
+        AgentIpcOutcome.Timeout => "prazo",
+        AgentIpcOutcome.Canceled => "cancelado",
+        AgentIpcOutcome.InvalidResponse => "resposta-invalida",
+        AgentIpcOutcome.UntrustedServer => "servidor-nao-confiavel",
+        AgentIpcOutcome.RequestRejected => "requisicao-rejeitada",
+        AgentIpcOutcome.LaunchFailed => "falha-inicio",
+        AgentIpcOutcome.ServiceFailed => "falha-servico",
+        _ => "desconhecido",
+    };
+
+    internal static AgentIpcOutcome ClassifyEarlyExit(int exitCode) =>
+        exitCode == AgentServiceFailureExitCode ? AgentIpcOutcome.ServiceFailed : AgentIpcOutcome.LaunchFailed;
 
     /// <summary>Testes: nada de iniciar, consultar ou comandar o agente real no pipe padrão de quem roda os testes.</summary>
     internal static bool OfflineForTests { get; set; }
@@ -155,87 +219,146 @@ public static class AgentIpc
         string pipeName = DefaultPipeName,
         bool elevate = true,
         int? parentPid = null,
+        CancellationToken ct = default) =>
+        await EnsureAgentRunningResultAsync(pipeName, elevate, parentPid, ct).ConfigureAwait(false) == AgentIpcOutcome.Ok;
+
+    /// <summary>Mesma rotina, devolvendo a categoria da falha para diagnóstico (ausência, prazo, cancelamento, início ou serviço).</summary>
+    internal static async Task<AgentIpcOutcome> EnsureAgentRunningResultAsync(
+        string pipeName = DefaultPipeName,
+        bool elevate = true,
+        int? parentPid = null,
         CancellationToken ct = default)
     {
-        if (!IsValidPipeName(pipeName) || (OfflineForTests && pipeName == DefaultPipeName)) return false;
-        if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true }) return true;
-        string? exe = FindAgentExe();
-        if (exe == null) return false;
-
-        // Primeiro a tarefa agendada do instalador: ela sobe o agente elevado (NVMe, limpeza de RAM) sem pedir UAC.
-        // Só serve se a tarefa aponta para o ThgAgent.exe desta instalação (uma cópia de desenvolvimento não usa a instalada).
-        if (pipeName == DefaultPipeName && await Task.Run(() => TryRunAgentTask(exe), ct).ConfigureAwait(false))
-        {
-            for (int i = 0; i < 20; i++)
-            {
-                await Task.Delay(200, ct).ConfigureAwait(false);
-                if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true })
-                {
-                    AppLog.Info("agent-ipc", "Agente iniciado pela tarefa agendada.");
-                    return true;
-                }
-            }
-            AppLog.Warn("agent-ipc", "A tarefa agendada rodou, mas o agente não respondeu em 4 s; iniciando direto.");
-        }
+        if (!IsValidPipeName(pipeName)) return AgentIpcOutcome.RequestRejected;
+        if (OfflineForTests && pipeName == DefaultPipeName) return AgentIpcOutcome.Unavailable;
 
         try
         {
-            VerifiedLaunch.Run(
-                exe,
-                (_, canonical) =>
+            var ping = await AgentClient.PingResultAsync(pipeName, ct).ConfigureAwait(false);
+            if (ping.Outcome == AgentIpcOutcome.Ok && ping.Response is { Ok: true }) return AgentIpcOutcome.Ok;
+            if (ping.Outcome == AgentIpcOutcome.Canceled) return AgentIpcOutcome.Canceled;
+            AgentIpcOutcome lastOutcome = ping.Outcome == AgentIpcOutcome.Ok ? AgentIpcOutcome.InvalidResponse : ping.Outcome;
+
+            string? exe = FindAgentExe();
+            if (exe == null)
+                return lastOutcome is AgentIpcOutcome.Timeout or AgentIpcOutcome.UntrustedServer ? lastOutcome : AgentIpcOutcome.Unavailable;
+
+            // Primeiro a tarefa agendada do instalador: ela sobe o agente elevado (NVMe, limpeza de RAM) sem pedir UAC.
+            // Só serve se a tarefa aponta para o ThgAgent.exe desta instalação (uma cópia de desenvolvimento não usa a instalada).
+            if (pipeName == DefaultPipeName && await Task.Run(() => TryRunAgentTask(exe), ct).ConfigureAwait(false))
+            {
+                for (int i = 0; i < 20; i++)
                 {
-                    var theirs = BinaryTrust.Inspect(canonical);
-                    if (Environment.ProcessPath is { Length: > 0 } selfPath)
-                        BinaryTrust.CheckSameSigner(BinaryTrust.Inspect(selfPath), theirs);
-                    else if (theirs.State == SignatureState.Invalid)
-                        throw new InvalidDataException($"Assinatura digital inválida em ThgAgent.exe (0x{theirs.Code:X8}).");
-                },
-                canonicalExe =>
-                {
-                    var psi = elevate
-                        ? new ProcessStartInfo(canonicalExe)
+                    await Task.Delay(200, ct).ConfigureAwait(false);
+                    var scheduled = await AgentClient.PingResultAsync(pipeName, ct).ConfigureAwait(false);
+                    if (scheduled.Outcome == AgentIpcOutcome.Ok && scheduled.Response is { Ok: true })
+                    {
+                        AppLog.Info("agent-ipc", "Agente iniciado pela tarefa agendada.");
+                        return AgentIpcOutcome.Ok;
+                    }
+                    if (scheduled.Outcome == AgentIpcOutcome.Canceled) return AgentIpcOutcome.Canceled;
+                    lastOutcome = scheduled.Outcome == AgentIpcOutcome.Ok ? AgentIpcOutcome.InvalidResponse : scheduled.Outcome;
+                }
+                AppLog.Warn("agent-ipc", "A tarefa agendada rodou, mas o agente não respondeu em 4 s; iniciando direto.");
+            }
+
+            Process? process;
+            try
+            {
+                process = VerifiedLaunch.Run<Process?>(
+                    exe,
+                    (_, canonical) =>
+                    {
+                        var theirs = BinaryTrust.Inspect(canonical);
+                        if (Environment.ProcessPath is { Length: > 0 } selfPath)
+                            BinaryTrust.CheckSameSigner(BinaryTrust.Inspect(selfPath), theirs);
+                        else if (theirs.State == SignatureState.Invalid)
+                            throw new InvalidDataException($"Assinatura digital inválida em ThgAgent.exe (0x{theirs.Code:X8}).");
+                    },
+                    canonicalExe =>
+                    {
+                        var psi = elevate
+                            ? new ProcessStartInfo(canonicalExe)
+                            {
+                                UseShellExecute = true,
+                                Verb = "runas",
+                                CreateNoWindow = true,
+                            }
+                            : new ProcessStartInfo(canonicalExe)
+                            {
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                WorkingDirectory = Path.GetDirectoryName(canonicalExe) ?? AppContext.BaseDirectory,
+                            };
+                        if (pipeName != DefaultPipeName)
                         {
-                            UseShellExecute = true,
-                            Verb = "runas",
-                            CreateNoWindow = true,
+                            psi.ArgumentList.Add("--pipe");
+                            psi.ArgumentList.Add(pipeName);
                         }
-                        : new ProcessStartInfo(canonicalExe)
+                        if (parentPid is > 4)
                         {
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            WorkingDirectory = Path.GetDirectoryName(canonicalExe) ?? AppContext.BaseDirectory,
-                        };
-                    if (pipeName != DefaultPipeName)
+                            psi.ArgumentList.Add("--parent-pid");
+                            psi.ArgumentList.Add(parentPid.Value.ToString(CultureInfo.InvariantCulture));
+                        }
+                        return Process.Start(psi);
+                    },
+                    deleteRefused: false);
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or InvalidDataException)
+            {
+                AppLog.Warn("agent-ipc", ex);
+                return AgentIpcOutcome.LaunchFailed;
+            }
+
+            try
+            {
+                for (int i = 0; i < 15; i++)
+                {
+                    if (process is { HasExited: true })
                     {
-                        psi.ArgumentList.Add("--pipe");
-                        psi.ArgumentList.Add(pipeName);
+                        AgentIpcOutcome exitOutcome = ClassifyEarlyExit(process.ExitCode);
+                        if (exitOutcome == AgentIpcOutcome.ServiceFailed)
+                            AppLog.Warn("agent-ipc", $"O ThgAgent encerrou com falha de serviço (código {process.ExitCode}).");
+                        return exitOutcome;
                     }
-                    if (parentPid is > 4)
-                    {
-                        psi.ArgumentList.Add("--parent-pid");
-                        psi.ArgumentList.Add(parentPid.Value.ToString(CultureInfo.InvariantCulture));
-                    }
-                    using var _ = Process.Start(psi);
-                    return true;
-                },
-                deleteRefused: false);
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                    var poll = await AgentClient.PingResultAsync(pipeName, ct).ConfigureAwait(false);
+                    if (poll.Outcome == AgentIpcOutcome.Ok && poll.Response is { Ok: true }) return AgentIpcOutcome.Ok;
+                    if (poll.Outcome == AgentIpcOutcome.Canceled) return AgentIpcOutcome.Canceled;
+                    lastOutcome = poll.Outcome == AgentIpcOutcome.Ok ? AgentIpcOutcome.InvalidResponse : poll.Outcome;
+                }
+            }
+            finally
+            {
+                process?.Dispose();
+            }
+
+            return lastOutcome switch
+            {
+                AgentIpcOutcome.Timeout => AgentIpcOutcome.Timeout,
+                AgentIpcOutcome.UntrustedServer => AgentIpcOutcome.UntrustedServer,
+                AgentIpcOutcome.InvalidResponse => AgentIpcOutcome.InvalidResponse,
+                _ => AgentIpcOutcome.Unavailable,
+            };
         }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            AppLog.Warn("agent-ipc", ex);
-            return false;
+            return AgentIpcOutcome.Canceled;
         }
-        for (int i = 0; i < 15; i++)
-        {
-            await Task.Delay(150, ct).ConfigureAwait(false);
-            if (await AgentClient.PingAsync(pipeName, ct).ConfigureAwait(false) is { Ok: true }) return true;
-        }
-        return false;
     }
 }
 
 public static class AgentClient
 {
+    private sealed class UntrustedAgentServerException : Exception { }
+
+    private static AgentIpcResult Recorded(AgentIpcOutcome outcome, AgentResponse? response = null)
+    {
+        var result = response is null ? AgentIpcResult.Fail(outcome) : new AgentIpcResult(outcome, response);
+        AgentIpcDiagnostics.Record(result.Outcome);
+        return result;
+    }
+
     public static Task<AgentResponse?> SendAsync(
         string command,
         string pipeName = AgentIpc.DefaultPipeName,
@@ -250,35 +373,130 @@ public static class AgentClient
         int timeoutMs = 1500,
         CancellationToken ct = default)
     {
-        if (!AgentIpc.IsValidPipeName(pipeName) || (AgentIpc.OfflineForTests && pipeName == AgentIpc.DefaultPipeName)) return null;
+        var result = await SendResultAsync(command, args, pipeName, timeoutMs, ct).ConfigureAwait(false);
+        return result.Response;
+    }
+
+    /// <summary>Envia pelo pipe e devolve o resultado discriminado; o conector falso dos testes substitui o NamedPipe.</summary>
+    internal static async Task<AgentIpcResult> SendResultAsync(
+        string command,
+        Dictionary<string, string>? args = null,
+        string pipeName = AgentIpc.DefaultPipeName,
+        int timeoutMs = 1500,
+        CancellationToken ct = default,
+        Func<string, CancellationToken, Task<Stream>>? connect = null)
+    {
+        if (!AgentIpc.IsValidPipeName(pipeName)) return Recorded(AgentIpcOutcome.RequestRejected);
+        if (AgentIpc.OfflineForTests && pipeName == AgentIpc.DefaultPipeName) return Recorded(AgentIpcOutcome.Unavailable);
+        if (ct.IsCancellationRequested) return Recorded(AgentIpcOutcome.Canceled);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(Math.Max(100, timeoutMs));
+
+        Stream stream;
         try
         {
-            // Identification: o servidor pode saber quem é o cliente, mas não agir em nome dele (sem personificação).
-            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(Math.Max(100, timeoutMs));
+            stream = await (connect ?? ConnectPipeAsync)(pipeName, cts.Token).ConfigureAwait(false);
+        }
+        catch (UntrustedAgentServerException)
+        {
+            return Recorded(AgentIpcOutcome.UntrustedServer);
+        }
+        catch (OperationCanceledException)
+        {
+            return Recorded(ClassifyTimeout(ct, pipeName, connect is null));
+        }
+        catch (TimeoutException)
+        {
+            return Recorded(ClassifyTimeout(ct, pipeName, connect is null));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Recorded(AgentIpcOutcome.Unavailable);
+        }
 
-            await client.ConnectAsync(cts.Token).ConfigureAwait(false);
+        await using (stream)
+        {
+            var result = await ExchangeCoreAsync(stream, command, args, cts.Token, ct).ConfigureAwait(false);
+            return Recorded(result.Outcome, result.Response);
+        }
+    }
+
+    private static AgentIpcOutcome ClassifyTimeout(CancellationToken externalCt, string pipeName, bool defaultConnector)
+    {
+        if (externalCt.IsCancellationRequested) return AgentIpcOutcome.Canceled;
+        if (defaultConnector && !IsPipePresent(pipeName)) return AgentIpcOutcome.Unavailable;
+        return AgentIpcOutcome.Timeout;
+    }
+
+    private static async Task<Stream> ConnectPipeAsync(string pipeName, CancellationToken ct)
+    {
+        // Identification: o servidor pode saber quem é o cliente, mas não agir em nome dele (sem personificação).
+        var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        try
+        {
+            await client.ConnectAsync(ct).ConfigureAwait(false);
             if (pipeName == AgentIpc.DefaultPipeName && !IsTrustedAgentServer(client))
             {
                 AppLog.Warn("agent-ipc", "O pipe do agente está em mãos de outro processo; requisição não enviada.");
-                return null;
+                throw new UntrustedAgentServerException();
             }
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
 
+    /// <summary>Troca uma requisição e uma resposta num stream qualquer, com prazo próprio.</summary>
+    internal static async Task<AgentIpcResult> ExchangeAsync(
+        Stream stream,
+        string command,
+        Dictionary<string, string>? args = null,
+        int timeoutMs = 1500,
+        CancellationToken ct = default)
+    {
+        if (ct.IsCancellationRequested) return Recorded(AgentIpcOutcome.Canceled);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(Math.Max(100, timeoutMs));
+        var result = await ExchangeCoreAsync(stream, command, args, cts.Token, ct).ConfigureAwait(false);
+        return Recorded(result.Outcome, result.Response);
+    }
+
+    private static async Task<AgentIpcResult> ExchangeCoreAsync(
+        Stream stream,
+        string command,
+        Dictionary<string, string>? args,
+        CancellationToken token,
+        CancellationToken externalCt)
+    {
+        try
+        {
             string reqJson = JsonSerializer.Serialize(new AgentRequest(command, args), AgentJsonContext.Default.AgentRequest);
             byte[] payload = Encoding.UTF8.GetBytes(reqJson + "\n");
-            if (payload.Length > AgentIpc.MaxMessageBytes) return null;
-            await client.WriteAsync(payload, cts.Token).ConfigureAwait(false);
-            await client.FlushAsync(cts.Token).ConfigureAwait(false);
+            if (payload.Length > AgentIpc.MaxMessageBytes) return AgentIpcResult.Fail(AgentIpcOutcome.RequestRejected);
+            await stream.WriteAsync(payload, token).ConfigureAwait(false);
+            await stream.FlushAsync(token).ConfigureAwait(false);
 
-            string? line = await AgentIpc.ReadBoundedLineAsync(client, AgentIpc.MaxMessageBytes, cts.Token).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(line)) return null;
+            string? line = await AgentIpc.ReadBoundedLineAsync(stream, AgentIpc.MaxMessageBytes, token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(line)) return AgentIpcResult.Fail(AgentIpcOutcome.InvalidResponse);
 
-            return JsonSerializer.Deserialize(line, AgentJsonContext.Default.AgentResponse);
+            var response = JsonSerializer.Deserialize(line, AgentJsonContext.Default.AgentResponse);
+            return response is null ? AgentIpcResult.Fail(AgentIpcOutcome.InvalidResponse) : AgentIpcResult.Ok(response);
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or OperationCanceledException or JsonException)
+        catch (OperationCanceledException)
         {
-            return null;
+            return AgentIpcResult.Fail(externalCt.IsCancellationRequested ? AgentIpcOutcome.Canceled : AgentIpcOutcome.Timeout);
+        }
+        catch (TimeoutException)
+        {
+            return AgentIpcResult.Fail(externalCt.IsCancellationRequested ? AgentIpcOutcome.Canceled : AgentIpcOutcome.Timeout);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return AgentIpcResult.Fail(AgentIpcOutcome.InvalidResponse);
         }
     }
 
@@ -331,6 +549,9 @@ public static class AgentClient
 
     public static Task<AgentResponse?> PingAsync(string pipeName = AgentIpc.DefaultPipeName, CancellationToken ct = default) =>
         SendAsync("ping", pipeName, 800, ct);
+
+    internal static Task<AgentIpcResult> PingResultAsync(string pipeName = AgentIpc.DefaultPipeName, CancellationToken ct = default) =>
+        SendResultAsync("ping", args: null, pipeName, 800, ct);
 
     public static Task<AgentResponse?> GetStatusAsync(string pipeName = AgentIpc.DefaultPipeName, CancellationToken ct = default) =>
         SendAsync("status", pipeName, 1500, ct);
