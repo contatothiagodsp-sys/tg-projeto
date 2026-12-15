@@ -10,12 +10,15 @@ internal sealed class FirstRunAssistant
     private readonly Func<string, string, string, string, Task<bool>> _ask;
     private readonly Action<string> _navigate;
     private readonly Action _save;
+    private readonly Func<bool, StartWithWindowsResult>? _setStartWithWindows;
 
-    public FirstRunAssistant(Func<string, string, string, string, Task<bool>> ask, Action<string> navigate, Action save)
+    public FirstRunAssistant(Func<string, string, string, string, Task<bool>> ask, Action<string> navigate, Action save,
+        Func<bool, StartWithWindowsResult>? setStartWithWindows = null)
     {
         _ask = ask;
         _navigate = navigate;
         _save = save;
+        _setStartWithWindows = setStartWithWindows;
     }
 
     public static bool ShouldRun(AppSettings s) => s.FirstRunPending && !s.AppOnboardingDone;
@@ -44,6 +47,20 @@ internal sealed class FirstRunAssistant
             s.CloseToTray = tray;
         });
         _save();
+
+        bool startWithWindows = await _ask("Iniciar com o Windows?",
+            "Se escolher sim, o tHg abre junto com o Windows, direto na bandeja. Você pode mudar isso depois em Configurações › Geral.",
+            "Sim, iniciar com o Windows", "Não, abrir só quando eu quiser");
+        if (startWithWindows && _setStartWithWindows is { } setStart)
+        {
+            try
+            {
+                var result = setStart(true);
+                if (!result.Ok && !string.IsNullOrEmpty(result.Message))
+                    Infrastructure.AppLog.Warn("inicializacao", result.Message);
+            }
+            catch (Exception ex) { Infrastructure.AppLog.Warn("inicializacao", ex); }
+        }
 
         bool measure = await _ask("Medir antes de mudar?",
             "Uma medição de cerca de um minuto agora mostra depois quanto cada ajuste ajudou. Se preferir, vá direto para a auditoria TURBO.",

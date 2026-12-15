@@ -18,6 +18,8 @@ public sealed class SelfTestUiTests
         Settings = settings,
         Monitor = monitor,
         Frames = frames,
+        StartWithWindowsBackend = new FakeStartWithWindowsBackend(),
+        AppExePath = @"C:\Program Files\tHg Optimization\tHgOptimization.exe",
         ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
         InfoAsync = (_, _) => Task.CompletedTask,
         Toast = (_, _) => { },

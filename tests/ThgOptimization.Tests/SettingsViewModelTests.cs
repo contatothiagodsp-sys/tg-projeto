@@ -33,6 +33,9 @@ public class SettingsViewModelTests
         public Func<HotkeyAction, uint, uint, string?> TryRebind = (_, _, _) => null;
         public int InspectVaultCalls;
         public int AgentStatusCalls;
+        public bool StartWithWindows;
+        public readonly List<bool> StartWithWindowsSet = new();
+        public Func<bool, StartWithWindowsResult> SetStartWithWindows = enabled => StartWithWindowsResult.Success(enabled);
 
         public SettingsViewModel Vm(string? version = "3.1.3") => new(new SettingsServices(
             () => Options,
@@ -56,7 +59,15 @@ public class SettingsViewModelTests
             a => ActiveHotkeys[a],
             a => Hotkeys[a] = GlobalHotkeys.Default(a),
             a => Hotkeys[a] = new(0, GlobalHotkeys.DisabledVk),
-            (a, mods, vk) => TryRebind(a, mods, vk)),
+            (a, mods, vk) => TryRebind(a, mods, vk),
+            () => StartWithWindows,
+            enabled =>
+            {
+                StartWithWindowsSet.Add(enabled);
+                var r = SetStartWithWindows(enabled);
+                StartWithWindows = r.Enabled;
+                return r;
+            }),
             version);
     }
 
@@ -308,6 +319,42 @@ public class SettingsViewModelTests
         await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, f.InspectVaultCalls);
         Assert.Equal(2, f.AgentStatusCalls);
+    }
+
+    [Fact]
+    public void Iniciar_com_Windows_le_o_estado_real_e_altera()
+    {
+        var f = new Fake { StartWithWindows = true };
+        var vm = f.Vm();
+        vm.LoadOptions();
+        Assert.True(vm.StartWithWindows);
+        Assert.False(vm.HasStartWithWindowsMessage);
+
+        vm.StartWithWindows = false;
+
+        Assert.Equal(new[] { false }, f.StartWithWindowsSet);
+        Assert.False(vm.StartWithWindows);
+        Assert.False(vm.HasStartWithWindowsMessage);
+    }
+
+    [Fact]
+    public void Iniciar_com_Windows_mostra_mensagem_quando_o_windows_recusa()
+    {
+        var f = new Fake
+        {
+            StartWithWindows = true,
+            SetStartWithWindows = _ => StartWithWindowsResult.Failure(true, StartWithWindows.LegacyTaskDeniedMessage),
+        };
+        var vm = f.Vm();
+        vm.LoadOptions();
+
+        vm.StartWithWindows = false;
+
+        Assert.Equal(new[] { false }, f.StartWithWindowsSet);
+        Assert.True(vm.StartWithWindows);
+        Assert.True(vm.HasStartWithWindowsMessage);
+        Assert.Contains("permissão", vm.StartWithWindowsMessage);
+        Assert.Contains("schtasks /Delete /TN \"tHg Optimization\" /F", vm.StartWithWindowsMessage);
     }
 
     [Fact]

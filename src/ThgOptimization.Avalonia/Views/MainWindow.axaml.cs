@@ -62,6 +62,7 @@ public partial class MainWindow : Window
     private bool _updateBusy;
     private UpdateOperationState _updateState;
     private TrayIcon? _tray;
+    private NativeMenuItem? _trayStartupItem;
     private ToastWindow? _toast;
     private OverlayWindow? _overlay;
     private bool _exiting;
@@ -84,6 +85,10 @@ public partial class MainWindow : Window
         : this(settings, monitor, desktop, null) { }
 
     public MainWindow(AppSettings settings, SensorMonitor monitor, IClassicDesktopStyleApplicationLifetime? desktop, IServiceProvider? services)
+        : this(settings, monitor, desktop, services, null) { }
+
+    public MainWindow(AppSettings settings, SensorMonitor monitor, IClassicDesktopStyleApplicationLifetime? desktop, IServiceProvider? services,
+        IStartWithWindowsBackend? startWithWindows)
     {
         _settings = settings;
         _monitor = monitor;
@@ -107,6 +112,9 @@ public partial class MainWindow : Window
             Monitor = monitor,
             Frames = _frames,
             Rgb = rgb,
+            StartWithWindowsBackend = startWithWindows ?? WindowsStartupBackend.Instance,
+            AppExePath = Environment.ProcessPath ?? "",
+            StartWithWindowsChanged = enabled => { if (_trayStartupItem != null) _trayStartupItem.IsChecked = enabled; },
             ConfirmAsync = confirm ?? ((title, msg, yes, no) => DialogWindow.ConfirmAsync(this, title, msg, yes, no)),
             InfoAsync = info ?? ((title, msg) => DialogWindow.InfoAsync(this, title, msg)),
             UpdateChannelChanged = InvalidateUpdateOffer,
@@ -168,7 +176,8 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    await new FirstRunAssistant((t, m, yes, no) => DialogWindow.ConfirmAsync(this, t, m, yes, no), NavigateTo, () => _settings.RequestSave()).RunAsync(_settings);
+                    await new FirstRunAssistant((t, m, yes, no) => DialogWindow.ConfirmAsync(this, t, m, yes, no), NavigateTo, () => _settings.RequestSave(),
+                        SetStartWithWindows).RunAsync(_settings);
                     if (PageHost.Content is ILazyPage lp) lp.OnActivated();
                 }
                 catch (Exception ex) { AppLog.Warn("primeira abertura", ex); }
@@ -683,6 +692,25 @@ public partial class MainWindow : Window
         _settings.RequestSave();
         if (PageHost.Content is SettingsPage sp) sp.OnActivated();
         return _settings.AlertsEnabled;
+    }
+
+    internal bool StartWithWindowsEnabled => StartWithWindows.IsEnabled(_ctx.StartWithWindowsBackend);
+
+    internal StartWithWindowsResult SetStartWithWindows(bool enabled) =>
+        StartWithWindows.SetEnabled(_ctx.StartWithWindowsBackend, enabled, _ctx.AppExePath);
+
+    internal void AttachTrayStartupItem(NativeMenuItem item)
+    {
+        _trayStartupItem = item;
+        item.IsChecked = StartWithWindowsEnabled;
+    }
+
+    internal StartWithWindowsResult ToggleStartWithWindowsFromTray()
+    {
+        var result = SetStartWithWindows(!StartWithWindowsEnabled);
+        if (_trayStartupItem != null) _trayStartupItem.IsChecked = result.Enabled;
+        if (PageHost.Content is SettingsPage sp) sp.OnActivated();
+        return result;
     }
 
     private readonly BackgroundAlerts _alerts = new();

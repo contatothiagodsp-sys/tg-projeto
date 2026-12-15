@@ -22,6 +22,12 @@ public sealed class AppSessionContext
     public required AppSettings Settings { get; init; }
     public required SensorMonitor Monitor { get; init; }
     public required FrameMonitor Frames { get; init; }
+    /// <summary>Acesso ao registro/tarefa de "Iniciar com o Windows"; os testes injetam um falso.</summary>
+    public IStartWithWindowsBackend StartWithWindowsBackend { get; init; } = WindowsStartupBackend.Instance;
+    /// <summary>Executável desta instalação, gravado no valor Run ao ligar "Iniciar com o Windows".</summary>
+    public string AppExePath { get; init; } = Environment.ProcessPath ?? "";
+    /// <summary>Avisa a bandeja quando a tela de Configurações muda "Iniciar com o Windows".</summary>
+    public Action<bool>? StartWithWindowsChanged { get; init; }
     public RgbEngine? Rgb { get; set; }
     /// <summary>Curvas de fan: vivem o app inteiro (seguem valendo com a janela na bandeja).</summary>
     public FanService? Fans { get; set; }

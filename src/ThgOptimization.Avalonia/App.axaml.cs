@@ -137,6 +137,17 @@ public partial class App : Application
             var alerts = new NativeMenuItem("Alertas em segundo plano") { ToggleType = MenuItemToggleType.CheckBox, IsChecked = main.AlertsEnabled };
             alerts.Click += (_, _) => alerts.IsChecked = main.ToggleAlertsFromTray();
             menu.Items.Add(alerts);
+
+            var startup = new NativeMenuItem("Iniciar com o Windows") { ToggleType = MenuItemToggleType.CheckBox };
+            main.AttachTrayStartupItem(startup);
+            startup.Click += (_, _) =>
+            {
+                var result = main.ToggleStartWithWindowsFromTray();
+                startup.IsChecked = result.Enabled;
+                if (!result.Ok && !string.IsNullOrEmpty(result.Message))
+                    main.ShowToast("Iniciar com o Windows", result.Message!);
+            };
+            menu.Items.Add(startup);
             menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(update);
             menu.Items.Add(exit);

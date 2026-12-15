@@ -31,7 +31,9 @@ public sealed record SettingsServices(
     Func<HotkeyAction, bool> HotkeyActive,
     Action<HotkeyAction> ResetHotkey,
     Action<HotkeyAction> DisableHotkey,
-    Func<HotkeyAction, uint, uint, string?> TryRebindHotkey);
+    Func<HotkeyAction, uint, uint, string?> TryRebindHotkey,
+    Func<bool> ReadStartWithWindows,
+    Func<bool, StartWithWindowsResult> SetStartWithWindows);
 
 /// <summary>Uma linha da seção de atalhos globais em Configurações.</summary>
 public sealed partial class HotkeyRow : ObservableObject
@@ -82,6 +84,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private DateTime _lastDiagnostics;
     private bool _diagnosticsRunning;
     private bool _agentRefreshRunning;
+    private bool _applyingStartWithWindows;
 
     public SettingsViewModel(SettingsServices services, string? appVersion = null, SelfTestViewModel? selfTest = null)
     {
@@ -122,6 +125,13 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _betaUpdates;
     [ObservableProperty] private bool _alertsEnabled;
     [ObservableProperty] private string _versionText = "";
+    [ObservableProperty] private bool _startWithWindows;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStartWithWindowsMessage))]
+    private string _startWithWindowsMessage = "";
+
+    public bool HasStartWithWindowsMessage => !string.IsNullOrEmpty(StartWithWindowsMessage);
 
     public void LoadOptions()
     {
@@ -133,6 +143,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             AutoCheckUpdates = o.AutoCheckUpdates;
             BetaUpdates = o.BetaUpdates;
             AlertsEnabled = o.AlertsEnabled;
+            StartWithWindows = _svc.ReadStartWithWindows();
+            StartWithWindowsMessage = "";
         }
         finally { _loading = false; }
     }
@@ -140,9 +152,25 @@ public sealed partial class SettingsViewModel : ObservableObject
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        if (_loading) return;
+        if (_loading || _applyingStartWithWindows) return;
         if (e.PropertyName is nameof(CloseToTray) or nameof(AutoCheckUpdates) or nameof(BetaUpdates) or nameof(AlertsEnabled))
+        {
             _svc.SaveOptions(new SettingsOptions(CloseToTray, AutoCheckUpdates, BetaUpdates, AlertsEnabled));
+            return;
+        }
+        if (e.PropertyName == nameof(StartWithWindows))
+        {
+            _applyingStartWithWindows = true;
+            try
+            {
+                var result = _svc.SetStartWithWindows(StartWithWindows);
+                StartWithWindows = result.Enabled;
+                StartWithWindowsMessage = result.Ok
+                    ? ""
+                    : result.Message ?? "Não foi possível alterar a opção \"Iniciar com o Windows\".";
+            }
+            finally { _applyingStartWithWindows = false; }
+        }
     }
 
     [RelayCommand]

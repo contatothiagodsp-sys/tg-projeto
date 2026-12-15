@@ -114,18 +114,38 @@ public class Fase4bTests
     {
         var s = new AppSettings { FirstRunPending = true };
         Assert.True(FirstRunAssistant.ShouldRun(s));
-        var answers = new Queue<bool>(new[] { true, false, true, true });
+        var answers = new Queue<bool>(new[] { true, false, true, false, true });
         var titles = new List<string>();
+        var startWithWindows = new List<bool>();
         string? went = null;
         int saves = 0;
-        var fr = new FirstRunAssistant((t, _, _, _) => { titles.Add(t); return Task.FromResult(answers.Dequeue()); }, a => went = a, () => saves++);
+        var fr = new FirstRunAssistant((t, _, _, _) => { titles.Add(t); return Task.FromResult(answers.Dequeue()); }, a => went = a, () => saves++,
+            enabled => { startWithWindows.Add(enabled); return StartWithWindowsResult.Success(enabled); });
         await fr.RunAsync(s);
-        Assert.Equal(4, titles.Count);
+        Assert.Equal(5, titles.Count);
+        Assert.Contains("Iniciar com o Windows?", titles);
+        Assert.Empty(startWithWindows);   // padrão não: recusar não grava nada
         Assert.False(s.AlertsEnabled);
         Assert.True(s.CloseToTray);
         Assert.Equal("Bench", went);
         Assert.False(FirstRunAssistant.ShouldRun(s));
         Assert.True(saves >= 1);
+    }
+
+    [Fact]
+    public async Task Primeira_abertura_com_sim_grava_iniciar_com_windows_com_tray()
+    {
+        var s = new AppSettings { FirstRunPending = true };
+        var answers = new Queue<bool>(new[] { true, true, true, true, false });
+        var backend = new FakeStartWithWindowsBackend();
+        const string exe = @"C:\Program Files\tHg Optimization\tHgOptimization.exe";
+        var fr = new FirstRunAssistant((_, _, _, _) => Task.FromResult(answers.Dequeue()), _ => { }, () => { },
+            enabled => StartWithWindows.SetEnabled(backend, enabled, exe));
+
+        await fr.RunAsync(s);
+
+        Assert.Equal($"\"{exe}\" --tray", backend.Value);
+        Assert.Equal("tHg Optimization", backend.WrittenName);
     }
 
     [Fact]

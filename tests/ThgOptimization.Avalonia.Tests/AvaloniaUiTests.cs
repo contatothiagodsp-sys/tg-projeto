@@ -219,11 +219,19 @@ public sealed class AvaloniaUiTests
         }
     }
 
-    private static AppSessionContext CreateContext(AppSettings settings, SensorMonitor monitor, FrameMonitor frames) => new()
+    private const string TestAppExe = @"C:\Program Files\tHg Optimization\tHgOptimization.exe";
+
+    private static AppSessionContext CreateContext(
+        AppSettings settings,
+        SensorMonitor monitor,
+        FrameMonitor frames,
+        IStartWithWindowsBackend? startWithWindows = null) => new()
     {
         Settings = settings,
         Monitor = monitor,
         Frames = frames,
+        StartWithWindowsBackend = startWithWindows ?? new FakeStartWithWindowsBackend(),
+        AppExePath = TestAppExe,
         ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
         InfoAsync = (_, _) => Task.CompletedTask,
         Toast = (_, _) => { },
@@ -901,7 +909,8 @@ public sealed class AvaloniaUiTests
     {
         var app = Assert.IsType<App>(Application.Current);
         using var monitor = new SensorMonitor();
-        var win = new MainWindow(new AppSettings(), monitor, null);
+        var backend = new FakeStartWithWindowsBackend { TaskExists = true };
+        var win = new MainWindow(new AppSettings(), monitor, null, null, backend);
         try
         {
             app.InitTrayIcon(win);
@@ -912,6 +921,16 @@ public sealed class AvaloniaUiTests
             Assert.Equal("tHg Optimization", tray.ToolTipText);
             Assert.NotNull(tray.Icon);
             Assert.NotNull(tray.Menu);
+
+            var startup = tray.Menu!.Items.OfType<NativeMenuItem>().Single(i => Equals(i.Header, "Iniciar com o Windows"));
+            Assert.Equal(MenuItemToggleType.CheckBox, startup.ToggleType);
+            Assert.True(startup.IsChecked);   // lido do estado real (falso injetado)
+
+            var toggled = win.ToggleStartWithWindowsFromTray();
+            Assert.True(toggled.Ok);
+            Assert.False(toggled.Enabled);
+            Assert.Equal(1, backend.DeleteTaskCalls);
+            Assert.False(win.StartWithWindowsEnabled);
         }
         finally
         {
@@ -938,6 +957,8 @@ public sealed class AvaloniaUiTests
         var ctx = CreateContext(new AppSettings(), monitor, frames);
         var page = new SettingsPage(ctx);
         var saved = new List<SettingsOptions>();
+        bool startWithWindows = false;
+        var startWithWindowsSet = new List<bool>();
         var vm = new SettingsViewModel(new SettingsServices(
             () => new SettingsOptions(true, true, false, true),
             o => saved.Add(o),
@@ -960,7 +981,14 @@ public sealed class AvaloniaUiTests
             _ => true,
             _ => { },
             _ => { },
-            (_, _, _) => null),
+            (_, _, _) => null,
+            () => startWithWindows,
+            enabled =>
+            {
+                startWithWindowsSet.Add(enabled);
+                startWithWindows = enabled;
+                return StartWithWindowsResult.Success(enabled);
+            }),
             "3.1.3");
         vm.LoadAll();
         page.DataContext = vm;
@@ -974,6 +1002,56 @@ public sealed class AvaloniaUiTests
         Dispatcher.UIThread.RunJobs();
         Assert.Single(saved);
         Assert.True(saved[0].BetaUpdates);
+
+        var chkStart = page.FindControl<ToggleSwitch>("ChkStartWithWindows")!;
+        Assert.False(chkStart.IsChecked);
+        Assert.False(page.FindControl<TextBlock>("TxtStartWithWindowsMessage")!.IsVisible);
+        chkStart.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(new[] { true }, startWithWindowsSet);
+        Assert.True(chkStart.IsChecked);
+        Assert.Contains("Iniciar com o Windows", page.FindControl<TextBlock>("ChkStartWithWindowsLabel")!.Text);
+    }
+
+    [AvaloniaFact]
+    public void SettingsPage_start_with_windows_reads_real_backend_and_shows_permission_message()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var backend = new FakeStartWithWindowsBackend { TaskExists = true, DeleteTaskResult = false };
+        var ctx = CreateContext(new AppSettings(), monitor, frames, backend);
+        var page = new SettingsPage(ctx);
+        var chk = page.FindControl<ToggleSwitch>("ChkStartWithWindows")!;
+        Assert.True(chk.IsChecked);   // tarefa antiga existente aparece ligada
+
+        chk.IsChecked = false;        // tenta desligar; o Windows nega apagar a tarefa
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(1, backend.DeleteTaskCalls);
+        Assert.True(chk.IsChecked);
+        var msg = page.FindControl<TextBlock>("TxtStartWithWindowsMessage")!;
+        Assert.True(msg.IsVisible);
+        Assert.Contains("permissão", msg.Text);
+        Assert.Contains("schtasks /Delete /TN \"tHg Optimization\" /F", msg.Text);
+    }
+
+    [AvaloniaFact]
+    public void SettingsPage_start_with_windows_writes_run_value_with_tray()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var backend = new FakeStartWithWindowsBackend();
+        var ctx = CreateContext(new AppSettings(), monitor, frames, backend);
+        var page = new SettingsPage(ctx);
+        var chk = page.FindControl<ToggleSwitch>("ChkStartWithWindows")!;
+        Assert.False(chk.IsChecked);
+
+        chk.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal("tHg Optimization", backend.WrittenName);
+        Assert.Equal($"\"{TestAppExe}\" --tray", backend.Value);
+        Assert.False(page.FindControl<TextBlock>("TxtStartWithWindowsMessage")!.IsVisible);
     }
 
     [AvaloniaFact]

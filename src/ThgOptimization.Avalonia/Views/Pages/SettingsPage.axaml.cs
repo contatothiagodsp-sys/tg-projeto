@@ -101,7 +101,14 @@ public partial class SettingsPage : UserControl, ILazyPage
         HotkeyActive: ctx.HotkeyActive,
         ResetHotkey: ctx.ResetHotkey,
         DisableHotkey: ctx.DisableHotkey,
-        TryRebindHotkey: ctx.TryRebindHotkey);
+        TryRebindHotkey: ctx.TryRebindHotkey,
+        ReadStartWithWindows: () => StartWithWindows.IsEnabled(ctx.StartWithWindowsBackend),
+        SetStartWithWindows: enabled =>
+        {
+            var result = StartWithWindows.SetEnabled(ctx.StartWithWindowsBackend, enabled, ctx.AppExePath);
+            ctx.StartWithWindowsChanged?.Invoke(result.Enabled);
+            return result;
+        });
 
     public void OnActivated() => Settings?.LoadAll(includeHotkeys: _capturing == null);
 
