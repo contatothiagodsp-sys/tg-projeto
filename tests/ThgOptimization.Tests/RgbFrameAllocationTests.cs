@@ -2,6 +2,11 @@ using System.Collections.Concurrent;
 
 namespace ThgOptimization.Tests;
 
+/// <summary>A medição de alocação é do processo inteiro: este teste roda sem os outros em paralelo.</summary>
+[CollectionDefinition("Alocação RGB", DisableParallelization = true)]
+public class RgbAllocationCollection { }
+
+[Collection("Alocação RGB")]
 public class RgbFrameAllocationTests
 {
     private sealed class FastBackend : ILightBackend
