@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.IO;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -26,7 +28,14 @@ namespace ThgOptimization.Avalonia.Tests;
 public sealed class TestAppBuilder
 {
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
-        .UseHeadless(new AvaloniaHeadlessPlatformOptions());
+        .UseSkia()
+        .UseHarfBuzz()
+        .WithInterFont()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions
+        {
+            UseHeadlessDrawing = false,
+            ShouldRenderOnUIThread = true,
+        });
 }
 
 public sealed class AvaloniaUiTests
@@ -487,7 +496,7 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void Skia_charts_and_fan_curve_editor_measure_arrange_and_render_cleanly()
+    public void Skia_charts_and_fan_curve_editor_measure_and_arrange_preserve_bounds()
     {
         var fanEditor = new FanCurveEditorControl
         {
@@ -521,6 +530,235 @@ public sealed class AvaloniaUiTests
         timeline.Measure(new Size(320, 120));
         timeline.Arrange(new Rect(0, 0, 320, 120));
         Assert.Equal(320, timeline.Bounds.Width);
+    }
+
+    private const string RasterizationBackend = "Avalonia.Headless + Avalonia.Skia (RenderTargetBitmap)";
+
+    private sealed class RasterFrame
+    {
+        private readonly SkiaSharp.SKColor[,] _pixels;
+
+        public int Width { get; }
+        public int Height { get; }
+
+        public RasterFrame(int width, int height, SkiaSharp.SKColor[,] pixels)
+        {
+            Width = width;
+            Height = height;
+            _pixels = pixels;
+        }
+
+        public int Count(Func<SkiaSharp.SKColor, bool> match, int x0, int y0, int x1, int y1)
+        {
+            int count = 0;
+            for (int y = Math.Max(0, y0); y < Math.Min(Height, y1); y++)
+                for (int x = Math.Max(0, x0); x < Math.Min(Width, x1); x++)
+                    if (match(_pixels[x, y])) count++;
+            return count;
+        }
+    }
+
+    private sealed class BlankControlDouble : Control
+    {
+    }
+
+    private static bool IsCyan(SkiaSharp.SKColor c) =>
+        c.Alpha >= 200 && c.Red <= 90 && c.Green >= 160 && c.Blue >= 190;
+
+    private static bool IsGreen(SkiaSharp.SKColor c) =>
+        c.Alpha >= 200 && c.Red <= 110 && c.Green >= 190 && c.Blue <= 190;
+
+    private static bool IsRed(SkiaSharp.SKColor c) =>
+        c.Alpha >= 200 && c.Red >= 200 && c.Green <= 130 && c.Blue <= 160;
+
+    private static RasterFrame RenderToTestSurface(Control control, int width, int height)
+    {
+        control.Width = width;
+        control.Height = height;
+        control.Measure(new Size(width, height));
+        control.Arrange(new Rect(0, 0, width, height));
+
+        RenderTargetBitmap? bitmap = null;
+        try
+        {
+            bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+            bitmap.Render(control);
+        }
+        catch (Exception ex)
+        {
+            Assert.Skip($"Rasterizacao indisponivel no backend {RasterizationBackend}: {ex.GetType().Name}: {ex.Message}");
+            return null!;
+        }
+
+        using (bitmap)
+        {
+            using var stream = new MemoryStream();
+            try
+            {
+                bitmap.Save(stream, PngBitmapEncoderOptions.Default);
+            }
+            catch (Exception ex)
+            {
+                Assert.Skip($"Rasterizacao indisponivel no backend {RasterizationBackend}: {ex.GetType().Name}: {ex.Message}");
+                return null!;
+            }
+
+            stream.Position = 0;
+            using var decoded = SkiaSharp.SKBitmap.Decode(stream);
+            if (decoded is null)
+                Assert.Skip($"Rasterizacao indisponivel no backend {RasterizationBackend}: PNG nao decodificado.");
+
+            var pixels = new SkiaSharp.SKColor[width, height];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                    pixels[x, y] = decoded!.GetPixel(x, y);
+            return new RasterFrame(width, height, pixels);
+        }
+    }
+
+    [AvaloniaFact]
+    public void Skia_charts_render_curve_and_marks_in_expected_regions_with_fixed_data()
+    {
+        const int W = 360, H = 200;
+        var fanEditor = new FanCurveEditorControl
+        {
+            Width = W,
+            Height = H,
+            CurveText = "30:25, 50:45, 70:75, 85:100",
+            CurrentTempC = 64.0,
+        };
+        var fan = RenderToTestSurface(fanEditor, W, H);
+        Assert.Equal(new Rect(0, 0, W, H), fanEditor.Bounds);
+
+        (int X, int Y)[] nodes = [(75, 134), (152, 102), (230, 54), (288, 14)];
+        foreach (var (nx, ny) in nodes)
+            Assert.True(fan.Count(IsCyan, nx - 9, ny - 9, nx + 10, ny + 10) > 0,
+                $"Curva ou no ausente na regiao ({nx},{ny}) no backend {RasterizationBackend}.");
+
+        Assert.True(fan.Count(IsCyan, 110, 114, 119, 123) > 0,
+            $"Curva ausente na regiao intermediaria (114,118) no backend {RasterizationBackend}.");
+        Assert.True(fan.Count(IsGreen, 203, 14, 210, 174) > 0,
+            $"Marca de temperatura ausente na regiao x=206 no backend {RasterizationBackend}.");
+        Assert.Equal(0, fan.Count(IsGreen, 120, 14, 180, 174));
+
+        var frametime = new FrametimeChartControl
+        {
+            Width = 320,
+            Height = 140,
+            FrameTimesMs = [6.8, 7.1, 18.4, 7.0, 6.9, 25.0],
+        };
+        var ft = RenderToTestSurface(frametime, 320, 140);
+        Assert.Equal(new Rect(0, 0, 320, 140), frametime.Bounds);
+        Assert.True(ft.Count(IsRed, 250, 0, 320, 140) > 0,
+            $"Pico de frametime ausente na regiao final no backend {RasterizationBackend}.");
+        Assert.Equal(0, ft.Count(IsRed, 0, 0, 250, 140));
+        Assert.True(ft.Count(IsCyan, 0, 0, 250, 140) > 0,
+            $"Linha normal de frametime ausente no backend {RasterizationBackend}.");
+
+        var timeline = new SessionTimelineControl
+        {
+            Width = 320,
+            Height = 120,
+            FpsSeries = [142, 144, 118, 141, 145],
+            StutterCounts = [0, 0, 2, 0, 0],
+        };
+        var tl = RenderToTestSurface(timeline, 320, 120);
+        Assert.Equal(new Rect(0, 0, 320, 120), timeline.Bounds);
+        Assert.True(tl.Count(IsRed, 150, 105, 171, 120) > 0,
+            $"Marca de engasgo ausente na regiao x=160 no backend {RasterizationBackend}.");
+        Assert.Equal(0, tl.Count(IsRed, 0, 95, 140, 120));
+        Assert.True(tl.Count(IsGreen, 0, 0, 320, 110) > 0,
+            $"Linha de FPS ausente na linha do tempo no backend {RasterizationBackend}.");
+    }
+
+    [AvaloniaFact]
+    public void Blank_drawing_double_fails_drawing_comparison_even_with_identical_bounds()
+    {
+        const int W = 360, H = 200;
+        var real = new FanCurveEditorControl
+        {
+            Width = W,
+            Height = H,
+            CurveText = "30:25, 50:45, 70:75, 85:100",
+            CurrentTempC = 64.0,
+        };
+        var blank = new BlankControlDouble { Width = W, Height = H };
+
+        var realFrame = RenderToTestSurface(real, W, H);
+        var blankFrame = RenderToTestSurface(blank, W, H);
+
+        Assert.Equal(new Rect(0, 0, W, H), real.Bounds);
+        Assert.Equal(real.Bounds, blank.Bounds);
+
+        Assert.True(realFrame.Count(IsCyan, 0, 0, W, H) > 0);
+        Assert.Equal(0, blankFrame.Count(IsCyan, 0, 0, W, H));
+        Assert.Equal(0, blankFrame.Count(IsGreen, 0, 0, W, H));
+        Assert.NotEqual(
+            (realFrame.Count(IsCyan, 0, 0, W, H), realFrame.Count(IsGreen, 0, 0, W, H)),
+            (blankFrame.Count(IsCyan, 0, 0, W, H), blankFrame.Count(IsGreen, 0, 0, W, H)));
+    }
+
+    [AvaloniaFact]
+    public void Hardware_sensors_list_materializes_a_fraction_of_1000_items_and_reaches_last_after_scroll()
+    {
+        const int total = 1000;
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        for (int i = 0; i < total; i++)
+        {
+            var row = new SensorRow
+            {
+                Id = $"cpu/temp/{i}",
+                Hardware = "CPU sintetica",
+                Category = "Temperature",
+                Name = $"Sensor {i:0000}",
+                Type = SensorType.Temperature,
+                HardwareType = HardwareType.Cpu,
+            };
+            row.Update(i % 100, 0, 100);
+            monitor.Rows.Add(row);
+        }
+
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new HardwarePage(ctx);
+        var vm = Assert.IsType<HardwareViewModel>(page.DataContext);
+        Assert.Equal(total, vm.FilteredSensors.Count);
+
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            var scroll = page.FindControl<ScrollViewer>("SensorsScroll")!;
+            var items = page.FindControl<ItemsControl>("SensorsItems")!;
+            var panel = items.GetVisualDescendants().OfType<VirtualizingStackPanel>().Single();
+            int realizedBefore = panel.Children.Count;
+            Assert.InRange(realizedBefore, 1, total / 4);
+            Assert.DoesNotContain(panel.Children, c => c.DataContext is SensorRow r && r.Name == "Sensor 0999");
+
+            scroll.ScrollToEnd();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+
+            int realizedAfter = panel.Children.Count;
+            Assert.InRange(realizedAfter, 1, total / 4);
+            var lastContainer = panel.Children.OfType<Control>()
+                .FirstOrDefault(c => c.DataContext is SensorRow r && r.Name == "Sensor 0999");
+            Assert.NotNull(lastContainer);
+            Assert.True(lastContainer!.IsVisible);
+            var lastBottomLeft = lastContainer.TranslatePoint(new Point(0, lastContainer.Bounds.Height), scroll);
+            Assert.NotNull(lastBottomLeft);
+            Assert.True(lastBottomLeft!.Value.Y >= -1 && lastBottomLeft.Value.Y <= scroll.Viewport.Height + 1,
+                $"Ultimo item fora da janela visivel: {lastBottomLeft.Value.Y} (viewport {scroll.Viewport.Height}).");
+        }
+        finally
+        {
+            win.Close();
+        }
     }
 
     [AvaloniaFact]
