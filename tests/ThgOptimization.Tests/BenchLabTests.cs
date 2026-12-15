@@ -93,7 +93,11 @@ public class BenchLabFlowTests
     }
 
     private static BenchmarkSession Session(string experiment = "e", string slot = "A") =>
-        new("cs2", slot, new DateTime(2026, 11, 3, 20, 0, 0), 140, 90, 70, 11, 0.3, 7, 8000, 60, "x.csv") { ExperimentId = experiment, Slot = slot, P999Ms = 18 };
+        new("cs2", slot, new DateTime(2026, 11, 3, 20, 0, 0), 140, 90, 70, 11, 0.3, 7, 8000, 60, "x.csv")
+        {
+            ExperimentId = experiment, Slot = slot, P999Ms = 18,
+            PercentileRuleVersion = FrameStatistics.CurrentPercentileRuleVersion,
+        };
 
     [Fact]
     public void Sessions_are_capped_keeping_the_newest()
@@ -144,9 +148,12 @@ public class BenchLabFlowTests
 
         Assert.Equal(3, back.BenchLabSessions.Count);
         Assert.Equal(("e", "A", 18.0), (back.BenchLabSessions[0].ExperimentId, back.BenchLabSessions[0].Slot, back.BenchLabSessions[0].P999Ms));
+        Assert.Equal(FrameStatistics.CurrentPercentileRuleVersion, back.BenchLabSessions[0].PercentileRuleVersion);
         var c = Assert.Single(back.AbComparisons);
         Assert.Equal(s.AbComparisons[0].Verdict, c.Verdict);
         Assert.Equal((AbVerdictKind.Improvement, AbTestMethod.StudentT, 3, "r.html"), (c.Kind, c.Method, c.CapturesB, c.ReportPath));
+        Assert.Equal(FrameStatistics.CurrentPercentileRuleVersion, c.PercentileRuleVersion);
+        Assert.False(c.UsesPreviousPercentileRule);
         Assert.NotNull(c.PValue);
         Assert.Equal(s.BenchLabTweakRun, back.BenchLabTweakRun);
     }
@@ -184,5 +191,15 @@ public class BenchLabFlowTests
         Assert.Equal(9.5, s.MedianFrameTimeMs);
         Assert.Equal(20, s.P999Ms);
         Assert.Equal(("XMP", "exp", "B", "x.csv"), (s.ConfigLabel, s.ExperimentId, s.Slot, s.CsvPath));
+        Assert.Equal(FrameStatistics.CurrentPercentileRuleVersion, s.PercentileRuleVersion);
+    }
+
+    [Fact]
+    public void Sessao_gravada_sem_versao_da_regra_carrega_como_anterior()
+    {
+        var old = System.Text.Json.JsonSerializer.Deserialize<BenchmarkSession>(
+            "{\"Game\":\"cs2\",\"ConfigLabel\":\"A\",\"CapturedAt\":\"2026-11-03T20:00:00\",\"AvgFps\":100,\"Low1Fps\":80," +
+            "\"Low01Fps\":60,\"P99Ms\":12,\"StutterPct\":0.1,\"MedianFrameTimeMs\":10,\"Frames\":100,\"DurationSeconds\":60,\"CsvPath\":null}")!;
+        Assert.True(old.UsesPreviousPercentileRule);
     }
 }

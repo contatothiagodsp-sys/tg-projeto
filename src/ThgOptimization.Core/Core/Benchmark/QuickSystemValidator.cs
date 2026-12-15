@@ -16,7 +16,12 @@ public sealed record QuickValidationSnapshot(
     double TimerResMs,
     int? TweaksActive,
     int? TweaksTotal,
-    int? TurboScore);
+    int? TurboScore)
+{
+    /// <summary>Regra de percentil do jitter p99: 0 = anterior (sem campo gravado); 1 = PresentMon.</summary>
+    public int PercentileRuleVersion { get; init; } = FrameStatistics.PreviousPercentileRuleVersion;
+    public bool UsesPreviousPercentileRule => PercentileRuleVersion < FrameStatistics.CurrentPercentileRuleVersion;
+}
 
 public enum QuickValidationMetricKind
 {
@@ -85,7 +90,10 @@ public static class QuickSystemValidator
             TimerResMs: Math.Round(timerResMs, 2),
             TweaksActive: tweaksActive,
             TweaksTotal: tweaksTotal,
-            TurboScore: turboScore);
+            TurboScore: turboScore)
+        {
+            PercentileRuleVersion = FrameStatistics.CurrentPercentileRuleVersion,
+        };
     }
 
     /// <summary>Compara duas medições aplicando bandas mortas realistas para separar ganho real de ruído.</summary>
@@ -209,9 +217,11 @@ public static class QuickSystemValidator
         }
         if (count == 0) return 0;
         Array.Sort(samples, 0, count);
-        int p99Idx = Math.Clamp((int)Math.Ceiling(count * 0.99) - 1, 0, count - 1);
-        return samples[p99Idx];
+        return P99FromSorted(samples.AsSpan(0, count));
     }
+
+    /// <summary>P99 sobre amostras já ordenadas, pela regra compartilhada de percentil do Core. Lista vazia devolve 0.</summary>
+    internal static double P99FromSorted(ReadOnlySpan<double> sorted) => FrameStatistics.Percentile(sorted, 0.99);
 
     private static double MeasureCpuResponse(CancellationToken ct)
     {

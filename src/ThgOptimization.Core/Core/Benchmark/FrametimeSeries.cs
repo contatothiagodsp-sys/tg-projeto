@@ -80,7 +80,7 @@ public static class AbTable
         return new[]
         {
             Row("FPS médio", s => s.AvgFps, "0.0", "", true),
-            Row("1% low", s => s.Low1Fps, "0.0", "", true),
+            Row(r.UsesPreviousPercentileRule ? "1% low (regra anterior)" : "1% low", s => s.Low1Fps, "0.0", "", true),
             Row("0,1% low", s => s.Low01Fps, "0.0", "", true),
             Row("Engasgos", s => s.StutterPct, "0.00", "%", false),
             Row("P99", s => s.P99Ms, "0.0", " ms", false),

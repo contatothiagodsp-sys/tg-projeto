@@ -16,7 +16,17 @@ public sealed record FrameStatistics(int Frames, double Seconds, double AvgFps, 
     /// <summary>Engasgo: mais que 2,5 × a mediana e mais de 25 ms. É o critério que as sessões salvas já usam.</summary>
     public const double StutterMedianFactor = 2.5, StutterMinMs = 25;
 
-    /// <summary>Posto mais próximo sobre um vetor já ordenado.</summary>
+    /// <summary>Versão atual da regra de percentil, a do PresentMon (posto mais próximo).</summary>
+    public const int CurrentPercentileRuleVersion = 1;
+
+    /// <summary>Medições antigas, feitas com a regra anterior do 1% low (índice n × 0,99 truncado), sem versão gravada.</summary>
+    public const int PreviousPercentileRuleVersion = 0;
+
+    /// <summary>
+    /// Percentil por posto mais próximo, a mesma regra do PresentMon: o menor valor com pelo menos p × 100% dos valores
+    /// abaixo ou iguais, ou seja, o índice <c>teto(n × p) − 1</c> sobre o vetor já ordenado em ordem crescente.
+    /// Lista vazia devolve 0.
+    /// </summary>
     public static double Percentile(ReadOnlySpan<double> sorted, double p) =>
         sorted.Length == 0 ? 0 : sorted[Math.Clamp((int)Math.Ceiling(sorted.Length * p) - 1, 0, sorted.Length - 1)];
 

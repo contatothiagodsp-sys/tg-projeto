@@ -30,6 +30,8 @@ public static class FrameTimeStatistics
         var candidateLow1 = candidateSessions.Select(s => s.Low1Fps).ToArray();
         var baselineP99 = baselineSessions.Select(s => s.P99Ms).ToArray();
         var candidateP99 = candidateSessions.Select(s => s.P99Ms).ToArray();
+        int baselineRule = baselineSessions.Min(s => s.PercentileRuleVersion);
+        int candidateRule = candidateSessions.Min(s => s.PercentileRuleVersion);
 
         var method = ChooseMethod(baselineFps.Length, candidateFps.Length);
         double? p = method switch
@@ -67,6 +69,8 @@ public static class FrameTimeStatistics
             P99CiLow = p99Ci?.Low,
             P99CiHigh = p99Ci?.High,
             NoiseFloorPct = double.IsNaN(noise) ? null : noise,
+            PercentileRuleVersion = Math.Min(baselineRule, candidateRule),
+            MixedPercentileRule = baselineRule != candidateRule,
         };
     }
 
@@ -107,6 +111,7 @@ public static class FrameTimeStatistics
             P999Ms = Median(s.Select(x => x.P999Ms)),
             ExperimentId = latest.ExperimentId,
             Slot = latest.Slot,
+            PercentileRuleVersion = s.Min(x => x.PercentileRuleVersion),
         };
     }
 

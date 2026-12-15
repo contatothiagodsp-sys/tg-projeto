@@ -1,5 +1,14 @@
 namespace ThgOptimization.Core.Benchmark;
 
+/// <summary>De onde vem o intervalo entre frames: observado pela CPU ou medido dentro da GPU.</summary>
+public enum FrameIntervalOrigin
+{
+    /// <summary>Intervalo observado pela CPU com o relógio do processo (conclusão da cerca da GPU ou passo na CPU).</summary>
+    CpuObserved,
+    /// <summary>Tempo interno da GPU, sem a observação da CPU no meio.</summary>
+    GpuInternal,
+}
+
 /// <summary>Uma captura do Performance Lab. Numa comparação de várias capturas, A e B são a mediana de cada métrica.</summary>
 public sealed record BenchmarkSession(
     string Game, string ConfigLabel, DateTime CapturedAt,
@@ -13,6 +22,9 @@ public sealed record BenchmarkSession(
     public string ExperimentId { get; init; } = "";
     /// <summary>"A" ou "B". O rótulo é texto livre, e não serve para separar as configurações.</summary>
     public string Slot { get; init; } = "";
+    /// <summary>Regra de percentil usada na captura. 0 = anterior; 1 = PresentMon. Sessões antigas, sem o campo, carregam como 0.</summary>
+    public int PercentileRuleVersion { get; init; } = FrameStatistics.PreviousPercentileRuleVersion;
+    public bool UsesPreviousPercentileRule => PercentileRuleVersion < FrameStatistics.CurrentPercentileRuleVersion;
 
     public static BenchmarkSession From(CaptureResult r, string label, string experimentId, string slot) =>
         new(r.Game, label, r.Start, r.AvgFps, r.Low1Fps, r.Low01Fps, r.P99Ms,
@@ -23,6 +35,7 @@ public sealed record BenchmarkSession(
             P999Ms = r.Statistics?.P999Ms ?? 0,
             ExperimentId = experimentId,
             Slot = slot,
+            PercentileRuleVersion = FrameStatistics.CurrentPercentileRuleVersion,
         };
 }
 
@@ -56,4 +69,9 @@ public sealed record AbComparison(
     public double? P99CiLow { get; init; }
     public double? P99CiHigh { get; init; }
     public double? NoiseFloorPct { get; init; }
+    /// <summary>Regra de percentil das capturas comparadas: 0 quando alguma é anterior, ou em comparações antigas sem o campo.</summary>
+    public int PercentileRuleVersion { get; init; } = FrameStatistics.PreviousPercentileRuleVersion;
+    public bool UsesPreviousPercentileRule => PercentileRuleVersion < FrameStatistics.CurrentPercentileRuleVersion;
+    /// <summary>Os dois lados foram medidos com regras diferentes de percentil.</summary>
+    public bool MixedPercentileRule { get; init; }
 }

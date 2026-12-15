@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using ThgOptimization.Core.Benchmark;
 
 namespace ThgOptimization;
 
@@ -6,6 +8,9 @@ public sealed record GameSimResult(double AvgFps, double Low1Fps, double MainThr
 {
     /// <summary>Nota = FPS médio da simulação (frames de jogo por segundo que a CPU aguenta).</summary>
     public double Score => AvgFps;
+    /// <summary>Cada passo é cronometrado pela CPU com o relógio do processo; não é um tempo interno da GPU.</summary>
+    public FrameIntervalOrigin IntervalOrigin { get; init; } = FrameIntervalOrigin.CpuObserved;
+    public int PercentileRuleVersion { get; init; } = FrameStatistics.CurrentPercentileRuleVersion;
 }
 
 /// <summary>
@@ -72,9 +77,16 @@ public sealed class GameSimBench
 
         int n = Math.Max(1, frameTimes.Count);
         frameTimes.Sort();
-        double p99 = frameTimes.Count > 0 ? frameTimes[Math.Min(frameTimes.Count - 1, (int)(frameTimes.Count * 0.99))] : 0;
-        return new GameSimResult(frameTimes.Count / sw.Elapsed.TotalSeconds, p99 > 0 ? 1000 / p99 : 0,
+        double low1Fps = Low1FpsFromSorted(CollectionsMarshal.AsSpan(frameTimes));
+        return new GameSimResult(frameTimes.Count / sw.Elapsed.TotalSeconds, low1Fps,
                                  mainMs / n, parMs / n, frameTimes.Count, sw.Elapsed.TotalSeconds);
+    }
+
+    /// <summary>1% low em FPS pela regra compartilhada de percentil do Core (p99 em ms). O vetor precisa estar ordenado.</summary>
+    internal static double Low1FpsFromSorted(ReadOnlySpan<double> sorted)
+    {
+        double p99 = FrameStatistics.Percentile(sorted, 0.99);
+        return p99 > 0 ? 1000 / p99 : 0;
     }
 
     private void Reset()

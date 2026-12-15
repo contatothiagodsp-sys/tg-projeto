@@ -143,6 +143,9 @@ public sealed record PresentMonSummary(
 {
     /// <summary>Acima disso a GPU passa quase o frame inteiro trabalhando: ela é o limite.</summary>
     public const double GpuBoundRatio = 0.85;
+    /// <summary>MsBetweenPresents é o intervalo observado pela CPU entre apresentações, não um tempo interno da GPU.</summary>
+    public FrameIntervalOrigin IntervalOrigin { get; init; } = FrameIntervalOrigin.CpuObserved;
+    public int PercentileRuleVersion { get; init; } = FrameStatistics.CurrentPercentileRuleVersion;
     /// <summary>Abaixo disso a GPU fica ociosa boa parte do frame esperando a CPU (ou uma trava de FPS).</summary>
     public const double CpuBoundRatio = 0.65;
 
@@ -153,7 +156,7 @@ public sealed record PresentMonSummary(
         double total = ft.Sum();
         double avgFt = total / ft.Length;
         var sorted = ft.OrderBy(x => x).ToArray();
-        double p99 = sorted[Math.Min(sorted.Length - 1, (int)Math.Ceiling(sorted.Length * 0.99) - 1)];
+        double p99 = FrameStatistics.Percentile(sorted, 0.99);
 
         double? Mean(Func<PresentMonFrame, double?> sel)
         {
@@ -166,7 +169,7 @@ public sealed record PresentMonSummary(
         double? gpuBusy = Mean(f => f.MsGpuBusy);
         double? ratio = gpuBusy is double gb && avgFt > 0 ? Math.Clamp(gb / avgFt, 0, 1.5) : null;
         var anim = frames.Select(f => f.MsAnimationError).Where(x => x != null).Select(x => Math.Abs(x!.Value)).OrderBy(x => x).ToArray();
-        double? animP99 = anim.Length >= 10 ? anim[Math.Min(anim.Length - 1, (int)Math.Ceiling(anim.Length * 0.99) - 1)] : null;
+        double? animP99 = anim.Length >= 10 ? FrameStatistics.Percentile(anim, 0.99) : null;
 
         var limit = ratio switch
         {

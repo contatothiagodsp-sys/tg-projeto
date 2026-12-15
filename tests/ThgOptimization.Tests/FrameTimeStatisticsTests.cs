@@ -5,7 +5,11 @@ namespace ThgOptimization.Tests;
 public class FrameTimeStatisticsTests
 {
     private static BenchmarkSession S(double fps, string slot = "A") =>
-        new("jogo", slot, new DateTime(2026, 11, 3), fps, fps * 0.7, fps * 0.5, 1000 / (fps * 0.7), 1, 1000 / fps, 6000, 60, null) { Slot = slot };
+        new("jogo", slot, new DateTime(2026, 11, 3), fps, fps * 0.7, fps * 0.5, 1000 / (fps * 0.7), 1, 1000 / fps, 6000, 60, null)
+        {
+            Slot = slot,
+            PercentileRuleVersion = FrameStatistics.CurrentPercentileRuleVersion,
+        };
 
     private static BenchmarkSession[] Many(string slot, params double[] fps) => fps.Select(f => S(f, slot)).ToArray();
 
@@ -157,6 +161,79 @@ public class FrameTimeStatisticsTests
         double p = FrameTimeStatistics.MannWhitneyP(first, second);
         // Conta feita à mão: U = 1+2+…+25 = 325, z = (|325-450|-0,5)/raiz(30·30·61/12) = 1,84, p = 0,066.
         Assert.Equal(0.066, p, 3);
+    }
+
+    private static double[] SortedIntervals(int n, bool outlier)
+    {
+        var values = Enumerable.Repeat(10.0, n).ToArray();
+        if (outlier) values[^1] = 50;
+        return values;
+    }
+
+    private static void AssertSameLow1(double[] sorted, double expectedP99Ms)
+    {
+        double expectedFps = expectedP99Ms > 0 ? 1000 / expectedP99Ms : 0;
+        Assert.Equal(expectedP99Ms, FrameStatistics.Percentile(sorted, 0.99), 6);
+        Assert.Equal(expectedFps, GameSimBench.Low1FpsFromSorted(sorted), 6);
+        Assert.Equal(expectedFps, GpuGameBench.Low1FpsFromSorted(sorted), 6);
+        Assert.Equal(expectedP99Ms, QuickSystemValidator.P99FromSorted(sorted), 6);
+
+        var frames = sorted.Select(ms => new PresentMonFrame(ms, null, null, null, null, null, null, null, null, "DXGI", "Flip")).ToList();
+        var summary = PresentMonSummary.From(frames, "game.exe")!;
+        Assert.Equal(expectedFps, summary.Low1Fps, 6);
+    }
+
+    [Theory]
+    [InlineData(99)]
+    [InlineData(100)]
+    [InlineData(101)]
+    [InlineData(200)]
+    public void Percentil_unico_para_intervalos_repetidos_e_com_outlier(int n)
+    {
+        var repeated = SortedIntervals(n, outlier: false);
+        AssertSameLow1(repeated, 10);
+
+        var withOutlier = SortedIntervals(n, outlier: true);
+        AssertSameLow1(withOutlier, FrameStatistics.Percentile(withOutlier, 0.99));
+    }
+
+    [Fact]
+    public void Cem_intervalos_com_um_outlier_produzem_10_ms_e_100_fps()
+    {
+        var sorted = SortedIntervals(100, outlier: true);
+        Assert.Equal(10, FrameStatistics.Percentile(sorted, 0.99));
+        AssertSameLow1(sorted, 10);
+        Assert.Equal(100, GameSimBench.Low1FpsFromSorted(sorted));
+        Assert.Equal(100, GpuGameBench.Low1FpsFromSorted(sorted));
+        Assert.Equal(10, QuickSystemValidator.P99FromSorted(sorted));
+    }
+
+    [Fact]
+    public void Medicao_antiga_sem_versao_fica_marcada_como_regra_anterior()
+    {
+        var legacy = new BenchmarkSession("cs2", "A", new DateTime(2026, 11, 3), 140, 90, 70, 11, 0.3, 7, 8000, 60, null) { ExperimentId = "e", Slot = "A" };
+        Assert.True(legacy.UsesPreviousPercentileRule);
+
+        var current = legacy with { Slot = "B", PercentileRuleVersion = FrameStatistics.CurrentPercentileRuleVersion };
+        Assert.False(current.UsesPreviousPercentileRule);
+
+        var comparison = FrameTimeStatistics.Compare(new[] { legacy }, new[] { current }, aIsBaseline: true);
+        Assert.True(comparison.UsesPreviousPercentileRule);
+        Assert.True(comparison.MixedPercentileRule);
+        Assert.Contains("regra anterior", BenchLabFlow.HistoryLine(comparison));
+
+        var recent = FrameTimeStatistics.Compare(new[] { current }, new[] { current }, aIsBaseline: true);
+        Assert.False(recent.UsesPreviousPercentileRule);
+        Assert.False(recent.MixedPercentileRule);
+        Assert.DoesNotContain("regra anterior", BenchLabFlow.HistoryLine(recent));
+    }
+
+    [Fact]
+    public void Resultados_distinguem_intervalo_observado_na_cpu_de_tempo_interno_da_gpu()
+    {
+        Assert.Equal(FrameIntervalOrigin.CpuObserved, new GpuGameResult(100, 80, 1, 1, 1920, 1080, "gpu").IntervalOrigin);
+        Assert.Equal(FrameIntervalOrigin.CpuObserved, new GameSimResult(100, 80, 1, 2, 1, 1).IntervalOrigin);
+        Assert.NotEqual(FrameIntervalOrigin.CpuObserved, FrameIntervalOrigin.GpuInternal);
     }
 
     /// <summary>Referência da fórmula: percorre todas as divisões dos valores em dois grupos.</summary>

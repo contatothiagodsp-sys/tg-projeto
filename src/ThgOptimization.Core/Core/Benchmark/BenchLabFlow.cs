@@ -77,8 +77,12 @@ public static class BenchLabFlow
         if (comparisons.Count > MaxComparisons) comparisons.RemoveRange(MaxComparisons, comparisons.Count - MaxComparisons);
     }
 
-    public static string HistoryLine(AbComparison c) =>
-        $"{c.A.ConfigLabel} vs {c.B.ConfigLabel} · {c.A.Game} · {c.Verdict} · {c.ComparedAt:dd/MM/yyyy HH:mm}";
+    public static string HistoryLine(AbComparison c)
+    {
+        string rule = c.MixedPercentileRule ? " · 1% low: regra anterior em uma das capturas"
+            : c.UsesPreviousPercentileRule ? " · 1% low: regra anterior" : "";
+        return $"{c.A.ConfigLabel} vs {c.B.ConfigLabel} · {c.A.Game} · {c.Verdict} · {c.ComparedAt:dd/MM/yyyy HH:mm}{rule}";
+    }
 
     /// <summary>Captura interrompida antes disso não representa as outras, e é descartada.</summary>
     public const double MinKeptSeconds = 30;

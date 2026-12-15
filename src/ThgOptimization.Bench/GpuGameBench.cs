@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using ThgOptimization.Core.Benchmark;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -13,6 +14,9 @@ public sealed record GpuGameResult(double AvgFps, double Low1Fps, int Frames, do
 {
     /// <summary>Nota = FPS médio × 10.</summary>
     public double Score => AvgFps * 10;
+    /// <summary>Intervalo observado pela CPU quando a cerca da GPU conclui cada frame; não é um tempo interno da GPU.</summary>
+    public FrameIntervalOrigin IntervalOrigin { get; init; } = FrameIntervalOrigin.CpuObserved;
+    public int PercentileRuleVersion { get; init; } = FrameStatistics.CurrentPercentileRuleVersion;
 }
 
 /// <summary>
@@ -333,6 +337,13 @@ float4 PostPS(FsOut i) : SV_TARGET
 
     // ------------------------------------------------------------------ execução
 
+    /// <summary>1% low em FPS pela regra compartilhada de percentil do Core (p99 em ms). O vetor precisa estar ordenado.</summary>
+    internal static double Low1FpsFromSorted(ReadOnlySpan<double> sorted)
+    {
+        double p99 = FrameStatistics.Percentile(sorted, 0.99);
+        return p99 > 0 ? 1000 / p99 : 0;
+    }
+
     public GpuGameResult? Run()
     {
         var oldPriority = Thread.CurrentThread.Priority;
@@ -491,7 +502,7 @@ float4 PostPS(FsOut i) : SV_TARGET
                     // Espera ativa (sem ceder o núcleo): ceder a vez pode custar um "tick" de 15,6 ms do Windows
                     // e registraria uma travada que a GPU não teve.
                     while (!ctx.IsDataAvailable(fence) && !_stop) Thread.SpinWait(20);
-                    // Momento em que a GPU terminou um frame: intervalo = tempo de frame real da GPU.
+                    // Observação pela CPU de que a GPU terminou o frame; é um intervalo observado na CPU, não um tempo interno da GPU.
                     double done = clock.Elapsed.TotalMilliseconds;
                     if (lastDone >= 0) frameTimes.Add(done - lastDone);
                     lastDone = done;
@@ -588,9 +599,9 @@ float4 PostPS(FsOut i) : SV_TARGET
 
             if (_stop) { Cancelled = true; return null; }
             frameTimes.Sort();
-            double p99 = frameTimes.Count > 0 ? frameTimes[Math.Min(frameTimes.Count - 1, (int)(frameTimes.Count * 0.99))] : 0;
+            double low1Fps = Low1FpsFromSorted(CollectionsMarshal.AsSpan(frameTimes));
             double secs = frameTimes.Sum() / 1000;
-            return new GpuGameResult(secs > 0 ? frameTimes.Count / secs : 0, p99 > 0 ? 1000 / p99 : 0,
+            return new GpuGameResult(secs > 0 ? frameTimes.Count / secs : 0, low1Fps,
                                      frames, clock.Elapsed.TotalSeconds, Width, Height, adapterName);
         }
         catch (Exception ex)
