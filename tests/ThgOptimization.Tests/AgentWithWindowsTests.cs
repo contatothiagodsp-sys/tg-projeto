@@ -14,8 +14,13 @@ internal sealed class FakeAgentWithWindowsBackend : IAgentWithWindowsBackend
     public readonly List<bool> SetCalls = new();
     public Func<bool, bool>? SetResult;
     public Exception? SetThrows;
+    public int IsEnabledCalls;
 
-    public bool? IsEnabled() => Enabled;
+    public bool? IsEnabled()
+    {
+        IsEnabledCalls++;
+        return Enabled;
+    }
 
     public bool SetEnabled(bool enabled)
     {
@@ -41,6 +46,7 @@ public class AgentWithWindowsTests
         Assert.Equal("runas", psi.Verb);
         Assert.Equal(expected, psi.Arguments);
         Assert.Equal(ProcessRunner.SystemTool("schtasks.exe"), psi.FileName);
+        Assert.Equal(120_000, AgentWithWindows.ElevatedChangeTimeoutMilliseconds);
     }
 
     [Fact]
@@ -138,5 +144,24 @@ public class AgentWithWindowsTests
         Assert.False(result.Enabled);
         Assert.Contains("Não foi possível alterar a opção \"Iniciar o agente com o Windows\"", result.Message);
         Assert.Contains("Acesso negado", result.Message);
+    }
+
+    [Fact]
+    public void Prazo_vencido_rele_o_estado_real_em_vez_de_afirmar_falha()
+    {
+        var backend = new FakeAgentWithWindowsBackend { Enabled = true };
+        backend.SetResult = enabled =>
+        {
+            backend.Enabled = enabled;
+            return false;
+        };
+        backend.IsEnabledCalls = 0;
+
+        var result = AgentWithWindows.SetEnabled(backend, false);
+
+        Assert.True(result.Ok);
+        Assert.False(result.Enabled);
+        Assert.Equal(new[] { false }, backend.SetCalls);
+        Assert.Equal(1, backend.IsEnabledCalls);
     }
 }

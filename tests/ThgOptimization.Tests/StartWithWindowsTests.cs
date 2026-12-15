@@ -116,4 +116,30 @@ public class StartWithWindowsTests
         Assert.Contains("Não foi possível alterar", r.Message);
         Assert.Contains("Acesso negado", r.Message);
     }
+
+    [Fact]
+    public void Leitura_rapida_do_run_nao_consulta_a_tarefa_antiga()
+    {
+        var b = new FakeStartWithWindowsBackend { TaskExists = true };
+        Assert.False(StartWithWindows.IsEnabledFromRun(b));
+        Assert.True(StartWithWindows.IsEnabled(b));
+
+        b.Value = $"\"{Exe}\" --tray";
+        Assert.True(StartWithWindows.IsEnabledFromRun(b));
+    }
+
+    [Fact]
+    public void Consulta_da_tarefa_antiga_fica_em_cache_ate_o_app_apagar()
+    {
+        int queries = 0;
+        var cache = new LegacyTaskCache(() => { queries++; return true; });
+
+        Assert.True(cache.Exists());
+        Assert.True(cache.Exists());
+        Assert.Equal(1, queries);
+
+        cache.MarkDeleted();
+        Assert.False(cache.Exists());
+        Assert.Equal(1, queries);
+    }
 }

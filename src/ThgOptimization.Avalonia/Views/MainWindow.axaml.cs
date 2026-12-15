@@ -63,6 +63,9 @@ public partial class MainWindow : Window
     private UpdateOperationState _updateState;
     private TrayIcon? _tray;
     private NativeMenuItem? _trayStartupItem;
+    private int _startupStateGeneration;
+    private bool _startupToggleInProgress;
+    private bool _lastStartWithWindowsState;
     private ToastWindow? _toast;
     private OverlayWindow? _overlay;
     private bool _exiting;
@@ -116,7 +119,12 @@ public partial class MainWindow : Window
             AgentActive = agentActive ?? (() => AgentClient.IsPipePresent()),
             StopAgentAsync = stopAgent ?? (async () => (await AgentClient.ShutdownAsync(timeoutMs: 1000).ConfigureAwait(false))?.Ok == true),
             AppExePath = Environment.ProcessPath ?? "",
-            StartWithWindowsChanged = enabled => { if (_trayStartupItem != null) _trayStartupItem.IsChecked = enabled; },
+            StartWithWindowsChanged = enabled => Dispatcher.UIThread.Post(() =>
+            {
+                _startupStateGeneration++;
+                _lastStartWithWindowsState = enabled;
+                if (_trayStartupItem != null) _trayStartupItem.IsChecked = enabled;
+            }),
             ConfirmAsync = confirm ?? ((title, msg, yes, no) => DialogWindow.ConfirmAsync(this, title, msg, yes, no)),
             InfoAsync = info ?? ((title, msg) => DialogWindow.InfoAsync(this, title, msg)),
             UpdateChannelChanged = InvalidateUpdateOffer,
@@ -696,7 +704,8 @@ public partial class MainWindow : Window
         return _settings.AlertsEnabled;
     }
 
-    internal bool StartWithWindowsEnabled => StartWithWindows.IsEnabled(_ctx.StartWithWindowsBackend);
+    internal Task<bool> ReadStartWithWindowsEnabledAsync() =>
+        Task.Run(() => StartWithWindows.IsEnabled(_ctx.StartWithWindowsBackend));
 
     internal StartWithWindowsResult SetStartWithWindows(bool enabled) =>
         StartWithWindows.SetEnabled(_ctx.StartWithWindowsBackend, enabled, _ctx.AppExePath);
@@ -704,15 +713,60 @@ public partial class MainWindow : Window
     internal void AttachTrayStartupItem(NativeMenuItem item)
     {
         _trayStartupItem = item;
-        item.IsChecked = StartWithWindowsEnabled;
+        bool fromRun = StartWithWindows.IsEnabledFromRun(_ctx.StartWithWindowsBackend);
+        _lastStartWithWindowsState = fromRun;
+        item.IsChecked = fromRun;
+        int generation = ++_startupStateGeneration;
+        _ = Task.Run(() =>
+        {
+            bool enabled;
+            try { enabled = StartWithWindows.IsEnabled(_ctx.StartWithWindowsBackend); }
+            catch (Exception ex)
+            {
+                AppLog.Debug("inicializacao", ex);
+                return;
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (generation != _startupStateGeneration) return;
+                _lastStartWithWindowsState = enabled;
+                if (ReferenceEquals(_trayStartupItem, item)) item.IsChecked = enabled;
+            });
+        });
     }
 
-    internal StartWithWindowsResult ToggleStartWithWindowsFromTray()
+    internal Task<StartWithWindowsResult> ToggleStartWithWindowsFromTrayAsync()
     {
-        var result = SetStartWithWindows(!StartWithWindowsEnabled);
-        if (_trayStartupItem != null) _trayStartupItem.IsChecked = result.Enabled;
-        if (PageHost.Content is SettingsPage sp) sp.OnActivated();
-        return result;
+        if (_startupToggleInProgress)
+            return Task.FromResult(StartWithWindowsResult.Failure(_lastStartWithWindowsState, ""));
+        _startupToggleInProgress = true;
+        int generation = ++_startupStateGeneration;
+        var tcs = new TaskCompletionSource<StartWithWindowsResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(() =>
+        {
+            StartWithWindowsResult result;
+            try
+            {
+                bool current = StartWithWindows.IsEnabled(_ctx.StartWithWindowsBackend);
+                result = SetStartWithWindows(!current);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("inicializacao", ex);
+                result = StartWithWindowsResult.Failure(_lastStartWithWindowsState,
+                    "Não foi possível alterar a opção \"Iniciar com o Windows\".");
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                _startupToggleInProgress = false;
+                _lastStartWithWindowsState = result.Enabled;
+                if (generation == _startupStateGeneration && _trayStartupItem != null)
+                    _trayStartupItem.IsChecked = result.Enabled;
+                if (PageHost.Content is SettingsPage sp) sp.OnActivated();
+                tcs.TrySetResult(result);
+            });
+        });
+        return tcs.Task;
     }
 
     internal bool IsAgentActive => _ctx.AgentActive();

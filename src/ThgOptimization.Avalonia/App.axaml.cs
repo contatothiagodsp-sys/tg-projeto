@@ -146,12 +146,17 @@ public partial class App : Application
 
             var startup = new NativeMenuItem("Iniciar com o Windows") { ToggleType = MenuItemToggleType.CheckBox };
             main.AttachTrayStartupItem(startup);
-            startup.Click += (_, _) =>
+            startup.Click += async (_, _) =>
             {
-                var result = main.ToggleStartWithWindowsFromTray();
-                startup.IsChecked = result.Enabled;
-                if (!result.Ok && !string.IsNullOrEmpty(result.Message))
-                    main.ShowToast("Iniciar com o Windows", result.Message!);
+                if (!startup.IsEnabled) return;
+                startup.IsEnabled = false;
+                try
+                {
+                    var result = await main.ToggleStartWithWindowsFromTrayAsync();
+                    if (!result.Ok && !string.IsNullOrEmpty(result.Message))
+                        main.ShowToast("Iniciar com o Windows", result.Message!);
+                }
+                finally { startup.IsEnabled = true; }
             };
             menu.Items.Add(startup);
             menu.Items.Add(new NativeMenuItemSeparator());

@@ -10,11 +10,15 @@ internal sealed class FakeStartWithWindowsBackend : IStartWithWindowsBackend
     public bool TaskExists;
     public bool DeleteTaskResult = true;
     public int DeleteTaskCalls;
+    public Action? OnLegacyTask;
+    public Action? OnWrite;
+    public int LegacyTaskCalls;
 
     public string? ReadRunValue(string name) => Value;
 
     public void WriteRunValue(string name, string command)
     {
+        OnWrite?.Invoke();
         WrittenName = name;
         Written.Add(command);
         Value = command;
@@ -26,7 +30,12 @@ internal sealed class FakeStartWithWindowsBackend : IStartWithWindowsBackend
         Value = null;
     }
 
-    public bool LegacyTaskExists() => TaskExists;
+    public bool LegacyTaskExists()
+    {
+        LegacyTaskCalls++;
+        OnLegacyTask?.Invoke();
+        return TaskExists;
+    }
 
     public bool DeleteLegacyTask()
     {

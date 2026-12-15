@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -35,7 +36,8 @@ public sealed record SettingsServices(
     Func<bool> ReadStartWithWindows,
     Func<bool, StartWithWindowsResult> SetStartWithWindows,
     Func<bool> ReadAgentWithWindows,
-    Func<bool, AgentWithWindowsResult> SetAgentWithWindows);
+    Func<bool, AgentWithWindowsResult> SetAgentWithWindows,
+    Action<Action>? PostToUi = null);
 
 /// <summary>Uma linha da seção de atalhos globais em Configurações.</summary>
 public sealed partial class HotkeyRow : ObservableObject
@@ -82,16 +84,22 @@ public sealed partial class HotkeyRow : ObservableObject
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly SettingsServices _svc;
+    private readonly Action<Action> _postToUi;
     private bool _loading;
     private DateTime _lastDiagnostics;
     private bool _diagnosticsRunning;
     private bool _agentRefreshRunning;
     private bool _applyingStartWithWindows;
     private bool _applyingAgentWithWindows;
+    private int _startWithWindowsGeneration;
+    private int _agentWithWindowsGeneration;
+    private Task _startWithWindowsTask = Task.CompletedTask;
+    private Task _agentWithWindowsTask = Task.CompletedTask;
 
     public SettingsViewModel(SettingsServices services, string? appVersion = null, SelfTestViewModel? selfTest = null)
     {
         _svc = services;
+        _postToUi = services.PostToUi ?? (static action => Dispatcher.UIThread.Post(action));
         SelfTest = selfTest;
         _versionText = $"Versão instalada: {appVersion ?? AppUpdater.Current.ToString()}";
         foreach (var a in GlobalHotkeys.All)
@@ -129,6 +137,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _alertsEnabled;
     [ObservableProperty] private string _versionText = "";
     [ObservableProperty] private bool _startWithWindows;
+    [ObservableProperty] private bool _startWithWindowsBusy;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasStartWithWindowsMessage))]
@@ -137,12 +146,16 @@ public sealed partial class SettingsViewModel : ObservableObject
     public bool HasStartWithWindowsMessage => !string.IsNullOrEmpty(StartWithWindowsMessage);
 
     [ObservableProperty] private bool _agentWithWindows;
+    [ObservableProperty] private bool _agentWithWindowsBusy;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasAgentWithWindowsMessage))]
     private string _agentWithWindowsMessage = "";
 
     public bool HasAgentWithWindowsMessage => !string.IsNullOrEmpty(AgentWithWindowsMessage);
+
+    internal Task StartWithWindowsOperation => _startWithWindowsTask;
+    internal Task AgentWithWindowsOperation => _agentWithWindowsTask;
 
     public void LoadOptions()
     {
@@ -154,12 +167,132 @@ public sealed partial class SettingsViewModel : ObservableObject
             AutoCheckUpdates = o.AutoCheckUpdates;
             BetaUpdates = o.BetaUpdates;
             AlertsEnabled = o.AlertsEnabled;
-            StartWithWindows = _svc.ReadStartWithWindows();
-            StartWithWindowsMessage = "";
-            AgentWithWindows = _svc.ReadAgentWithWindows();
-            AgentWithWindowsMessage = "";
         }
         finally { _loading = false; }
+        StartWithWindowsMessage = "";
+        AgentWithWindowsMessage = "";
+        QueueStartWithWindowsRead();
+        QueueAgentWithWindowsRead();
+    }
+
+    private void QueueStartWithWindowsRead()
+    {
+        StartWithWindowsBusy = true;
+        int generation = ++_startWithWindowsGeneration;
+        _startWithWindowsTask = Task.Run(() =>
+        {
+            bool enabled;
+            try { enabled = _svc.ReadStartWithWindows(); }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("inicializacao", ex);
+                _postToUi(() =>
+                {
+                    if (generation != _startWithWindowsGeneration) return;
+                    StartWithWindowsBusy = false;
+                });
+                return;
+            }
+            _postToUi(() =>
+            {
+                if (generation != _startWithWindowsGeneration) return;
+                ApplyStartWithWindowsValue(enabled);
+                StartWithWindowsBusy = false;
+            });
+        });
+    }
+
+    private void QueueAgentWithWindowsRead()
+    {
+        AgentWithWindowsBusy = true;
+        int generation = ++_agentWithWindowsGeneration;
+        _agentWithWindowsTask = Task.Run(() =>
+        {
+            bool enabled;
+            try { enabled = _svc.ReadAgentWithWindows(); }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("inicializacao", ex);
+                _postToUi(() =>
+                {
+                    if (generation != _agentWithWindowsGeneration) return;
+                    AgentWithWindowsBusy = false;
+                });
+                return;
+            }
+            _postToUi(() =>
+            {
+                if (generation != _agentWithWindowsGeneration) return;
+                ApplyAgentWithWindowsValue(enabled);
+                AgentWithWindowsBusy = false;
+            });
+        });
+    }
+
+    private void ApplyStartWithWindowsValue(bool enabled)
+    {
+        _applyingStartWithWindows = true;
+        try { StartWithWindows = enabled; }
+        finally { _applyingStartWithWindows = false; }
+    }
+
+    private void ApplyAgentWithWindowsValue(bool enabled)
+    {
+        _applyingAgentWithWindows = true;
+        try { AgentWithWindows = enabled; }
+        finally { _applyingAgentWithWindows = false; }
+    }
+
+    private void QueueStartWithWindowsChange(bool desired)
+    {
+        StartWithWindowsBusy = true;
+        int generation = ++_startWithWindowsGeneration;
+        _startWithWindowsTask = Task.Run(() =>
+        {
+            StartWithWindowsResult result;
+            try { result = _svc.SetStartWithWindows(desired); }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("inicializacao", ex);
+                result = StartWithWindowsResult.Failure(!desired,
+                    "Não foi possível alterar a opção \"Iniciar com o Windows\".");
+            }
+            _postToUi(() =>
+            {
+                if (generation != _startWithWindowsGeneration) return;
+                ApplyStartWithWindowsValue(result.Enabled);
+                StartWithWindowsMessage = result.Ok
+                    ? ""
+                    : result.Message ?? "Não foi possível alterar a opção \"Iniciar com o Windows\".";
+                StartWithWindowsBusy = false;
+            });
+        });
+    }
+
+    private void QueueAgentWithWindowsChange(bool desired)
+    {
+        AgentWithWindowsBusy = true;
+        int generation = ++_agentWithWindowsGeneration;
+        _agentWithWindowsTask = Task.Run(() =>
+        {
+            AgentWithWindowsResult result;
+            try { result = _svc.SetAgentWithWindows(desired); }
+            catch (Exception ex)
+            {
+                Infrastructure.AppLog.Warn("inicializacao", ex);
+                result = AgentWithWindowsResult.Failure(!desired,
+                    "Não foi possível alterar a opção \"Iniciar o agente com o Windows\".");
+            }
+            _postToUi(() =>
+            {
+                if (generation != _agentWithWindowsGeneration) return;
+                ApplyAgentWithWindowsValue(result.Enabled);
+                AgentWithWindowsMessage = result.Ok
+                    ? ""
+                    : result.Message ?? "Não foi possível alterar a opção \"Iniciar o agente com o Windows\".";
+                AgentWithWindowsBusy = false;
+            });
+        });
     }
 
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
@@ -174,30 +307,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         if (e.PropertyName == nameof(StartWithWindows))
         {
-            _applyingStartWithWindows = true;
-            try
-            {
-                var result = _svc.SetStartWithWindows(StartWithWindows);
-                StartWithWindows = result.Enabled;
-                StartWithWindowsMessage = result.Ok
-                    ? ""
-                    : result.Message ?? "Não foi possível alterar a opção \"Iniciar com o Windows\".";
-            }
-            finally { _applyingStartWithWindows = false; }
+            if (StartWithWindowsBusy) return;
+            QueueStartWithWindowsChange(StartWithWindows);
             return;
         }
         if (e.PropertyName == nameof(AgentWithWindows))
         {
-            _applyingAgentWithWindows = true;
-            try
-            {
-                var result = _svc.SetAgentWithWindows(AgentWithWindows);
-                AgentWithWindows = result.Enabled;
-                AgentWithWindowsMessage = result.Ok
-                    ? ""
-                    : result.Message ?? "Não foi possível alterar a opção \"Iniciar o agente com o Windows\".";
-            }
-            finally { _applyingAgentWithWindows = false; }
+            if (AgentWithWindowsBusy) return;
+            QueueAgentWithWindowsChange(AgentWithWindows);
         }
     }
 

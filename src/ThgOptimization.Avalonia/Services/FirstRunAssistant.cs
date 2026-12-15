@@ -55,7 +55,7 @@ internal sealed class FirstRunAssistant
         {
             try
             {
-                var result = setStart(true);
+                var result = await Task.Run(() => setStart(true));
                 if (!result.Ok && !string.IsNullOrEmpty(result.Message))
                     Infrastructure.AppLog.Warn("inicializacao", result.Message);
             }

@@ -35,7 +35,7 @@
                             <TextBlock x:Name="TxtStartWithWindowsMessage" Text="{Binding StartWithWindowsMessage}" Classes="Muted ToneText"
                                        Classes.Warn="{Binding HasStartWithWindowsMessage}" IsVisible="{Binding HasStartWithWindowsMessage}" TextWrapping="Wrap" />
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" x:Name="ChkStartWithWindows" Classes="Compact" IsChecked="{Binding StartWithWindows}" />
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkStartWithWindows" Classes="Compact" IsChecked="{Binding StartWithWindows}" IsEnabled="{Binding !StartWithWindowsBusy}" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="2" Margin="0,0,12,0">
@@ -128,7 +128,7 @@
                             <TextBlock x:Name="TxtAgentWithWindowsMessage" Text="{Binding AgentWithWindowsMessage}" Classes="Muted ToneText"
                                        Classes.Warn="{Binding HasAgentWithWindowsMessage}" IsVisible="{Binding HasAgentWithWindowsMessage}" TextWrapping="Wrap" />
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" x:Name="ChkAgentWithWindows" Classes="Compact" IsChecked="{Binding AgentWithWindows}" />
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkAgentWithWindows" Classes="Compact" IsChecked="{Binding AgentWithWindows}" IsEnabled="{Binding !AgentWithWindowsBusy}" />
                     </Grid>
                     <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                         <Button Classes="Subtle" Content="Compactar memória" Margin="0,0,8,8" Command="{Binding TrimHeapCommand}" />

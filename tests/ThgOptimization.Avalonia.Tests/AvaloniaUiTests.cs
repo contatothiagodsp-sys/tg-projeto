@@ -221,6 +221,19 @@ public sealed class AvaloniaUiTests
 
     private const string TestAppExe = @"C:\Program Files\tHg Optimization\tHgOptimization.exe";
 
+    private static async Task WaitUntilAsync(Func<bool> condition, string? message = null)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(condition(), message ?? "Tempo esgotado aguardando a operação em segundo plano.");
+    }
+
     private static AppSessionContext CreateContext(
         AppSettings settings,
         SensorMonitor monitor,
@@ -911,7 +924,7 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void App_registers_tray_icon_in_application_tray_icons_collection()
+    public async Task App_registers_tray_icon_in_application_tray_icons_collection()
     {
         var app = Assert.IsType<App>(Application.Current);
         using var monitor = new SensorMonitor();
@@ -930,13 +943,15 @@ public sealed class AvaloniaUiTests
 
             var startup = tray.Menu!.Items.OfType<NativeMenuItem>().Single(i => Equals(i.Header, "Iniciar com o Windows"));
             Assert.Equal(MenuItemToggleType.CheckBox, startup.ToggleType);
-            Assert.True(startup.IsChecked);   // lido do estado real (falso injetado)
+            await WaitUntilAsync(() => startup.IsChecked);   // consulta da tarefa antiga terminou em segundo plano
 
-            var toggled = win.ToggleStartWithWindowsFromTray();
+            var toggleTask = win.ToggleStartWithWindowsFromTrayAsync();
+            await WaitUntilAsync(() => toggleTask.IsCompleted);
+            var toggled = await toggleTask;
             Assert.True(toggled.Ok);
             Assert.False(toggled.Enabled);
             Assert.Equal(1, backend.DeleteTaskCalls);
-            Assert.False(win.StartWithWindowsEnabled);
+            Assert.False(await win.ReadStartWithWindowsEnabledAsync());
         }
         finally
         {
@@ -956,7 +971,7 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void SettingsPage_binds_options_theme_and_hotkeys_via_viewmodel()
+    public async Task SettingsPage_binds_options_theme_and_hotkeys_via_viewmodel()
     {
         using var monitor = new SensorMonitor();
         using var frames = new FrameMonitor();
@@ -1000,6 +1015,7 @@ public sealed class AvaloniaUiTests
             "3.1.3");
         vm.LoadAll();
         page.DataContext = vm;
+        await WaitUntilAsync(() => !vm.StartWithWindowsBusy && !vm.AgentWithWindowsBusy);
         Dispatcher.UIThread.RunJobs();
 
         Assert.Equal("Versão instalada: 3.1.3", page.FindControl<TextBlock>("TxtVersion")!.Text);
@@ -1015,6 +1031,7 @@ public sealed class AvaloniaUiTests
         Assert.False(chkStart.IsChecked);
         Assert.False(page.FindControl<TextBlock>("TxtStartWithWindowsMessage")!.IsVisible);
         chkStart.IsChecked = true;
+        await WaitUntilAsync(() => startWithWindowsSet.Count == 1 && !vm.StartWithWindowsBusy);
         Dispatcher.UIThread.RunJobs();
         Assert.Equal(new[] { true }, startWithWindowsSet);
         Assert.True(chkStart.IsChecked);
@@ -1022,17 +1039,19 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void SettingsPage_start_with_windows_reads_real_backend_and_shows_permission_message()
+    public async Task SettingsPage_start_with_windows_reads_real_backend_and_shows_permission_message()
     {
         using var monitor = new SensorMonitor();
         using var frames = new FrameMonitor();
         var backend = new FakeStartWithWindowsBackend { TaskExists = true, DeleteTaskResult = false };
         var ctx = CreateContext(new AppSettings(), monitor, frames, backend);
         var page = new SettingsPage(ctx);
+        var vm = page.Settings!;
         var chk = page.FindControl<ToggleSwitch>("ChkStartWithWindows")!;
-        Assert.True(chk.IsChecked);   // tarefa antiga existente aparece ligada
+        await WaitUntilAsync(() => !vm.StartWithWindowsBusy && chk.IsChecked == true);   // tarefa antiga existente aparece ligada
 
         chk.IsChecked = false;        // tenta desligar; o Windows nega apagar a tarefa
+        await WaitUntilAsync(() => backend.DeleteTaskCalls == 1 && !vm.StartWithWindowsBusy);
         Dispatcher.UIThread.RunJobs();
 
         Assert.Equal(1, backend.DeleteTaskCalls);
@@ -1044,17 +1063,20 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void SettingsPage_start_with_windows_writes_run_value_with_tray()
+    public async Task SettingsPage_start_with_windows_writes_run_value_with_tray()
     {
         using var monitor = new SensorMonitor();
         using var frames = new FrameMonitor();
         var backend = new FakeStartWithWindowsBackend();
         var ctx = CreateContext(new AppSettings(), monitor, frames, backend);
         var page = new SettingsPage(ctx);
+        var vm = page.Settings!;
         var chk = page.FindControl<ToggleSwitch>("ChkStartWithWindows")!;
+        await WaitUntilAsync(() => !vm.StartWithWindowsBusy);
         Assert.False(chk.IsChecked);
 
         chk.IsChecked = true;
+        await WaitUntilAsync(() => backend.Value != null && !vm.StartWithWindowsBusy);
         Dispatcher.UIThread.RunJobs();
 
         Assert.Equal("tHg Optimization", backend.WrittenName);
@@ -1063,15 +1085,16 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void SettingsPage_agent_with_windows_reads_real_backend_and_toggles()
+    public async Task SettingsPage_agent_with_windows_reads_real_backend_and_toggles()
     {
         using var monitor = new SensorMonitor();
         using var frames = new FrameMonitor();
         var backend = new FakeAgentWithWindowsBackend { Enabled = true };
         var ctx = CreateContext(new AppSettings(), monitor, frames, agentWithWindows: backend);
         var page = new SettingsPage(ctx);
+        var vm = page.Settings!;
         var chk = page.FindControl<ToggleSwitch>("ChkAgentWithWindows")!;
-        Dispatcher.UIThread.RunJobs();
+        await WaitUntilAsync(() => !vm.AgentWithWindowsBusy && chk.IsChecked == true);
 
         Assert.True(chk.IsChecked);
         Assert.Contains("Iniciar o agente com o Windows", page.FindControl<TextBlock>("ChkAgentWithWindowsLabel")!.Text);
@@ -1082,6 +1105,7 @@ public sealed class AvaloniaUiTests
         Assert.False(page.FindControl<TextBlock>("TxtAgentWithWindowsMessage")!.IsVisible);
 
         chk.IsChecked = false;
+        await WaitUntilAsync(() => backend.SetCalls.Count == 1 && !vm.AgentWithWindowsBusy);
         Dispatcher.UIThread.RunJobs();
 
         Assert.Equal(new[] { false }, backend.SetCalls);
@@ -1090,7 +1114,7 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
-    public void SettingsPage_agent_with_windows_shows_message_when_elevation_denied()
+    public async Task SettingsPage_agent_with_windows_shows_message_when_elevation_denied()
     {
         using var monitor = new SensorMonitor();
         using var frames = new FrameMonitor();
@@ -1101,11 +1125,12 @@ public sealed class AvaloniaUiTests
         };
         var ctx = CreateContext(new AppSettings(), monitor, frames, agentWithWindows: backend);
         var page = new SettingsPage(ctx);
+        var vm = page.Settings!;
         var chk = page.FindControl<ToggleSwitch>("ChkAgentWithWindows")!;
-        Dispatcher.UIThread.RunJobs();
-        Assert.True(chk.IsChecked);
+        await WaitUntilAsync(() => !vm.AgentWithWindowsBusy && chk.IsChecked == true);
 
         chk.IsChecked = false;
+        await WaitUntilAsync(() => backend.SetCalls.Count == 1 && !vm.AgentWithWindowsBusy);
         Dispatcher.UIThread.RunJobs();
 
         Assert.True(chk.IsChecked);
@@ -1113,6 +1138,164 @@ public sealed class AvaloniaUiTests
         Assert.True(msg.IsVisible);
         Assert.Contains("Não foi possível alterar", msg.Text);
         Assert.Contains("UAC", msg.Text);
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_disables_start_with_windows_switch_while_change_is_running()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        int backendThread = 0;
+        var backend = new FakeStartWithWindowsBackend
+        {
+            OnWrite = () =>
+            {
+                backendThread = Environment.CurrentManagedThreadId;
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            },
+        };
+        var ctx = CreateContext(new AppSettings(), monitor, frames, backend);
+        var page = new SettingsPage(ctx);
+        var vm = page.Settings!;
+        var chk = page.FindControl<ToggleSwitch>("ChkStartWithWindows")!;
+        await WaitUntilAsync(() => !vm.StartWithWindowsBusy);
+
+        int uiThread = Environment.CurrentManagedThreadId;
+        chk.IsChecked = true;
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.NotEqual(uiThread, backendThread);
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(vm.StartWithWindowsBusy);
+        Assert.False(chk.IsEnabled);
+
+        release.Set();
+        await WaitUntilAsync(() => !vm.StartWithWindowsBusy);
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(chk.IsEnabled);
+        Assert.True(chk.IsChecked);
+        Assert.Equal($"\"{TestAppExe}\" --tray", backend.Value);
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsPage_disables_agent_switch_while_change_is_running()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var backend = new FakeAgentWithWindowsBackend
+        {
+            Enabled = true,
+            OnSet = () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            },
+        };
+        var ctx = CreateContext(new AppSettings(), monitor, frames, agentWithWindows: backend);
+        var page = new SettingsPage(ctx);
+        var vm = page.Settings!;
+        var chk = page.FindControl<ToggleSwitch>("ChkAgentWithWindows")!;
+        await WaitUntilAsync(() => !vm.AgentWithWindowsBusy && chk.IsChecked == true);
+
+        chk.IsChecked = false;
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(vm.AgentWithWindowsBusy);
+        Assert.False(chk.IsEnabled);
+
+        release.Set();
+        await WaitUntilAsync(() => !vm.AgentWithWindowsBusy);
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(chk.IsEnabled);
+        Assert.False(chk.IsChecked);
+        Assert.Equal(new[] { false }, backend.SetCalls);
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_startup_item_starts_with_run_value_and_updates_after_legacy_query()
+    {
+        var app = Assert.IsType<App>(Application.Current);
+        using var monitor = new SensorMonitor();
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        int legacyThread = 0;
+        var backend = new FakeStartWithWindowsBackend { TaskExists = true };
+        backend.OnLegacyTask = () =>
+        {
+            legacyThread = Environment.CurrentManagedThreadId;
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+        };
+        var win = new MainWindow(new AppSettings(), monitor, null, null, backend);
+        try
+        {
+            int uiThread = Environment.CurrentManagedThreadId;
+            app.InitTrayIcon(win);
+            var tray = Assert.Single(TrayIcon.GetIcons(app)!);
+            var startup = tray.Menu!.Items.OfType<NativeMenuItem>().Single(i => Equals(i.Header, "Iniciar com o Windows"));
+
+            Assert.False(startup.IsChecked);   // começa pelo registro Run (ausente), sem esperar o schtasks
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.NotEqual(uiThread, legacyThread);
+            Assert.False(startup.IsChecked);
+            release.Set();
+            await WaitUntilAsync(() => startup.IsChecked);
+        }
+        finally
+        {
+            TrayIcon.SetIcons(app, null);
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tray_toggle_runs_off_ui_thread_and_applies_result_on_ui_thread()
+    {
+        var app = Assert.IsType<App>(Application.Current);
+        using var monitor = new SensorMonitor();
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        int backendThread = 0;
+        var backend = new FakeStartWithWindowsBackend();
+        backend.OnWrite = () =>
+        {
+            backendThread = Environment.CurrentManagedThreadId;
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+        };
+        var win = new MainWindow(new AppSettings(), monitor, null, null, backend);
+        try
+        {
+            int uiThread = Environment.CurrentManagedThreadId;
+            app.InitTrayIcon(win);
+            var tray = Assert.Single(TrayIcon.GetIcons(app)!);
+            var startup = tray.Menu!.Items.OfType<NativeMenuItem>().Single(i => Equals(i.Header, "Iniciar com o Windows"));
+            await WaitUntilAsync(() => backend.LegacyTaskCalls >= 1);
+            Assert.False(startup.IsChecked);
+
+            var toggle = win.ToggleStartWithWindowsFromTrayAsync();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.NotEqual(uiThread, backendThread);
+            Assert.False(toggle.IsCompleted);   // retornou antes de o backend terminar
+
+            release.Set();
+            await WaitUntilAsync(() => toggle.IsCompleted);
+            var result = await toggle;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(result.Ok);
+            Assert.True(result.Enabled);
+            Assert.True(startup.IsChecked);
+            Assert.Equal(StartWithWindows.CommandLine(Environment.ProcessPath ?? ""), backend.Value);
+        }
+        finally
+        {
+            TrayIcon.SetIcons(app, null);
+            win.ExitApp();
+        }
     }
 
     [AvaloniaFact]

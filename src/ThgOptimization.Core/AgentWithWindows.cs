@@ -38,6 +38,7 @@ public static class AgentWithWindows
     public const string TaskName = AgentIpc.AgentTaskName;
     public const string ChangeArgumentsEnable = "/Change /TN \"tHg Optimization Agent\" /ENABLE";
     public const string ChangeArgumentsDisable = "/Change /TN \"tHg Optimization Agent\" /DISABLE";
+    public const int ElevatedChangeTimeoutMilliseconds = 120_000;
 
     public static string ChangeArguments(bool enabled) =>
         enabled ? ChangeArgumentsEnable : ChangeArgumentsDisable;
@@ -88,6 +89,8 @@ public static class AgentWithWindows
             if (backend.SetEnabled(enabled))
                 return AgentWithWindowsResult.Success(enabled);
             bool current = ReadStateSafely(backend, fallback: !enabled);
+            if (current == enabled)
+                return AgentWithWindowsResult.Success(enabled);
             return AgentWithWindowsResult.Failure(current,
                 "Não foi possível alterar a opção \"Iniciar o agente com o Windows\": o Windows recusou a alteração da tarefa agendada \"tHg Optimization Agent\". Autorize a elevação e tente de novo.");
         }
@@ -142,7 +145,7 @@ public sealed class WindowsAgentWithWindowsBackend : IAgentWithWindowsBackend
         if (AgentIpc.OfflineForTests) return false;
         using var process = Process.Start(AgentWithWindows.BuildElevatedChangeStartInfo(enabled));
         if (process == null) return false;
-        if (!process.WaitForExit(15_000)) return false;
+        if (!process.WaitForExit(AgentWithWindows.ElevatedChangeTimeoutMilliseconds)) return false;
         return process.ExitCode == 0;
     }
 }

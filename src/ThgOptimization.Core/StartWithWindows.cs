@@ -45,8 +45,12 @@ public static class StartWithWindows
     /// <summary>Linha de comando do valor Run: o caminho entre aspas e o argumento que abre direto na bandeja.</summary>
     public static string CommandLine(string exePath) => $"\"{exePath}\" {TrayArgument}";
 
+    /// <summary>Leitura rápida só do valor Run, sem consultar a tarefa agendada antiga.</summary>
+    public static bool IsEnabledFromRun(IStartWithWindowsBackend backend) =>
+        backend.ReadRunValue(ValueName) != null;
+
     public static bool IsEnabled(IStartWithWindowsBackend backend) =>
-        backend.ReadRunValue(ValueName) != null || backend.LegacyTaskExists();
+        IsEnabledFromRun(backend) || backend.LegacyTaskExists();
 
     public static StartWithWindowsResult SetEnabled(IStartWithWindowsBackend backend, bool enabled, string exePath)
     {
@@ -77,9 +81,39 @@ public static class StartWithWindows
     }
 }
 
+/// <summary>Guarda o resultado da consulta da tarefa antiga durante a sessão, até o próprio app apagá-la.</summary>
+public sealed class LegacyTaskCache
+{
+    private readonly Func<bool> _query;
+    private readonly object _gate = new();
+    private int _state;
+
+    public LegacyTaskCache(Func<bool> query) => _query = query;
+
+    public bool Exists()
+    {
+        int state = Volatile.Read(ref _state);
+        if (state != 0) return state == 2;
+        lock (_gate)
+        {
+            state = _state;
+            if (state != 0) return state == 2;
+            bool exists = _query();
+            Volatile.Write(ref _state, exists ? 2 : 1);
+            return exists;
+        }
+    }
+
+    public void MarkDeleted() => Volatile.Write(ref _state, 1);
+}
+
 /// <summary>Implementação real: HKCU\...\Run e a tarefa agendada legada consultada/apagada por schtasks.</summary>
 public sealed class WindowsStartupBackend : IStartWithWindowsBackend
 {
+    private readonly LegacyTaskCache _legacyTaskCache;
+
+    public WindowsStartupBackend() => _legacyTaskCache = new LegacyTaskCache(QueryLegacyTaskExists);
+
     public static WindowsStartupBackend Instance { get; } = new();
 
     public string? ReadRunValue(string name)
@@ -109,13 +143,18 @@ public sealed class WindowsStartupBackend : IStartWithWindowsBackend
         key?.DeleteValue(name, throwOnMissingValue: false);
     }
 
+    private bool QueryLegacyTaskExists()
+    {
+        var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("schtasks.exe"),
+            $"/Query /TN \"{StartWithWindows.LegacyTaskName}\"", 10_000);
+        return code == 0;
+    }
+
     public bool LegacyTaskExists()
     {
         try
         {
-            var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("schtasks.exe"),
-                $"/Query /TN \"{StartWithWindows.LegacyTaskName}\"", 10_000);
-            return code == 0;
+            return _legacyTaskCache.Exists();
         }
         catch (Exception ex)
         {
@@ -130,7 +169,9 @@ public sealed class WindowsStartupBackend : IStartWithWindowsBackend
         {
             var (code, _) = SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("schtasks.exe"),
                 $"/Delete /TN \"{StartWithWindows.LegacyTaskName}\" /F", 10_000);
-            return code == 0;
+            if (code != 0) return false;
+            _legacyTaskCache.MarkDeleted();
+            return true;
         }
         catch (Exception ex)
         {

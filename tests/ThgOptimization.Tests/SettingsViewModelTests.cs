@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using ThgOptimization.Infrastructure;
 using ThgOptimization.ViewModels;
@@ -34,6 +35,7 @@ public class SettingsViewModelTests
         public int InspectVaultCalls;
         public int AgentStatusCalls;
         public bool StartWithWindows;
+        public Func<bool>? ReadStartWithWindows;
         public readonly List<bool> StartWithWindowsSet = new();
         public Func<bool, StartWithWindowsResult> SetStartWithWindows = enabled => StartWithWindowsResult.Success(enabled);
         public bool AgentWithWindows = true;
@@ -63,7 +65,7 @@ public class SettingsViewModelTests
             a => Hotkeys[a] = GlobalHotkeys.Default(a),
             a => Hotkeys[a] = new(0, GlobalHotkeys.DisabledVk),
             (a, mods, vk) => TryRebind(a, mods, vk),
-            () => StartWithWindows,
+            () => ReadStartWithWindows?.Invoke() ?? StartWithWindows,
             enabled =>
             {
                 StartWithWindowsSet.Add(enabled);
@@ -78,7 +80,8 @@ public class SettingsViewModelTests
                 var r = SetAgentWithWindows(enabled);
                 AgentWithWindows = r.Enabled;
                 return r;
-            }),
+            },
+            PostToUi: action => action()),
             version);
     }
 
@@ -333,15 +336,18 @@ public class SettingsViewModelTests
     }
 
     [Fact]
-    public void Iniciar_com_Windows_le_o_estado_real_e_altera()
+    public async Task Iniciar_com_Windows_le_o_estado_real_e_altera()
     {
         var f = new Fake { StartWithWindows = true };
         var vm = f.Vm();
         vm.LoadOptions();
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(vm.StartWithWindows);
         Assert.False(vm.HasStartWithWindowsMessage);
+        Assert.False(vm.StartWithWindowsBusy);
 
         vm.StartWithWindows = false;
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(new[] { false }, f.StartWithWindowsSet);
         Assert.False(vm.StartWithWindows);
@@ -349,7 +355,7 @@ public class SettingsViewModelTests
     }
 
     [Fact]
-    public void Iniciar_com_Windows_mostra_mensagem_quando_o_windows_recusa()
+    public async Task Iniciar_com_Windows_mostra_mensagem_quando_o_windows_recusa()
     {
         var f = new Fake
         {
@@ -358,8 +364,10 @@ public class SettingsViewModelTests
         };
         var vm = f.Vm();
         vm.LoadOptions();
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
 
         vm.StartWithWindows = false;
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(new[] { false }, f.StartWithWindowsSet);
         Assert.True(vm.StartWithWindows);
@@ -369,15 +377,18 @@ public class SettingsViewModelTests
     }
 
     [Fact]
-    public void Iniciar_o_agente_com_o_Windows_le_o_estado_real_e_altera()
+    public async Task Iniciar_o_agente_com_o_Windows_le_o_estado_real_e_altera()
     {
         var f = new Fake { AgentWithWindows = true };
         var vm = f.Vm();
         vm.LoadOptions();
+        await vm.AgentWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(vm.AgentWithWindows);
         Assert.False(vm.HasAgentWithWindowsMessage);
+        Assert.False(vm.AgentWithWindowsBusy);
 
         vm.AgentWithWindows = false;
+        await vm.AgentWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(new[] { false }, f.AgentWithWindowsSet);
         Assert.False(vm.AgentWithWindows);
@@ -385,7 +396,7 @@ public class SettingsViewModelTests
     }
 
     [Fact]
-    public void Iniciar_o_agente_com_o_Windows_mostra_mensagem_quando_o_windows_recusa()
+    public async Task Iniciar_o_agente_com_o_Windows_mostra_mensagem_quando_o_windows_recusa()
     {
         var f = new Fake
         {
@@ -395,14 +406,132 @@ public class SettingsViewModelTests
         };
         var vm = f.Vm();
         vm.LoadOptions();
+        await vm.AgentWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
 
         vm.AgentWithWindows = false;
+        await vm.AgentWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(new[] { false }, f.AgentWithWindowsSet);
         Assert.True(vm.AgentWithWindows);
         Assert.True(vm.HasAgentWithWindowsMessage);
         Assert.Contains("Não foi possível alterar", vm.AgentWithWindowsMessage);
         Assert.Contains("UAC", vm.AgentWithWindowsMessage);
+    }
+
+    [Fact]
+    public async Task Iniciar_com_Windows_nao_chama_o_backend_na_thread_do_chamador()
+    {
+        int callerThread = Environment.CurrentManagedThreadId;
+        int readThread = 0, setThread = 0;
+        using var readEntered = new ManualResetEventSlim(false);
+        using var readRelease = new ManualResetEventSlim(false);
+        using var setEntered = new ManualResetEventSlim(false);
+        using var setRelease = new ManualResetEventSlim(false);
+        var f = new Fake
+        {
+            ReadStartWithWindows = () =>
+            {
+                readThread = Environment.CurrentManagedThreadId;
+                readEntered.Set();
+                readRelease.Wait(TimeSpan.FromSeconds(5));
+                return false;
+            },
+            SetStartWithWindows = enabled =>
+            {
+                setThread = Environment.CurrentManagedThreadId;
+                setEntered.Set();
+                setRelease.Wait(TimeSpan.FromSeconds(5));
+                return StartWithWindowsResult.Success(enabled);
+            },
+        };
+        var vm = f.Vm();
+
+        var sw = Stopwatch.StartNew();
+        vm.LoadOptions();
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"LoadOptions bloqueou {sw.Elapsed.TotalMilliseconds:0} ms.");
+        Assert.True(vm.StartWithWindowsBusy);
+        Assert.True(readEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.NotEqual(callerThread, readThread);
+        readRelease.Set();
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.StartWithWindowsBusy);
+        Assert.False(vm.StartWithWindows);
+
+        sw.Restart();
+        vm.StartWithWindows = true;
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"A alteração bloqueou {sw.Elapsed.TotalMilliseconds:0} ms.");
+        Assert.True(vm.StartWithWindowsBusy);
+        Assert.True(setEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.NotEqual(callerThread, setThread);
+        setRelease.Set();
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.StartWithWindowsBusy);
+        Assert.True(vm.StartWithWindows);
+        Assert.Equal(new[] { true }, f.StartWithWindowsSet);
+    }
+
+    [Fact]
+    public async Task Iniciar_com_Windows_ignora_nova_alteracao_enquanto_ocupado()
+    {
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var f = new Fake
+        {
+            StartWithWindows = false,
+            SetStartWithWindows = enabled =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                return StartWithWindowsResult.Success(enabled);
+            },
+        };
+        var vm = f.Vm();
+        vm.LoadOptions();
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.StartWithWindows = true;
+        Assert.True(vm.StartWithWindowsBusy);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        vm.StartWithWindows = false;
+        Assert.Single(f.StartWithWindowsSet);
+        release.Set();
+        await vm.StartWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.StartWithWindows);
+        Assert.Single(f.StartWithWindowsSet);
+    }
+
+    [Fact]
+    public async Task Iniciar_o_agente_com_o_Windows_nao_bloqueia_a_thread_do_chamador()
+    {
+        int callerThread = Environment.CurrentManagedThreadId;
+        int setThread = 0;
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var f = new Fake
+        {
+            AgentWithWindows = true,
+            SetAgentWithWindows = enabled =>
+            {
+                setThread = Environment.CurrentManagedThreadId;
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                return AgentWithWindowsResult.Success(enabled);
+            },
+        };
+        var vm = f.Vm();
+        vm.LoadOptions();
+        await vm.AgentWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.AgentWithWindows = false;
+        Assert.True(vm.AgentWithWindowsBusy);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.NotEqual(callerThread, setThread);
+        release.Set();
+        await vm.AgentWithWindowsOperation.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(vm.AgentWithWindowsBusy);
+        Assert.False(vm.AgentWithWindows);
     }
 
     [Fact]
