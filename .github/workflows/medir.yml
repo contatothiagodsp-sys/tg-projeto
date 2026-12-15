@@ -77,14 +77,18 @@ jobs:
         run: |
           gh release download latest --repo $env:GITHUB_REPOSITORY --pattern tHgOptimization.exe --dir base
           gh release view latest --repo $env:GITHUB_REPOSITORY --json name --jq .name
+          gh release view latest --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName | Set-Content base\release-tag.txt -Encoding ascii
 
       - name: Medir
         shell: pwsh
         run: |
           if (-not $env:GITHUB_ACTIONS) { throw "Só no CI: este passo apaga a pasta de dados do tHg entre as rodadas." }
           $ErrorActionPreference = 'Continue'
+          $inv = [Globalization.CultureInfo]::InvariantCulture
           $dados = Join-Path $env:ProgramData 'tHgOptimization'
           $nucleos = [Environment]::ProcessorCount
+          $t55 = 55
+          $t90 = 90
           Write-Host "AMBIENTE nucleos=$nucleos ram=$([math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1))GB so=$((Get-CimInstance Win32_OperatingSystem).Caption)"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Foto($nome) {
@@ -96,8 +100,53 @@ jobs:
               $bmp.Save((Join-Path fotos "$nome.png")); $g.Dispose(); $bmp.Dispose()
             } catch { Write-Host "foto falhou: $_" }
           }
-          $metas = @{}
-          function Medir($rotulo, $exe, $rodada, $assentar = 60, $janelaCpu = 30) {
+          function Cpu-Agentes {
+            $s = 0.0
+            foreach ($a in @(Get-Process ThgAgent -ErrorAction SilentlyContinue)) {
+              try { $s += $a.TotalProcessorTime.TotalSeconds } catch { }
+            }
+            return $s
+          }
+          function Amostrar($p, $t) {
+            $ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            try { $p.Refresh() } catch { }
+            if ($p.HasExited) { return "AMOSTRA t=$t ts=$ts status=ausente motivo=processo_encerrado" }
+            $ag = @(Get-Process ThgAgent -ErrorAction SilentlyContinue)
+            $agPriv = ($ag | Measure-Object PrivateMemorySize64 -Sum).Sum
+            $agWs = ($ag | Measure-Object WorkingSet64 -Sum).Sum
+            if (-not $agPriv) { $agPriv = 0 }
+            if (-not $agWs) { $agWs = 0 }
+            $ativo = if ($ag.Count -gt 0) { 'sim' } else { 'nao' }
+            $appPriv = [math]::Round($p.PrivateMemorySize64 / 1MB)
+            $appWs = [math]::Round($p.WorkingSet64 / 1MB)
+            return "AMOSTRA t=$t ts=$ts app_privada_mb=$appPriv app_ws_mb=$appWs agentes=$($ag.Count) agente_ativo=$ativo agente_privada_mb=$([math]::Round($agPriv / 1MB)) agente_ws_mb=$([math]::Round($agWs / 1MB))"
+          }
+          # Salva o log identificado de cada rodada antes da próxima limpeza de $dados.
+          function Salvar-Logs($rotulo, $rodada, $linhas) {
+            $pasta = Join-Path 'medidas' $rotulo
+            New-Item -ItemType Directory -Force -Path $pasta | Out-Null
+            $pastaRodada = Join-Path $pasta "rodada-$rodada"
+            $logs = @(Get-ChildItem $dados -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.log' -or $_.Name -eq 'falhas.txt' })
+            if ($logs.Count -gt 0) {
+              New-Item -ItemType Directory -Force -Path $pastaRodada | Out-Null
+              foreach ($f in $logs) {
+                $rel = $f.FullName.Substring($dados.Length).TrimStart([char[]]@('\','/')) -replace '[\\/:*?"<>|]', '_'
+                $destino = Join-Path $pastaRodada $rel
+                Copy-Item -LiteralPath $f.FullName -Destination $destino -Force
+                $hash = (Get-FileHash -LiteralPath $destino -Algorithm SHA256).Hash
+                $linhas.Add("LOG arquivo=rodada-$rodada/$rel sha256=$hash")
+              }
+              $pintura = $logs | Select-String -Pattern 'Primeira pintura' -List | Select-Object -First 1
+              if ($pintura -and $pintura.Line -match 'Primeira pintura: (\d+) ms') { $linhas.Add("PINTURA ms=$($Matches[1])") } else { $linhas.Add("PINTURA status=ausente") }
+              $retrato = $logs | Select-String -Pattern '\[memória\]' -List | Select-Object -First 1
+              if ($retrato) { $linhas.Add("RETRATO status=presente texto=$($retrato.Line.Trim())") } else { $linhas.Add("RETRATO status=ausente") }
+            } else {
+              $linhas.Add("PINTURA status=ausente")
+              $linhas.Add("RETRATO status=ausente")
+            }
+            Set-Content -LiteralPath (Join-Path $pasta "rodada-$rodada.log") -Value $linhas -Encoding UTF8
+          }
+          function Medir($rotulo, $exe, $rodada, $sha, $m55 = $t55, $m90 = $t90, $janelaCpu = 30) {
             Get-Process tHgOptimization, ThgAgent -ErrorAction SilentlyContinue | Stop-Process -Force
             Start-Sleep 2
             Remove-Item $dados -Recurse -Force -ErrorAction SilentlyContinue   # instalação nova em toda rodada: mesmas condições
@@ -105,67 +154,87 @@ jobs:
             $p = Start-Process $exe -PassThru
             while (-not $p.HasExited -and $p.MainWindowHandle -eq 0 -and $sw.Elapsed.TotalSeconds -lt 120) { Start-Sleep -Milliseconds 50; $p.Refresh() }
             $janela = $sw.ElapsedMilliseconds
-            if ($p.HasExited) { Write-Host "MEDIDA $rotulo rodada=$rodada FECHOU codigo=$($p.ExitCode) em=${janela}ms"; return }
+            $versao = ''
+            try { $versao = (Get-Item $exe).VersionInfo.ProductVersion } catch { }
+            $linhas = New-Object System.Collections.Generic.List[string]
+            if ($rodada -ge 1) { $linhas.Add("RODADA rotulo=$rotulo rodada=$rodada sha=$sha versao=$versao") }
+            if ($p.HasExited) {
+              Write-Host "MEDIDA $rotulo rodada=$rodada FECHOU codigo=$($p.ExitCode) em=${janela}ms"
+              if ($rodada -ge 1) {
+                $linhas.Add("AMOSTRA t=${m55}s status=ausente motivo=processo_encerrado")
+                $linhas.Add("AMOSTRA t=${m90}s status=ausente motivo=processo_encerrado")
+                $linhas.Add("CPU status=ausente motivo=processo_encerrado")
+                Salvar-Logs $rotulo $rodada $linhas
+              }
+              return
+            }
             if ($p.MainWindowHandle -eq 0) { Write-Host "MEDIDA $rotulo rodada=$rodada SEM-JANELA em 120 s" }
-            Start-Sleep $assentar
-            $p.Refresh()
-            if ($p.HasExited) { Write-Host "MEDIDA $rotulo rodada=$rodada FECHOU-DEPOIS codigo=$($p.ExitCode)"; return }
-            $cpu0 = $p.TotalProcessorTime; Start-Sleep $janelaCpu; $p.Refresh(); $cpu1 = $p.TotalProcessorTime
-            $cpu = [math]::Round(($cpu1 - $cpu0).TotalSeconds / $janelaCpu / $nucleos * 100, 2)
-            $pintura = Get-ChildItem $dados -Recurse -File -ErrorAction SilentlyContinue | Select-String -Pattern 'Primeira pintura' -List | Select-Object -First 1
-            Write-Host ("MEDIDA $rotulo rodada=$rodada janela=${janela}ms ws={0}MB privada={1}MB handles={2} threads={3} cpu={4}% (media de ${janelaCpu}s, {5} nucleos) responde={6}" -f `
-              [math]::Round($p.WorkingSet64/1MB), [math]::Round($p.PrivateMemorySize64/1MB), $p.HandleCount, $p.Threads.Count, $cpu, $nucleos, $p.Responding)
-            if ($pintura) { Write-Host "PINTURA $rotulo rodada=$rodada $($pintura.Line.Trim())" }
-            $retrato = Get-ChildItem $dados -Recurse -File -ErrorAction SilentlyContinue | Select-String -Pattern '\[memória\]' -List | Select-Object -First 1
-            if ($retrato) { Write-Host "RETRATO $rotulo rodada=$rodada $($retrato.Line.Trim())" }
-            # Agentes (ThgAgent.exe) que o app abriu: entram no total, que é o que a meta de 80 MB mede.
-            $agentes = @(Get-Process ThgAgent -ErrorAction SilentlyContinue)
-            $agenteMb = [math]::Round((($agentes | Measure-Object PrivateMemorySize64 -Sum).Sum) / 1MB)
-            $agenteWs = [math]::Round((($agentes | Measure-Object WorkingSet64 -Sum).Sum) / 1MB)
-            Write-Host "AGENTE $rotulo rodada=$rodada processos=$($agentes.Count) ws=${agenteWs}MB privada=${agenteMb}MB"
-            if ($rodada -ge 1) {
-              $pinturaMs = $null
-              if ($pintura -and $pintura.Line -match 'Primeira pintura: (\d+) ms') { $pinturaMs = [int]$Matches[1] }
-              if (-not $metas.ContainsKey($rotulo)) { $metas[$rotulo] = @() }
-              $metas[$rotulo] += [pscustomobject]@{ Total = [math]::Round($p.PrivateMemorySize64/1MB) + $agenteMb; Pintura = $pinturaMs; Janela = $janela }
+            # Linhas gravadas: AMOSTRA t=55s ... e AMOSTRA t=90s ... com app e agente; CPU separada e somada.
+            $tempo = [Diagnostics.Stopwatch]::StartNew()
+            $espera = $m55 - $tempo.Elapsed.TotalSeconds
+            if ($espera -gt 0) { Start-Sleep -Milliseconds ([int]($espera * 1000)) }
+            $linha55 = Amostrar $p "${m55}s"
+            if ($rodada -ge 1) { $linhas.Add($linha55) }
+            Write-Host "MEDIDA $rotulo rodada=$rodada janela=${janela}ms $linha55"
+            $inicioCpu = $m90 - $janelaCpu
+            if ($inicioCpu -lt $m55) { $inicioCpu = $m55 }
+            $espera = $inicioCpu - $tempo.Elapsed.TotalSeconds
+            if ($espera -gt 0) { Start-Sleep -Milliseconds ([int]($espera * 1000)) }
+            $cpu0app = if ($p.HasExited) { 0.0 } else { $p.TotalProcessorTime.TotalSeconds }
+            $cpu0ag = Cpu-Agentes
+            $espera = $m90 - $tempo.Elapsed.TotalSeconds
+            if ($espera -gt 0) { Start-Sleep -Milliseconds ([int]($espera * 1000)) }
+            $cpu1app = if ($p.HasExited) { 0.0 } else { $p.TotalProcessorTime.TotalSeconds }
+            $cpu1ag = Cpu-Agentes
+            $linha90 = Amostrar $p "${m90}s"
+            if ($rodada -ge 1) { $linhas.Add($linha90) }
+            Write-Host "MEDIDA $rotulo rodada=$rodada $linha90"
+            if ($p.HasExited -or $linha55 -match 'status=ausente' -or $linha90 -match 'status=ausente') {
+              if ($rodada -ge 1) { $linhas.Add("CPU status=ausente motivo=processo_encerrado") }
+            } else {
+              $w = $m90 - $inicioCpu
+              if ($w -le 0) { $w = $janelaCpu }
+              $appPct = ($cpu1app - $cpu0app) / $w / $nucleos * 100
+              $agPct = ($cpu1ag - $cpu0ag) / $w / $nucleos * 100
+              if ($appPct -lt 0) { $appPct = 0 }
+              if ($agPct -lt 0) { $agPct = 0 }
+              $somaPct = $appPct + $agPct
+              $cpuLinha = "CPU janela_s=$w app_pct=$($appPct.ToString('0.##', $inv)) agente_pct=$($agPct.ToString('0.##', $inv)) soma_pct=$($somaPct.ToString('0.##', $inv))"
+              if ($rodada -ge 1) { $linhas.Add($cpuLinha) }
+              Write-Host "MEDIDA $rotulo rodada=$rodada $cpuLinha"
             }
             if ($rodada -eq 1) { Foto "$rotulo" }
             Stop-Process -Id $p.Id -Force; $p.WaitForExit(15000) | Out-Null
             Get-Process ThgAgent -ErrorAction SilentlyContinue | Stop-Process -Force
+            if ($rodada -ge 1) { Salvar-Logs $rotulo $rodada $linhas }
           }
           $novo = (Resolve-Path novo\tHgOptimization.exe).Path; $base = (Resolve-Path base\tHgOptimization.exe).Path
           $fixa = if (Test-Path fixa\tHgOptimization.exe) { (Resolve-Path fixa\tHgOptimization.exe).Path } else { $null }
+          $shaNovo = (git rev-parse HEAD).Trim()
+          $shaFixa = '924264c'
+          $shaBase = if (Test-Path base\release-tag.txt) { (Get-Content base\release-tag.txt -Raw).Trim() } else { 'latest' }
           Write-Host "VERSOES novo=$((Get-Item $novo).VersionInfo.ProductVersion) ($((Get-Item $novo).Length) bytes) base=$((Get-Item $base).VersionInfo.ProductVersion) ($((Get-Item $base).Length) bytes) fixa=$(if ($fixa) { (Get-Item $fixa).VersionInfo.ProductVersion } else { 'não compilou' })"
           # Aquecimento: a primeira abertura de cada .exe extrai as bibliotecas nativas e não entra na conta.
-          Medir 'aquecimento-base' $base 0 15 5
-          Medir 'aquecimento-novo' $novo 0 15 5
-          if ($fixa) { Medir 'aquecimento-fixa' $fixa 0 15 5 }
+          Medir 'aquecimento-base' $base 0 $shaBase 15 20 5
+          Medir 'aquecimento-novo' $novo 0 $shaNovo 15 20 5
+          if ($fixa) { Medir 'aquecimento-fixa' $fixa 0 $shaFixa 15 20 5 }
           $extras = @(Get-ChildItem extra -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'tHgOptimization.exe') })
-          foreach ($x in $extras) { Medir "aquecimento-$($x.Name)" (Join-Path $x.FullName 'tHgOptimization.exe') 0 15 5 }
+          foreach ($x in $extras) { Medir "aquecimento-$($x.Name)" (Join-Path $x.FullName 'tHgOptimization.exe') 0 $x.Name 15 20 5 }
           foreach ($r in 1..3) {
-            Medir 'base' $base $r; Medir 'novo' $novo $r; if ($fixa) { Medir 'fixa' $fixa $r }
-            foreach ($x in $extras) { Medir "c-$($x.Name)" (Join-Path $x.FullName 'tHgOptimization.exe') $r }
+            Medir 'base' $base $r $shaBase $t55 $t90 30
+            Medir 'novo' $novo $r $shaNovo $t55 $t90 30
+            if ($fixa) { Medir 'fixa' $fixa $r $shaFixa $t55 $t90 30 }
+            foreach ($x in $extras) { Medir "c-$($x.Name)" (Join-Path $x.FullName 'tHgOptimization.exe') $r $x.Name $t55 $t90 30 }
           }
-          # Média das 3 rodadas contra as metas. App + agentes, memória privada.
-          foreach ($k in $metas.Keys) {
-            $m = $metas[$k]
-            $total = [math]::Round(($m | Measure-Object Total -Average).Average)
-            $comPintura = @($m | Where-Object { $_.Pintura -ne $null })
-            $pint = if ($comPintura.Count) { [math]::Round(($comPintura | Measure-Object Pintura -Average).Average) } else { $null }
-            $jan = [math]::Round(($m | Measure-Object Janela -Average).Average)
-            $okMem = if ($total -le 80) { 'cumpre' } else { 'acima' }
-            $okPint = if ($pint -eq $null) { 'sem registro' } elseif ($pint -lt 1500) { 'cumpre' } else { 'acima' }
-            Write-Host "META $k memoria_total=${total}MB (meta 80 MB: $okMem) primeira_pintura=$(if ($pint -ne $null) { "${pint}ms" } else { '?' }) (meta 1500 ms: $okPint) janela=${jan}ms"
-          }
-          # O que o app registrou na última rodada (versão nova): erros e falhas aparecem aqui.
-          Get-ChildItem $dados -Recurse -File -Include *.log, falhas.txt -ErrorAction SilentlyContinue | ForEach-Object {
-            Write-Host "---- $($_.Name) ($($_.Length) bytes)"; Get-Content $_.FullName -Tail 60 | ForEach-Object { Write-Host $_ }
-          }
+          # Resume os logs salvos rodada a rodada: 55 s e 90 s, app e agente, presença do agente, SHA e n esperado/observado.
+          & .github/scripts/measure-summary.ps1 -LogDir medidas -ExpectedRounds 3
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: medicao-fotos
-          path: fotos/
+          path: |
+            fotos/
+            medidas/
           if-no-files-found: ignore
           retention-days: 7
