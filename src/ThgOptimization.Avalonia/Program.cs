@@ -58,6 +58,14 @@ internal static class Program
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int RunBenchWorker(string[] args) => BenchWorker.Main(args);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int RunSelfTestCommand(string[] args) =>
+        Core.Diagnostics.SelfTestCommand.Run(
+            args,
+            () => new Core.Diagnostics.WindowsSelfTestProvider(),
+            Console.Out,
+            Console.Error);
+
     public static int Main(string[] args)
     {
         ProcessHardening.Apply();
@@ -94,6 +102,9 @@ internal static class Program
             if (!ProtectedFolderReady(out _)) return 0;
             return DduCleaner.WorkerMain(args.Contains("--finish"));
         }
+
+        if (Core.Diagnostics.SelfTestCommand.Matches(args))
+            return RunSelfTestCommand(args);
 
         int at = Array.IndexOf(args, "--after");
         if (at >= 0 && at + 1 < args.Length && int.TryParse(args[at + 1], out int pid))
