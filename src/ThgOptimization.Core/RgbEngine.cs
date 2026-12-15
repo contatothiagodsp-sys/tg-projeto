@@ -14,7 +14,9 @@ public sealed class RgbEngine : IDisposable
 {
     private readonly object _gate = new();
     private readonly SemaphoreSlim _operations = new(1, 1);
-    private readonly LightPump _pump = new();
+    private LightPump? _pump;
+
+    internal LightPump? PumpForTests => _pump;
     private readonly List<LightDevice> _devices = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private CancellationTokenSource? _cts;
@@ -26,7 +28,7 @@ public sealed class RgbEngine : IDisposable
     private bool _disposed;
 
     public bool Running { get { lock (_gate) return _cts != null && !_loop.IsCompleted; } }
-    public long FailedSends => _pump.FailedSends;
+    public long FailedSends { get { lock (_gate) return _pump?.FailedSends ?? 0; } }
 
     /// <summary>Troca somente o efeito, sem mexer nos dispositivos já assumidos.</summary>
     public void ConfigureEffect(
@@ -89,9 +91,10 @@ public sealed class RgbEngine : IDisposable
                 _devices.Clear();
                 _devices.AddRange(acquired);
                 if (_disposed || acquired.Count == 0) return;
+                var pump = _pump ??= new LightPump();
                 _cts = new CancellationTokenSource();
                 var ct = _cts.Token;
-                _loop = Task.Run(() => RunLoopAsync(ct), ct);
+                _loop = Task.Run(() => RunLoopAsync(pump, ct), ct);
             }
         }
         finally
@@ -118,6 +121,7 @@ public sealed class RgbEngine : IDisposable
         CancellationTokenSource? cts;
         Task loop;
         List<LightDevice> snapshot;
+        LightPump? pump;
         lock (_gate)
         {
             cts = _cts;
@@ -126,13 +130,14 @@ public sealed class RgbEngine : IDisposable
             _loop = Task.CompletedTask;
             snapshot = _devices.ToList();
             _devices.Clear();
+            pump = _pump;
         }
         cts?.Cancel();
         try { await loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) { }
         cts?.Dispose();
 
-        _pump.Drain(TimeSpan.FromMilliseconds(500));
+        pump?.Drain(TimeSpan.FromMilliseconds(500));
         var backends = new HashSet<ILightBackend>();
         foreach (var d in snapshot)
         {
@@ -152,7 +157,7 @@ public sealed class RgbEngine : IDisposable
         }
     }
 
-    private async Task RunLoopAsync(CancellationToken ct)
+    private async Task RunLoopAsync(LightPump pump, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -180,7 +185,7 @@ public sealed class RgbEngine : IDisposable
                     int count = Math.Max(1, d.LedCount);
                     var frame = new (byte R, byte G, byte B)[count];
                     RenderFrame(frame, d.LedX, mode, color, t, tempC);
-                    _pump.Post(d, frame, null);
+                    pump.Post(d, frame, null);
                 }
             }
 
@@ -253,6 +258,12 @@ public sealed class RgbEngine : IDisposable
         }
         try { StopAsync().GetAwaiter().GetResult(); }
         catch (Exception ex) { AppLog.Debug("rgb", ex); }
-        _pump.Dispose();
+        LightPump? pump;
+        lock (_gate)
+        {
+            pump = _pump;
+            _pump = null;
+        }
+        pump?.Dispose();
     }
 }
