@@ -1,3 +1,4 @@
+use crate::nvml::NvmlSession;
 use crate::{nvml, AppState};
 use std::collections::HashMap;
 use std::ptr::null_mut;
@@ -221,7 +222,8 @@ impl<P: nvml::NvmlProvider> GpuSampleArbiter<P> {
                     .temp_c
                     .map(|temp| temp as f64)
                     .filter(|temp| {
-                        temp.is_finite() && *temp >= GPU_TEMP_MIN_C && *temp <= GPU_TEMP_MAX_C
+                        temp.is_finite()
+                            && (GPU_TEMP_MIN_C..=GPU_TEMP_MAX_C).contains(temp)
                     })?;
                 Some(GpuSample {
                     temp_c,

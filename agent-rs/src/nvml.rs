@@ -152,11 +152,15 @@ impl SystemNvmlSession {
 
         Some(Self {
             lib,
-            shutdown: std::mem::transmute(shutdown_addr),
-            get_count: std::mem::transmute(get_count_addr),
-            get_handle_by_index: std::mem::transmute(get_handle_by_index_addr),
-            get_handle_by_uuid: std::mem::transmute(get_handle_by_uuid_addr),
-            get_uuid: std::mem::transmute(get_uuid_addr),
+            shutdown: std::mem::transmute::<*const (), FnShutdown>(shutdown_addr),
+            get_count: std::mem::transmute::<*const (), FnGetCount>(get_count_addr),
+            get_handle_by_index: std::mem::transmute::<*const (), FnGetHandle>(
+                get_handle_by_index_addr,
+            ),
+            get_handle_by_uuid: std::mem::transmute::<*const (), FnGetHandleByUuid>(
+                get_handle_by_uuid_addr,
+            ),
+            get_uuid: std::mem::transmute::<*const (), FnGetUuid>(get_uuid_addr),
             get_temp,
             get_util,
             get_clock,
