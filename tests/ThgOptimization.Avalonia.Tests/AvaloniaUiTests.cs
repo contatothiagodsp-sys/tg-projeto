@@ -1,9 +1,11 @@
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -1015,6 +1017,113 @@ public sealed class AvaloniaUiTests
         }
         finally
         {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public void L050_SetTone_nao_altera_classes_quando_o_tom_ja_esta_aplicado()
+    {
+        var txt = new TextBlock { Classes = { "ToneText", "Ok" } };
+        int changes = 0;
+        ((INotifyCollectionChanged)txt.Classes).CollectionChanged += (_, _) => changes++;
+
+        for (int i = 0; i < 60; i++) UiStyle.SetTone(txt, "Ok");
+        Assert.Equal(0, changes);
+        Assert.Contains("Ok", txt.Classes);
+
+        UiStyle.SetTone(txt, null);
+        Assert.Equal(1, changes);
+        Assert.DoesNotContain("Ok", txt.Classes);
+        UiStyle.SetTone(txt, null);
+        Assert.Equal(1, changes);
+
+        UiStyle.SetTone(txt, "Warn");
+        Assert.Equal(2, changes);
+        Assert.Contains("Warn", txt.Classes);
+        Assert.Contains("ToneText", txt.Classes);
+        UiStyle.SetTone(txt, "Warn");
+        Assert.Equal(2, changes);
+    }
+
+    [AvaloniaFact]
+    public void L050_pill_do_topo_nao_reaplica_classes_em_tiques_constantes()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { AutoGameMode = true };
+        var win = new MainWindow(settings, monitor, null);
+        var btn = win.FindControl<Button>("BtnTopBoost")!;
+        var dot = win.FindControl<Ellipse>("DotTopBoost")!;
+        var txt = win.FindControl<TextBlock>("TxtTopBoost")!;
+        int changes = 0;
+        void Count(object? sender, NotifyCollectionChangedEventArgs e) => changes++;
+        try
+        {
+            win.Show();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            ((INotifyCollectionChanged)btn.Classes).CollectionChanged += Count;
+            ((INotifyCollectionChanged)dot.Classes).CollectionChanged += Count;
+            ((INotifyCollectionChanged)txt.Classes).CollectionChanged += Count;
+
+            for (int i = 0; i < 60; i++) win.RefreshTopBoostPill();
+            Assert.Equal(0, changes);
+            Assert.Contains("Active", btn.Classes);
+            Assert.Contains("Ok", dot.Classes);
+            Assert.Contains("Ok", txt.Classes);
+            Assert.Equal("GAME BOOST ATIVO", txt.Text);
+
+            settings.AutoGameMode = false;
+            win.RefreshTopBoostPill();
+            Assert.True(changes > 0);
+            Assert.DoesNotContain("Active", btn.Classes);
+            Assert.DoesNotContain("Ok", dot.Classes);
+            Assert.DoesNotContain("Ok", txt.Classes);
+            Assert.Equal("GAME BOOST OFF", txt.Text);
+            int afterOff = changes;
+            for (int i = 0; i < 60; i++) win.RefreshTopBoostPill();
+            Assert.Equal(afterOff, changes);
+
+            settings.AutoGameMode = true;
+            win.RefreshTopBoostPill();
+            Assert.True(changes > afterOff);
+            Assert.Contains("Active", btn.Classes);
+            Assert.Contains("Ok", dot.Classes);
+            Assert.Contains("Ok", txt.Classes);
+            Assert.Equal("GAME BOOST ATIVO", txt.Text);
+            int afterOn = changes;
+
+            foreach (string mode in new[] { ThemeManager.Light, ThemeManager.Dark, ThemeManager.Obsidian })
+            {
+                ThemeManager.SetMode(mode);
+                win.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(afterOn, changes);
+                Assert.Contains("Active", btn.Classes);
+                Assert.Contains("Ok", dot.Classes);
+                Assert.Contains("Ok", txt.Classes);
+                var expected = Assert.IsType<SolidColorBrush>(Application.Current!.Resources["GoodText"]).Color;
+                Assert.Equal(expected, Assert.IsType<SolidColorBrush>(txt.Foreground).Color);
+            }
+
+            win.Hide();
+            settings.AutoGameMode = false;
+            win.RefreshTopBoostPill();
+            win.ShowFromTray();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(win.IsVisible);
+            Assert.DoesNotContain("Active", btn.Classes);
+            Assert.DoesNotContain("Ok", dot.Classes);
+            Assert.DoesNotContain("Ok", txt.Classes);
+            Assert.Equal("GAME BOOST OFF", txt.Text);
+        }
+        finally
+        {
+            ((INotifyCollectionChanged)btn.Classes).CollectionChanged -= Count;
+            ((INotifyCollectionChanged)dot.Classes).CollectionChanged -= Count;
+            ((INotifyCollectionChanged)txt.Classes).CollectionChanged -= Count;
+            ThemeManager.SetMode(ThemeManager.Dark);
             win.ExitApp();
         }
     }

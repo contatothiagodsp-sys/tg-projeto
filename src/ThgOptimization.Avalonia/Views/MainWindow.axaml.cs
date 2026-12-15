@@ -51,6 +51,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _tickTimer;
     private readonly TickGuard _tickGuard = new("janela");
     private bool _tickRunning;
+    private bool? _topBoostDrawn;
 
     private readonly Func<bool, CancellationToken, Task<UpdateInfo?>> _updateCheck;
     private readonly bool _updateCheckInjected;
@@ -269,12 +270,18 @@ public partial class MainWindow : Window
     internal void RefreshTopBoostPill()
     {
         bool on = _ctx.BoostActive;
-        BtnTopBoost.Classes.Remove("Active");
-        if (on) BtnTopBoost.Classes.Add("Active");
+        _vm.RefreshBoostState();
+        if (_topBoostDrawn == on) return;
+        _topBoostDrawn = on;
+        DrawTopBoost(on);
+    }
+
+    private void DrawTopBoost(bool on)
+    {
+        UiStyle.SetClass(BtnTopBoost, "Active", on);
         UiStyle.SetTone(DotTopBoost, on ? "Ok" : null);
         UiStyle.SetTone(TxtTopBoost, on ? "Ok" : null);
         TxtTopBoost.Text = on ? "GAME BOOST ATIVO" : "GAME BOOST OFF";
-        _vm.RefreshBoostState();
     }
 
     // ---------------- Navegação Lazy ----------------

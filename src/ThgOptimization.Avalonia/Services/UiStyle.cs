@@ -12,12 +12,19 @@ public static class UiStyle
 {
     private static readonly string[] ToneClasses = ["Ok", "Warn", "Bad", "AccentPill", "AccentText", "PrimaryFg"];
 
+    public static void SetClass(Control c, string cls, bool on)
+    {
+        bool has = c.Classes.Contains(cls);
+        if (on && !has) c.Classes.Add(cls);
+        else if (!on && has) c.Classes.Remove(cls);
+    }
+
     public static void SetTone(Control c, string? toneClass)
     {
         foreach (string cls in ToneClasses)
-            c.Classes.Remove(cls);
-        if (!string.IsNullOrEmpty(toneClass))
-            c.Classes.Add(toneClass);
+            SetClass(c, cls, cls == toneClass);
+        if (!string.IsNullOrEmpty(toneClass) && !ToneClasses.Contains(toneClass))
+            SetClass(c, toneClass, true);
     }
 
     public static Border MakePill(string text, string bgTone, string? fgTone = null)
