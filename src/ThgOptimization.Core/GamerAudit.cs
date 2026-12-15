@@ -101,9 +101,33 @@ public static class GamerAudit
         public Func<string, bool> HasBackup { get; init; } = _ => false;
     }
 
+    public static readonly TimeSpan DefaultBudget = Wmi.DefaultTimeout;
+
     public static List<GamerCheck> Run(Context ctx)
     {
+        if (Wmi.HasBudget) return RunCore(ctx);
+        using var scope = Wmi.UseBudget(DefaultBudget);
+        return RunCore(ctx);
+    }
+
+    private static List<GamerCheck> RunCore(Context ctx)
+    {
         var list = new List<GamerCheck>();
+        bool incomplete = false;
+
+        bool Stopped()
+        {
+            if (incomplete) return true;
+            if (Wmi.BudgetExpired || Wmi.CurrentCancellationToken.IsCancellationRequested)
+            {
+                incomplete = true;
+                return true;
+            }
+            return false;
+        }
+
+        if (Stopped()) return MarkIncomplete(list);
+
         var power = Power();
         bool laptop = ctx.IsLaptop ?? power.HasBattery;
         static T Try<T>(Func<T> f, T fallback) { try { return f(); } catch { return fallback; } }
@@ -116,9 +140,12 @@ public static class GamerAudit
 
         void Add(string id, string area, string title, Func<GamerCheck?> build)
         {
+            if (Stopped()) return;
             try { if (build() is { } c) list.Add(c); }
+            catch (OperationCanceledException) { incomplete = true; }
             catch (Exception ex)
             {
+                if (Stopped()) return;
                 list.Add(new GamerCheck { Id = id, Area = area, Title = title, Weight = 0, Level = CheckLevel.Info,
                                           Found = "Não foi possível verificar", Advice = ex.Message });
             }
@@ -131,11 +158,12 @@ public static class GamerAudit
         (string Maker, string Model) board = ("", "");
         List<string> runningProcs = new();
         Parallel.Invoke(
-            () => ram = Try(Memory, new List<Dimm>()),
-            () => displays = Try(DisplayTuner.List, new List<DisplayState>()),
-            () => amd = cpu.Contains("Ryzen", StringComparison.OrdinalIgnoreCase) ? Try(AmdDevices, new()) : new(),
-            () => board = Try(OcCheck.Motherboard, ("", "")),
-            () => runningProcs = Try(() => Infrastructure.ProcessUtil.Snapshot().Select(p => p.Name).ToList(), new List<string>()));
+            () => { if (!Stopped()) ram = Try(Memory, new List<Dimm>()); },
+            () => { if (!Stopped()) displays = Try(DisplayTuner.List, new List<DisplayState>()); },
+            () => { if (!Stopped()) amd = cpu.Contains("Ryzen", StringComparison.OrdinalIgnoreCase) ? Try(AmdDevices, new()) : new(); },
+            () => { if (!Stopped()) board = Try(OcCheck.Motherboard, ("", "")); },
+            () => { if (!Stopped()) runningProcs = Try(() => Infrastructure.ProcessUtil.Snapshot().Select(p => p.Name).ToList(), new List<string>()); });
+        if (Stopped()) return MarkIncomplete(list);
 
         // ---------------- HARDWARE ----------------
         Add("ram.xmp", "BIOS", "Memória no perfil XMP / EXPO", () => CheckXmp(ram, laptop));
@@ -258,8 +286,28 @@ public static class GamerAudit
         }
         catch (Exception swallowed) { Infrastructure.AppLog.Debug("gameraudit", swallowed); }
 
+        if (Stopped()) return MarkIncomplete(list);
+
         return list.OrderBy(c => c.Level switch { CheckLevel.Bad => 0, CheckLevel.Warn => 1, CheckLevel.Info => 3, _ => 2 })
                    .ThenByDescending(c => c.Weight).ToList();
+    }
+
+    private static List<GamerCheck> MarkIncomplete(List<GamerCheck> list)
+    {
+        var ordered = list.Where(c => c.Id != "audit.incomplete")
+                          .OrderBy(c => c.Level switch { CheckLevel.Bad => 0, CheckLevel.Warn => 1, CheckLevel.Info => 3, _ => 2 })
+                          .ThenByDescending(c => c.Weight).ToList();
+        ordered.Insert(0, new GamerCheck
+        {
+            Id = "audit.incomplete",
+            Area = "WINDOWS",
+            Title = "Auditoria incompleta",
+            Found = "Tempo limite atingido",
+            Level = CheckLevel.Info,
+            Weight = 0,
+            Advice = "Alguns itens não foram verificados. Rode a auditoria de novo para completar.",
+        });
+        return ordered;
     }
 
     public static AuditScore Score(IEnumerable<GamerCheck> checks, bool security = false)

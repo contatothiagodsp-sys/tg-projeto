@@ -10,7 +10,9 @@ public sealed record AuditServices(
     AppSettings Settings,
     Action Save,
     Func<string, string, string, string, Task<bool>> Confirm,
-    Action<string, string> Toast);
+    Action<string, string> Toast,
+    Func<CancellationToken, List<GamerCheck>>? RunCancellable = null,
+    TimeSpan? Budget = null);
 
 /// <summary>Uma linha da auditoria. O botão de correção aplica só este item.</summary>
 public sealed partial class CheckRow : ObservableObject
@@ -51,7 +53,11 @@ public sealed partial class AuditViewModel : ObservableObject
     private readonly AuditServices _svc;
     private readonly string _name;
     private readonly bool _security;
+    private readonly TimeSpan _budget;
     private List<GamerCheck> _last = new();
+    private Task<List<GamerCheck>>? _inFlight;
+    private int _generation;
+    private static readonly TimeSpan TimeoutGrace = TimeSpan.FromMilliseconds(100);
 
     /// <param name="name">TURBO ou SHIELD, como aparece na nota.</param>
     /// <param name="security">Pesos de segurança na nota (SHIELD).</param>
@@ -63,6 +69,7 @@ public sealed partial class AuditViewModel : ObservableObject
         _security = security;
         CanFix = canFix;
         _runningText = runningText;
+        _budget = services.Budget is { } budget && budget > TimeSpan.Zero ? budget : Infrastructure.Wmi.DefaultTimeout;
         Score = idleTitle;
     }
 
@@ -74,6 +81,7 @@ public sealed partial class AuditViewModel : ObservableObject
     [ObservableProperty] private string _score;
     [ObservableProperty] private bool _running;
     [ObservableProperty] private bool _onlyIssues = true;
+    [ObservableProperty] private bool _isIncomplete;
 
     public bool HasResult => _last.Count > 0;
 
@@ -86,22 +94,94 @@ public sealed partial class AuditViewModel : ObservableObject
     public async Task Run()
     {
         if (Running) return;
+        if (Volatile.Read(ref _inFlight) is { IsCompleted: false })
+        {
+            Score = $"A auditoria {_name} ainda está concluindo a coleta anterior. Aguarde alguns instantes e rode de novo.";
+            return;
+        }
+
+        int generation = ++_generation;
         Running = true;
+        IsIncomplete = false;
         Score = _runningText;
+        var cts = new CancellationTokenSource();
+        Task<List<GamerCheck>> task;
+        using (Infrastructure.Wmi.UseBudget(_budget, cts.Token))
+        {
+            task = Task.Run(() => _svc.RunCancellable is { } cancellable ? cancellable(cts.Token) : _svc.Run(), cts.Token);
+        }
+        Volatile.Write(ref _inFlight, task);
+        _ = task.ContinueWith(t =>
+        {
+            _ = t.Exception;
+            if (ReferenceEquals(Volatile.Read(ref _inFlight), t)) Volatile.Write(ref _inFlight, null);
+            cts.Dispose();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
         try
         {
-            _last = await Task.Run(_svc.Run);
-            var s = GamerAudit.Score(_last, _security);
-            Score = $"Nota {_name}: {s.Total}/100 · {s.Verdict} ({s.Problems} pendência(s))";
-            OnPropertyChanged(nameof(HasResult));
-            Render();
-        }
-        catch (Exception ex)
-        {
-            Infrastructure.AppLog.Warn(_name.ToLowerInvariant(), ex);
-            Score = $"Não deu para auditar: {Infrastructure.FriendlyError.Of(ex)}";
+            using var delayCts = new CancellationTokenSource();
+            var finished = await Task.WhenAny(task, Task.Delay(_budget, delayCts.Token)).ConfigureAwait(false);
+            if (finished == task)
+            {
+                delayCts.Cancel();
+                try
+                {
+                    var result = await task.ConfigureAwait(false);
+                    if (generation != _generation) return;
+                    ApplyResult(result, incomplete: false);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (generation != _generation) return;
+                    MarkIncompleteWithoutResult();
+                }
+                catch (Exception ex)
+                {
+                    if (generation != _generation) return;
+                    Infrastructure.AppLog.Warn(_name.ToLowerInvariant(), ex);
+                    Score = $"Não deu para auditar: {Infrastructure.FriendlyError.Of(ex)}";
+                }
+                return;
+            }
+
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            var grace = await Task.WhenAny(task, Task.Delay(TimeoutGrace)).ConfigureAwait(false);
+            List<GamerCheck>? partial = null;
+            if (grace == task)
+            {
+                try { partial = await task.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Infrastructure.AppLog.Warn(_name.ToLowerInvariant(), ex); }
+            }
+            if (generation != _generation) return;
+            if (partial is { Count: > 0 } && partial.Any(c => c.Id != "audit.incomplete"))
+                ApplyResult(partial, incomplete: true);
+            else
+                MarkIncompleteWithoutResult();
+            _generation++;
         }
         finally { Running = false; }
+    }
+
+    private void ApplyResult(List<GamerCheck> checks, bool incomplete)
+    {
+        _last = checks;
+        IsIncomplete = incomplete || checks.Any(c => c.Id == "audit.incomplete");
+        var s = GamerAudit.Score(_last, _security);
+        string suffix = IsIncomplete ? " · incompleta" : "";
+        Score = $"Nota {_name}: {s.Total}/100 · {s.Verdict} ({s.Problems} pendência(s)){suffix}";
+        OnPropertyChanged(nameof(HasResult));
+        Render();
+    }
+
+    private void MarkIncompleteWithoutResult()
+    {
+        _last = new();
+        IsIncomplete = true;
+        Score = $"Auditoria {_name} incompleta — o tempo limite foi atingido. Rode de novo para completar.";
+        OnPropertyChanged(nameof(HasResult));
+        Render();
     }
 
     /// <summary>Pendências primeiro; com o filtro ligado, só elas (se houver alguma).</summary>
