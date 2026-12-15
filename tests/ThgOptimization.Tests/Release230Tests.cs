@@ -97,7 +97,9 @@ public class Release230Tests
         var after = new QuickValidationSnapshot(now.AddSeconds(15), "Depois", true, 1120, 1100, 44.0, 72.0, 5200, 1.00, 11, 15, 92);
 
         var cmp = QuickSystemValidator.Compare(before, after);
-        Assert.All(cmp.Rows, r => Assert.True(r.Goodness > 0, $"Esperado ganho positivo para {r.Metric}"));
+        Assert.All(cmp.Rows.Where(r => r.Kind == QuickValidationMetricKind.Physical), r => Assert.True(r.Goodness > 0, $"Esperado ganho positivo para {r.Metric}"));
+        var inventory = cmp.Rows.Single(r => r.Kind == QuickValidationMetricKind.Inventory);
+        Assert.Equal(0, inventory.Goodness);
         Assert.Contains("Ganho real detectado", cmp.Headline);
 
         var noisyAfter = new QuickValidationSnapshot(now.AddSeconds(15), "Depois", true, 1005, 1785, 40.2, 79.5, 4020, 15.60, 3, 15, 72);

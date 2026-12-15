@@ -138,7 +138,7 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
 
     internal static DiagnosticsServices DiagnosticsFor(AppSessionContext ctx) => new(
         Crash: changes => Core.Diagnostics.CrashDoctor.Run(changes),
-        Validate: () => QuickSystemValidator.Run("Driver", ctx.BoostActive, 0, ctx.Tweaks.Count, 0, null, CancellationToken.None),
+        Validate: () => QuickSystemValidator.Run("Driver", ctx.BoostActive, null, ctx.Tweaks.Count, null, null, CancellationToken.None),
         CurrentDriver: () => Core.Intelligence.UpdateRegression.Fingerprint().Driver,
         Journal: () => ctx.Intelligence?.Store.Read(d => d.Journal.ToList()) ?? new List<Core.Intelligence.ActionRecord>(),
         SystemReport: () => ReportBuilder.Save(ReportBuilder.Collect(ctx.SystemInfo, ctx.Gpus, ctx.Monitor.Rows.ToList(),
@@ -216,24 +216,35 @@ public partial class BenchPage : UserControl, ILazyPage, IDisposable
             string.Join("\n", cmp.Rows.Select(r => $"• {r.Metric}: {r.Before} → {r.After} ({r.DeltaText})"));
     }
 
-    private async Task<QuickValidationSnapshot?> RunValidatorAsync(string label)
+    internal Task<QuickValidationSnapshot?> RunValidatorAsync(string label) =>
+        RunValidatorAsync(label, run: null);
+
+    internal async Task<QuickValidationSnapshot?> RunValidatorAsync(string label, Func<QuickValidationSnapshot>? run)
     {
-        if (_ctx == null) return null;
+        if (run == null && _ctx == null) return null;
         BtnValBefore.IsEnabled = BtnValAfter.IsEnabled = false;
         try
         {
-            return await Task.Run(() => QuickSystemValidator.Run(
-                label,
-                _ctx.BoostActive,
-                0,
-                _ctx.Tweaks.Count,
-                0,
-                msg => Dispatcher.UIThread.Post(() => TxtValStatus.Text = msg),
-                CancellationToken.None));
+            var snapshot = await Task.Run(() => run != null
+                ? run()
+                : QuickSystemValidator.Run(
+                    label,
+                    _ctx!.BoostActive,
+                    null,
+                    _ctx.Tweaks.Count,
+                    null,
+                    msg => Dispatcher.UIThread.Post(() => TxtValStatus.Text = msg),
+                    CancellationToken.None));
+            TxtValStatus.Text = "Concluído.";
+            return snapshot;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            TxtValStatus.Text = "Falhou: " + Infrastructure.FriendlyError.Of(ex);
+            return null;
         }
         finally
         {
-            TxtValStatus.Text = "Concluído.";
             BtnValBefore.IsEnabled = BtnValAfter.IsEnabled = true;
         }
     }

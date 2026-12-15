@@ -14,16 +14,24 @@ public sealed record QuickValidationSnapshot(
     double RamLatencyNs,
     double FreeRamMb,
     double TimerResMs,
-    int TweaksActive,
-    int TweaksTotal,
-    int TurboScore);
+    int? TweaksActive,
+    int? TweaksTotal,
+    int? TurboScore);
+
+public enum QuickValidationMetricKind
+{
+    Physical,
+    Configuration,
+    Inventory,
+}
 
 public sealed record QuickValidationDelta(
     string Metric,
     string Before,
     string After,
     string DeltaText,
-    double Goodness);
+    double Goodness,
+    QuickValidationMetricKind Kind = QuickValidationMetricKind.Physical);
 
 public sealed record QuickValidationComparison(
     QuickValidationSnapshot Before,
@@ -41,9 +49,9 @@ public static class QuickSystemValidator
     public static QuickValidationSnapshot Run(
         string label,
         bool gamerModeActive,
-        int tweaksActive,
-        int tweaksTotal,
-        int turboScore,
+        int? tweaksActive,
+        int? tweaksTotal,
+        int? turboScore,
         Action<string>? progress,
         CancellationToken ct)
     {
@@ -103,11 +111,11 @@ public static class QuickSystemValidator
             rows.Add(new QuickValidationDelta(name, $"{b.ToString(fmt)}{unit}", $"{a.ToString(fmt)}{unit}", delta, goodness));
         }
 
-        void AddAbsMetric(string name, double b, double a, string fmt, string unit, bool higherIsBetter, double deadbandAbs, bool validBoth = true)
+        void AddAbsMetric(string name, double b, double a, string fmt, string unit, bool higherIsBetter, double deadbandAbs, bool validBoth = true, bool countsAsPerformance = true, QuickValidationMetricKind kind = QuickValidationMetricKind.Physical)
         {
             if (!validBoth)
             {
-                rows.Add(new QuickValidationDelta(name, "—", "—", "—", 0));
+                rows.Add(new QuickValidationDelta(name, "—", "—", "—", 0, kind));
                 return;
             }
             double diff = a - b;
@@ -115,9 +123,12 @@ public static class QuickSystemValidator
             double goodness = neutral ? 0 : (higherIsBetter ? diff : -diff);
             string arrow = neutral ? "≈" : diff > 0 ? "▲" : "▼";
             string delta = neutral ? "≈ sem mudança" : $"{arrow} {diff.ToString("+" + fmt + ";-" + fmt)}{unit}";
-            if (goodness > 0) improved++;
-            else if (goodness < 0) regressed++;
-            rows.Add(new QuickValidationDelta(name, $"{b.ToString(fmt)}{unit}", $"{a.ToString(fmt)}{unit}", delta, goodness));
+            if (countsAsPerformance)
+            {
+                if (goodness > 0) improved++;
+                else if (goodness < 0) regressed++;
+            }
+            rows.Add(new QuickValidationDelta(name, $"{b.ToString(fmt)}{unit}", $"{a.ToString(fmt)}{unit}", delta, goodness, kind));
         }
 
         AddPctMetric("Resposta CPU (1T)", before.CpuResponseScore, after.CpuResponseScore, "N0", " pts", higherIsBetter: true, deadbandPct: 1.5);
@@ -127,19 +138,40 @@ public static class QuickSystemValidator
         AddAbsMetric("RAM livre", before.FreeRamMb, after.FreeRamMb, "N0", " MB", higherIsBetter: true, deadbandAbs: 50, validBoth: before.FreeRamMb > 0 && after.FreeRamMb > 0);
         AddAbsMetric("Timer do Windows", before.TimerResMs, after.TimerResMs, "0.00", " ms", higherIsBetter: false, deadbandAbs: 0.05, validBoth: before.TimerResMs > 0 && after.TimerResMs > 0);
 
-        int twDelta = after.TweaksActive - before.TweaksActive;
-        string twDeltaText = twDelta == 0 ? "≈ igual" : twDelta > 0 ? $"▲ +{twDelta} ativo(s)" : $"▼ {twDelta}";
-        if (twDelta > 0) improved++;
+        static string FormatTweaks(QuickValidationSnapshot s) =>
+            s.TweaksActive is { } active
+                ? s.TweaksTotal is { } total ? $"{active}/{total}" : $"{active}"
+                : s.TweaksTotal is { } totalOnly ? $"—/{totalOnly}" : "—";
+
+        string twDeltaText = before.TweaksActive is { } bActive && after.TweaksActive is { } aActive
+            ? (aActive - bActive) switch
+            {
+                0 => "≈ igual (inventário)",
+                > 0 => $"+{aActive - bActive} ativo(s) (inventário)",
+                _ => $"{aActive - bActive} ativo(s) (inventário)",
+            }
+            : "—";
         rows.Add(new QuickValidationDelta(
             "Ajustes Windows",
-            $"{before.TweaksActive}/{before.TweaksTotal}",
-            $"{after.TweaksActive}/{after.TweaksTotal}",
+            FormatTweaks(before),
+            FormatTweaks(after),
             twDeltaText,
-            twDelta));
+            0,
+            QuickValidationMetricKind.Inventory));
 
-        if (before.TurboScore > 0 || after.TurboScore > 0)
+        if (before.TurboScore.HasValue || after.TurboScore.HasValue)
         {
-            AddAbsMetric("Nota TURBO", before.TurboScore, after.TurboScore, "0", " pts", higherIsBetter: true, deadbandAbs: 1, validBoth: before.TurboScore > 0 && after.TurboScore > 0);
+            if (before.TurboScore is { } bScore && after.TurboScore is { } aScore)
+                AddAbsMetric("Nota TURBO", bScore, aScore, "0", " pts", higherIsBetter: true, deadbandAbs: 1,
+                    countsAsPerformance: false, kind: QuickValidationMetricKind.Configuration);
+            else
+                rows.Add(new QuickValidationDelta(
+                    "Nota TURBO",
+                    before.TurboScore is { } bOnly ? $"{bOnly} pts" : "—",
+                    after.TurboScore is { } aOnly ? $"{aOnly} pts" : "—",
+                    "—",
+                    0,
+                    QuickValidationMetricKind.Configuration));
         }
 
         string headline = improved > 0 && regressed == 0
@@ -148,7 +180,7 @@ public static class QuickSystemValidator
                 ? $"Melhora líquida: {improved} ganho(s) e {regressed} variação(ões)"
                 : regressed > improved
                     ? $"Atenção: {regressed} métrica(s) pioraram após a mudança"
-                    : "Sistema otimizado e validado (dentro da margem de ruído)";
+                    : "Sem diferença medida fora da margem de ruído";
 
         string summary =
             $"Antes ({before.Timestamp:HH:mm:ss}) vs. Depois ({after.Timestamp:HH:mm:ss}) · " +

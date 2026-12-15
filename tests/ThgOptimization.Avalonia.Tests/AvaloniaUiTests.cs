@@ -818,6 +818,24 @@ public sealed class AvaloniaUiTests
     }
 
     [AvaloniaFact]
+    public async Task Validador_mostra_falha_sem_concluido()
+    {
+        var page = new BenchPage();
+        try
+        {
+            var result = await page.RunValidatorAsync("Antes", () => throw new InvalidOperationException("falha simulada"));
+            Assert.Null(result);
+            string status = page.FindControl<TextBlock>("TxtValStatus")!.Text ?? "";
+            Assert.StartsWith("Falhou:", status);
+            Assert.DoesNotContain("Concluído", status);
+        }
+        finally
+        {
+            page.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
     public void DialogWindow_and_BenchPage_chart_respect_bounds()
     {
         var dialog = new DialogWindow();
