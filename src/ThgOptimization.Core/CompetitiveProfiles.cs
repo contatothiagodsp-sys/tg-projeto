@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Diagnostics;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -379,6 +380,6 @@ public sealed class ClientDemoter
             }
             catch (Exception swallowed) { Infrastructure.AppLog.Debug("competitiveprofiles", swallowed); }
         s.Mutate(s.ClientDemotedPids.Clear);
-        try { s.Save(); } catch { }
+        try { s.Save(); } catch (Exception ex) { AppLog.Warn("competitiveprofiles", ex); }
     }
 }

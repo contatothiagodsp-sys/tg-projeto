@@ -2,6 +2,7 @@
 using System.IO;
 using System.Text.Json;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -47,14 +48,14 @@ public static class GameLibrary
     public static List<LibGame> Scan(IEnumerable<CustomGame> custom)
     {
         var all = new List<LibGame>();
-        try { all.AddRange(Steam()); } catch { }
-        try { all.AddRange(Epic()); } catch { }
-        try { all.AddRange(Gog()); } catch { }
-        try { all.AddRange(Ubisoft()); } catch { }
-        try { all.AddRange(EaApp()); } catch { }
-        try { all.AddRange(BattleNet()); } catch { }
-        try { all.AddRange(Xbox()); } catch { }
-        try { all.AddRange(Riot()); } catch { }
+        try { all.AddRange(Steam()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(Epic()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(Gog()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(Ubisoft()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(EaApp()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(BattleNet()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(Xbox()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
+        try { all.AddRange(Riot()); } catch (Exception ex) { AppLog.Warn("gamelibrary", ex); }
         foreach (var c in custom)
         {
             if (!File.Exists(c.Exe)) continue;

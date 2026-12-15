@@ -629,7 +629,7 @@ public sealed class RazerChromaBackend : ILightBackend
         _init = null;
         if (uri == null) return;
         // Fecha a sessão em segundo plano (antes a janela esperava até 1,5 s por isso).
-        _ = Task.Run(async () => { try { using var r = await Http.DeleteAsync(uri); } catch { } });
+        _ = Task.Run(async () => { try { using var r = await Http.DeleteAsync(uri); } catch { /* desligar a luz no descarte é melhor esforço e sem espera */ } });
     }
 
     public string ErrorText(int e) => e == 0 ? "ok" : "sessão do Razer Chroma indisponível";

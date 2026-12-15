@@ -241,7 +241,7 @@ public static class DduCleaner
         Directory.CreateDirectory(AppSettings.Folder);
         var file = new System.Text.StringBuilder();
         void Write(string m) { file.Append($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {m}\r\n"); if (file.Length > 4096) Flush(); }
-        void Flush() { try { File.AppendAllText(LogPath, file.ToString()); } catch { } file.Clear(); }
+        void Flush() { try { File.AppendAllText(LogPath, file.ToString()); } catch { /* falha ao gravar o log da limpeza não pode interromper a limpeza */ } file.Clear(); }
         void L(string m) { log(m); Write(m); Flush(); }  // tela + arquivo, gravado na hora (a janela acompanha pelo arquivo)
         void D(string m) => Write("    " + m);           // só arquivo (detalhe: cada arquivo apagado)
         void Step(string what, Action a) { try { a(); } catch (Exception ex) { L($"  ✗ falha em \"{what}\": {ex.Message} (seguindo com o resto)"); } }
@@ -684,14 +684,14 @@ public static class DduCleaner
         catch (Exception ex)
         {
             error = true;
-            try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  Erro: {ex.Message}\r\n"); } catch { }
+            try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  Erro: {ex.Message}\r\n"); } catch { /* falha ao gravar o log da limpeza não pode interromper a limpeza */ }
         }
         finally
         {
-            try { File.Delete(JobPath); } catch { }
+            try { File.Delete(JobPath); } catch (Exception ex) { AppLog.Warn("ddu", ex); }
             // Garante saída do Modo de Segurança mesmo em erro/nenhuma remoção quando finish == true ou InSafeMode.
             if (finish && removed > 0)
-                Task.Run(() => Finish(job.Options, st, m => { try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {m}\r\n"); } catch { } })).Wait();
+                Task.Run(() => Finish(job.Options, st, m => { try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {m}\r\n"); } catch { /* falha ao gravar o log da limpeza não pode interromper a limpeza */ } })).Wait();
             else if (InSafeMode)
                 SecurityAudit.Run(Infrastructure.ProcessRunner.SystemTool("bcdedit.exe"), "/deletevalue {current} safeboot", 30_000);
         }
@@ -733,7 +733,7 @@ public static class DduCleaner
             if (other == null && p.Id != me.Id && SafeStart(p) > DateTime.Now.AddHours(-1)) other = p; // devolvido: quem chama descarta
             else p.Dispose();
         }
-        if (other == null) { try { File.Delete(JobPath); } catch { } } // sobrou de uma limpeza que já acabou
+        if (other == null) { try { File.Delete(JobPath); } catch { /* limpeza de melhor esforço: o arquivo pode já ter sumido */ } } // sobrou de uma limpeza que já acabou
         return other;
     }
 

@@ -98,8 +98,8 @@ internal static class Nvml
             if (_ok == true)
             {
                 try { nvmlShutdown(); }
-                catch (DllNotFoundException) { }
-                catch (EntryPointNotFoundException) { }
+                catch (DllNotFoundException) { /* biblioteca nativa opcional ausente */ }
+                catch (EntryPointNotFoundException) { /* função nativa ausente nesta versão do driver */ }
             }
             _ok = null;
         }
@@ -154,7 +154,7 @@ internal static class Nvml
             return result;
         }
         catch (DllNotFoundException) { return 999; }
-        catch (EntryPointNotFoundException) { }
+        catch (EntryPointNotFoundException) { /* função nativa ausente nesta versão do driver */ }
         int v = 0;
         int code = Raw(() => nvmlDeviceGetGpcClkVfOffset(h, out v));
         mhz = v;

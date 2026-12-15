@@ -60,7 +60,7 @@ public static class AppLog
                 File.AppendAllText(path, line);
             }
         }
-        catch { }
+        catch { /* o log não pode registrar a própria falha de gravação */ }
         finally { _writing = false; }
     }
 }

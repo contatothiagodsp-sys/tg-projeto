@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -829,7 +830,7 @@ public static partial class WindowsTweaks
                     if (EncodeAny(ReadAny(v.Hive, v.Path, v.Name)) == prev)
                         ok.Add(bk);
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Warn("tweaks", ex); }
             }
             return ok;
         },

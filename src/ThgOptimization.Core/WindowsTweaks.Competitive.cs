@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.NetworkInformation;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -251,7 +252,7 @@ public static partial class WindowsTweaks
                 using var k = Registry.LocalMachine.OpenSubKey(parts[1], writable: false);
                 if (k != null && EncodeValue(k, parts[0]) == prev) ok.Add(bk);
             }
-            catch { }
+            catch (Exception ex) { AppLog.Warn("windowstweaks.competitive", ex); }
         }
         return ok;
     }

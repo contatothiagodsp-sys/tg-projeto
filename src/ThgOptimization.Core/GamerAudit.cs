@@ -1200,7 +1200,7 @@ public static class GamerAudit
         var read = p.StandardOutput.ReadToEndAsync();
         // ConfigureAwait(false): segue em qualquer thread, então quem chamar com .GetResult() não trava.
         var done = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(timeoutSeconds))).ConfigureAwait(false);
-        if (done != read) { try { p.Kill(true); } catch { } return "o Windows demorou demais para criar o ponto de restauração"; }
+        if (done != read) { try { p.Kill(true); } catch { /* o processo pode já ter saído */ } return "o Windows demorou demais para criar o ponto de restauração"; }
         string o = (await read.ConfigureAwait(false)).Trim();
         return o.EndsWith("OK") ? "" : o.Length > 0 ? o : "não foi possível criar o ponto de restauração";
     }

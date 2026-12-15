@@ -488,7 +488,7 @@ public sealed class AppSettings
     {
         public void Dispose()
         {
-            try { mutex.ReleaseMutex(); } catch (ApplicationException) { }
+            try { mutex.ReleaseMutex(); } catch (ApplicationException) { /* o mutex pode já ter sido liberado */ }
             mutex.Dispose();
         }
     }
@@ -508,7 +508,7 @@ public sealed class AppSettings
                     return null;
                 }
             }
-            catch (AbandonedMutexException) { }
+            catch (AbandonedMutexException) { /* mutex abandonado ainda assim foi adquirido */ }
             return new MutexLease(m);
         }
         catch (UnauthorizedAccessException)
@@ -678,7 +678,7 @@ public sealed class AppSettings
             string marker = Path.Combine(folder, VaultStrictMarker);
             if (!File.Exists(marker))
             {
-                try { File.WriteAllText(marker, "v3"); } catch (IOException) { }
+                try { File.WriteAllText(marker, "v3"); } catch (IOException) { /* falha de E/S de melhor esforço */ }
             }
             _writtenRevision = revision;
         }

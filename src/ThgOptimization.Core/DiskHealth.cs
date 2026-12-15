@@ -136,7 +136,7 @@ public static class DiskHealth
         }
 
         // 4) Letras das unidades de cada disco
-        try { FillLetters(raws); } catch { }
+        try { FillLetters(raws); } catch (Exception ex) { AppLog.Warn("disco", ex); }
 
         // 5) SMART NVMe direto via IOCTL_STORAGE_QUERY_PROPERTY (Log Page 0x02) + fallback via ThgAgent elevado + WMI/LHM
         Dictionary<int, NvmeSmartLog>? agentNvme = null;

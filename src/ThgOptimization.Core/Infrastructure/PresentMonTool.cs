@@ -61,7 +61,7 @@ public static class PresentMonTool
         }
         finally
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { /* limpeza de melhor esforço: o arquivo pode já ter sumido */ } catch (UnauthorizedAccessException) { /* sem permissão: melhor esforço */ }
         }
     }
 
@@ -133,7 +133,7 @@ public static class PresentMonTool
     {
         StopOrphanKernelSession();
         try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
-        catch (InvalidOperationException) { }
+        catch (InvalidOperationException) { /* o objeto pode já ter mudado de estado ou saído */ }
     }
 
     internal static void StopOrphanKernelSession()

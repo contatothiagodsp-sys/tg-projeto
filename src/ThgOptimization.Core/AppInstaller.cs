@@ -232,7 +232,7 @@ public static class AppInstaller
             return (true, null, null);
         using var p = res.Process;
         try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
+        catch (OperationCanceledException) { try { p.Kill(true); } catch { /* o processo pode já ter saído */ } throw; }
         return (true, p.ExitCode, null);
     }
 
@@ -277,7 +277,7 @@ public static class AppInstaller
         var outTask = p.StandardOutput.ReadToEndAsync(ct);
         var errTask = p.StandardError.ReadToEndAsync(ct);
         try { await p.WaitForExitAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
+        catch (OperationCanceledException) { try { p.Kill(true); } catch { /* o processo pode já ter saído */ } throw; }
         string output = await outTask + await errTask;
         return (p.ExitCode, output);
     }

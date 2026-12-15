@@ -81,7 +81,7 @@ public static class Unelevated
         var res = TryStart(ExplorerPath, $"\"{target}\"", null);
         if (!res.Started && !SecureFolder.IsElevated && TryShellDispatchExecute(target))
             return UnelevatedResult.Ok(null);
-        try { res.Process?.Dispose(); } catch { }
+        try { res.Process?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         return res with { Process = null };
     }
 

@@ -136,8 +136,8 @@ public static class OpenRgbInstaller
         }
         finally
         {
-            try { if (Directory.Exists(tmpDir) && !DduCleaner.PassesThroughReparse(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
-            try { if (Directory.Exists(TargetDir + ".novo") && !DduCleaner.PassesThroughReparse(TargetDir + ".novo")) Directory.Delete(TargetDir + ".novo", true); } catch { }
+            try { if (Directory.Exists(tmpDir) && !DduCleaner.PassesThroughReparse(tmpDir)) Directory.Delete(tmpDir, true); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ }
+            try { if (Directory.Exists(TargetDir + ".novo") && !DduCleaner.PassesThroughReparse(TargetDir + ".novo")) Directory.Delete(TargetDir + ".novo", true); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ }
         }
     }
 

@@ -117,8 +117,8 @@ public static class DiskBench
         finally
         {
             NativeMemory.AlignedFree(seqMem);
-            try { if (!DduCleaner.PassesThroughReparse(path)) File.Delete(path); } catch { }
-            try { if (!DduCleaner.PassesThroughReparse(dir)) Directory.Delete(dir); } catch { }
+            try { if (!DduCleaner.PassesThroughReparse(path)) File.Delete(path); } catch { /* limpeza de melhor esforço: o arquivo temporário pode já ter sumido */ }
+            try { if (!DduCleaner.PassesThroughReparse(dir)) Directory.Delete(dir); } catch { /* limpeza de melhor esforço: a pasta temporária pode já ter sumido */ }
         }
     }
 
@@ -260,7 +260,7 @@ public static class DiskBench
         finally
         {
             // Quem chama fecha o handle ao sair: nenhuma thread pode continuar lendo por ele, mesmo se o progress lançar exceção.
-            try { Task.WaitAll(tasks); } catch { }
+            try { Task.WaitAll(tasks); } catch { /* as falhas de cada tarefa já são tratadas dentro dela */ }
         }
         ct.ThrowIfCancellationRequested();
         return total / sw.Elapsed.TotalSeconds;

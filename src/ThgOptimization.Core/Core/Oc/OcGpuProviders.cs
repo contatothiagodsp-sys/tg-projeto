@@ -532,8 +532,8 @@ public sealed class OcRollbackWatchdog : IDisposable
             if (i > 0)
             {
                 try { await Task.Delay(RestoreRetryDelay, _lifetime.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) { }
-                catch (ObjectDisposedException) { }
+                catch (OperationCanceledException) { /* cancelamento esperado */ }
+                catch (ObjectDisposedException) { /* o objeto pode já ter sido liberado */ }
             }
             try
             {

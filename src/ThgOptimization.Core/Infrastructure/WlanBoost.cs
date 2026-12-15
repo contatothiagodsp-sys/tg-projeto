@@ -74,7 +74,7 @@ public sealed unsafe class WlanBoost : IDisposable
             }
             finally
             {
-                if (listPtr != null) try { PInvoke.WlanFreeMemory(listPtr); } catch { }
+                if (listPtr != null) try { PInvoke.WlanFreeMemory(listPtr); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
             }
         }
     }
@@ -89,7 +89,7 @@ public sealed unsafe class WlanBoost : IDisposable
     private void CloseClientHandleUnlocked()
     {
         if (_clientHandle == null) return;
-        try { _clientHandle.Dispose(); } catch { }
+        try { _clientHandle.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         _clientHandle = null;
     }
 
@@ -123,7 +123,7 @@ public sealed unsafe class WlanBoost : IDisposable
         {
             _disabled.Clear();
             CloseClientHandleUnlocked();
-            if (tempHandle != null) try { tempHandle.Dispose(); } catch { }
+            if (tempHandle != null) try { tempHandle.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
         }
     }
 

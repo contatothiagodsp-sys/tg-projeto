@@ -293,7 +293,7 @@ public sealed class FanControlEngine : IDisposable
                 catch (Exception ex) { AppLog.Error("fans", ex); } // uma rodada ruim não pode parar as curvas
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { /* cancelamento esperado */ }
     }
 
     /// <summary>Uma rodada: chamada só pelo laço (e pelos testes).</summary>

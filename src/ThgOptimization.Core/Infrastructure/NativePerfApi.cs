@@ -65,7 +65,7 @@ public static class NativePerfApi
         catch (Exception ex) { error = ex.Message; return false; }
         finally
         {
-            try { DisablePrivilege("SeProfileSingleProcessPrivilege"); } catch { }
+            try { DisablePrivilege("SeProfileSingleProcessPrivilege"); } catch { /* retirar o privilégio é melhor esforço: ele pode já ter sido removido */ }
         }
     }
 

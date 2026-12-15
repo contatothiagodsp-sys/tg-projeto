@@ -233,7 +233,7 @@ public sealed class TuringRevC : IDisposable
         for (int i = 0; i < 15; i++)
         {
             status?.Invoke($"Acordando a tela TURZX ({i + 1}/15)…");
-            try { using var p = NewPort(sleeping); p.Open(); Thread.Sleep(200); } catch { }
+            try { using var p = NewPort(sleeping); p.Open(); Thread.Sleep(200); } catch { /* acordar a porta é melhor esforço: a abertura real reporta o erro */ }
             Thread.Sleep(1000);
             if (FindAwakePort() is string now) { Thread.Sleep(1000); return now; }
         }
@@ -293,8 +293,8 @@ public sealed class TuringRevC : IDisposable
                 if (_port.BytesToRead == 0) break;
             }
         }
-        catch (TimeoutException) { }
-        finally { try { _port.ReadTimeout = prevTimeout; } catch { } }
+        catch (TimeoutException) { /* melhor esforço no encerramento */ }
+        finally { try { _port.ReadTimeout = prevTimeout; } catch { /* restaurar o timeout de melhor esforço: a porta pode já ter fechado */ } }
     }
 
     private byte[] Read(int n)
@@ -302,7 +302,7 @@ public sealed class TuringRevC : IDisposable
         var buf = new byte[n];
         int got = 0;
         try { while (got < n) { int r = _port.Read(buf, got, n - got); if (r <= 0) break; got += r; } }
-        catch (TimeoutException) { }
+        catch (TimeoutException) { /* melhor esforço no encerramento */ }
         return buf[..got];
     }
 

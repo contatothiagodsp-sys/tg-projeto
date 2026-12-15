@@ -72,7 +72,7 @@ public sealed class TlFanHub : IDisposable
 
     public string RpmText(int port)
     {
-        if ((DateTime.Now - _lastHandshake).TotalSeconds > 3) try { Handshake(); } catch { }
+        if ((DateTime.Now - _lastHandshake).TotalSeconds > 3) try { Handshake(); } catch { /* handshake periódico por tique: logar a cada falha inundaria o thg.log */ }
         return _rpm[port] > 0 ? $"{_rpm[port]} RPM" : "sem leitura de RPM";
     }
 
@@ -146,7 +146,7 @@ public sealed class TlLcdScreen : IDisposable
             if (d == null) continue;
             if (d.OutputLength < 512) { d.Dispose(); continue; }
             var s = new TlLcdScreen(d);
-            try { s.ReadIdentity(); } catch { }
+            try { s.ReadIdentity(); } catch { /* a identidade do controlador é opcional */ }
             list.Add(s);
         }
         // Mesma posição informada por duas fans (firmware sem posição): usa o caminho para separar.

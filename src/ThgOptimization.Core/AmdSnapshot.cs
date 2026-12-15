@@ -102,7 +102,7 @@ public static class AmdSnapshot
             }
             File.Move(tmp, output, overwrite: true);
         }
-        catch { try { File.Delete(tmp); } catch { } throw; } // nada pela metade ao lado do arquivo do usuário
+        catch { try { File.Delete(tmp); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ } throw; } // nada pela metade ao lado do arquivo do usuário
         return changes.Distinct().ToList();
     }
 

@@ -387,7 +387,7 @@ public sealed class StressTester : IDisposable
         long startTicks = _startedAtTicks;
         using var tickEvent = new AutoResetEvent(false);
         using var timer = TimeProvider.CreateTimer(
-            _ => { try { tickEvent.Set(); } catch (ObjectDisposedException) { } },
+            _ => { try { tickEvent.Set(); } catch (ObjectDisposedException) { /* o objeto pode já ter sido liberado */ } },
             null,
             WatchdogInterval,
             WatchdogInterval);

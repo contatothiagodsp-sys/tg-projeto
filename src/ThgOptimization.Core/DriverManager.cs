@@ -465,13 +465,13 @@ public static class DriverManager
             throw new Infrastructure.UnverifiableSignatureException($"Não foi possível verificar a assinatura digital (0x{info.Code:X8}).");
         if (info.State != Infrastructure.SignatureState.Valid)
         {
-            try { File.Delete(path); } catch (IOException) { }
+            try { File.Delete(path); } catch (IOException) { /* limpeza de melhor esforço: o arquivo pode já ter sumido */ }
             throw new InvalidOperationException($"Assinatura digital inválida (0x{info.Code:X8}). O arquivo foi descartado.");
         }
         string signer = info.Subject ?? "";
         if (!PublisherMatches(signer, publisher, publisher + ", Inc.", publisher + " Corporation", publisher + " Inc."))
         {
-            try { File.Delete(path); } catch (IOException) { }
+            try { File.Delete(path); } catch (IOException) { /* limpeza de melhor esforço: o arquivo pode já ter sumido */ }
             throw new InvalidOperationException($"O arquivo está assinado por outro fabricante ({signer}). Foi descartado.");
         }
     }
@@ -484,7 +484,7 @@ public static class DriverManager
         if (string.IsNullOrWhiteSpace(subject) || names.Length == 0) return false;
         string parsed = subject;
         try { parsed = new X500DistinguishedName(subject).Decode(X500DistinguishedNameFlags.UseCommas); }
-        catch (System.Security.Cryptography.CryptographicException) { }
+        catch (System.Security.Cryptography.CryptographicException) { /* melhor esforço no encerramento */ }
 
         foreach (string rdn in SplitDnFields(parsed))
         {
@@ -629,7 +629,7 @@ public static class DriverManager
         {
             session = NewCom("Microsoft.Update.Session");
             coll = NewCom("Microsoft.Update.UpdateColl");
-            foreach (var d in items) { dynamic u = d.Update!; try { u.AcceptEula(); } catch { } coll.Add(u); }
+            foreach (var d in items) { dynamic u = d.Update!; try { u.AcceptEula(); } catch { /* se o EULA não for aceito, a instalação do driver reporta o erro depois */ } coll.Add(u); }
             progress("Baixando drivers do Windows Update…");
             dl = session.CreateUpdateDownloader();
             dl.Updates = coll;

@@ -2,6 +2,7 @@
 using System.IO;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -117,7 +118,7 @@ public static class GameLauncher
             if (path == null) continue;
             if ((exe != null && path.Equals(exe, StringComparison.OrdinalIgnoreCase)) || GameModeEngine.IsPathUnderDir(path, dir))
             {
-                try { return Process.GetProcessById(snap.Pid); } catch { }
+                try { return Process.GetProcessById(snap.Pid); } catch { /* o processo do jogo pode já ter saído */ }
             }
         }
         return null;
@@ -158,8 +159,8 @@ public static class GameLauncher
             string? exe = p.ExePath ?? g.ExePath ?? FindMainExe(g.InstallDir, g.Name);
             if (exe != null && File.Exists(exe))
             {
-                try { SetGpuPreference(exe, p.GpuHigh); } catch { }
-                try { SetDisableFso(exe, p.DisableFso); } catch { }
+                try { SetGpuPreference(exe, p.GpuHigh); } catch (Exception ex) { AppLog.Warn("modo jogo", ex); }
+                try { SetDisableFso(exe, p.DisableFso); } catch (Exception ex) { AppLog.Warn("modo jogo", ex); }
             }
 
             foreach (var h in p.Helpers.Where(h => File.Exists(h.Path) && !DduCleaner.PassesThroughReparse(h.Path)))
@@ -220,7 +221,7 @@ public static class GameLauncher
                 }
                 catch (Exception swallowed) { Infrastructure.AppLog.Debug("gamelauncher", swallowed); }
                 status($"{g.Name} em execução" + (p.Priority != "normal" ? $" · prioridade {(p.Priority == "high" ? "alta" : "acima do normal")}" : "") + ".");
-                try { await game.WaitForExitAsync(ct); } catch (OperationCanceledException) { throw; } catch { }
+                try { await game.WaitForExitAsync(ct); } catch (OperationCanceledException) { throw; } catch { /* espera do jogo de melhor esforço; o cancelamento já é repassado acima */ }
                 game.Dispose();
                 game = null;
                 // alguns jogos fecham um launcher e abrem o jogo de verdade: espera mais um pouco
@@ -236,20 +237,20 @@ public static class GameLauncher
         catch (Exception ex) { status("Falhou: " + ex.Message); }
         finally
         {
-            try { game?.Dispose(); } catch { }
+            try { game?.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
             if (!keepApplied)
             {
-                if (oldPlan != null) { try { PowerPlan.Activate(oldPlan); } catch { } }
-                if (oldOverlay != null) { try { PowerPlan.SetOverlay(oldOverlay); } catch { } }
+                if (oldPlan != null) { try { PowerPlan.Activate(oldPlan); } catch (Exception ex) { AppLog.Warn("modo jogo", ex); } }
+                if (oldOverlay != null) { try { PowerPlan.SetOverlay(oldOverlay); } catch (Exception ex) { AppLog.Warn("modo jogo", ex); } }
                 foreach (var (proc, close) in helpers)
                 {
                     if (!close) continue;
-                    try { if (!proc.HasExited) { proc.CloseMainWindow(); if (!proc.WaitForExit(1500)) proc.Kill(); } } catch { }
+                    try { if (!proc.HasExited) { proc.CloseMainWindow(); if (!proc.WaitForExit(1500)) proc.Kill(); } } catch { /* o processo pode já ter saído */ }
                 }
             }
             foreach (var (proc, _) in helpers)
             {
-                try { proc.Dispose(); } catch { }
+                try { proc.Dispose(); } catch { /* liberação de melhor esforço: o objeto pode já ter sido liberado */ }
             }
         }
     }

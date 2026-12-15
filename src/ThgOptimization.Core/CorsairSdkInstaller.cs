@@ -93,7 +93,7 @@ public static class CorsairSdkInstaller
                 try { verdict = Verify(extracted); }
                 catch (Exception ex)
                 {
-                    try { File.Delete(extracted); } catch { }
+                    try { File.Delete(extracted); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ }
                     throw new InvalidOperationException(ex.Message + " O arquivo foi descartado.", ex);
                 }
                 Directory.CreateDirectory(AppSettings.Folder);
@@ -102,7 +102,7 @@ public static class CorsairSdkInstaller
             }
             throw new InvalidOperationException($"Não achei o {DllName} dentro da última release ({tag}). Baixe o SDK manualmente em github.com/{Repo}/releases.");
         }
-        finally { try { Directory.Delete(tmpDir, true); } catch { } }
+        finally { try { Directory.Delete(tmpDir, true); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ } }
     }
 
     private static string? ExtractDll(string zipPath, string tmpDir)

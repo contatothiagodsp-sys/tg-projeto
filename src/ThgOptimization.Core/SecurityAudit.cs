@@ -51,7 +51,7 @@ public static class SecurityAudit
             () => bitlocker = ReadBitLockerStatus(sysDrive),
             () => shares = ReadNetworkShares(),
             () => guest = ReadGuestAccount(),
-            () => { try { vaultHealth = Infrastructure.CryptoVault.InspectHealth(AppSettings.Folder); } catch { } });
+            () => { try { vaultHealth = Infrastructure.CryptoVault.InspectHealth(AppSettings.Folder); } catch (Exception ex) { AppLog.Warn("seguranca", ex); } });
 
         bool hasThirdPartyAv = av.Any(a => a.On && !a.Name.Contains("Defender", StringComparison.OrdinalIgnoreCase));
         bool defenderIsAv = !hasThirdPartyAv && defender is { AntivirusEnabled: true };
@@ -683,7 +683,7 @@ public static class SecurityAudit
     {
         bool uefi = GamerAudit.IsUefi;
         bool sb = false;
-        try { sb = uefi && ReadLmValue(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is 1; } catch { }
+        try { sb = uefi && ReadLmValue(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is 1; } catch (Exception ex) { AppLog.Warn("seguranca", ex); }
         var tpm = ReadTpm();
         var dg = ReadDeviceGuard();
         return new AntiCheatStatus(uefi, sb, tpm.Present, tpm.Enabled, tpm.Spec, dg.VbsStatus, dg.Hvci);
@@ -887,8 +887,8 @@ public static class SecurityAudit
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { }
         finally
         {
-            if (listPtr != IntPtr.Zero) try { WlanFreeMemory(listPtr); } catch { }
-            if (client != IntPtr.Zero) try { WlanCloseHandle(client, IntPtr.Zero); } catch { }
+            if (listPtr != IntPtr.Zero) try { WlanFreeMemory(listPtr); } catch { /* liberação de memória nativa de melhor esforço */ }
+            if (client != IntPtr.Zero) try { WlanCloseHandle(client, IntPtr.Zero); } catch { /* fechamento do handle de melhor esforço */ }
         }
         return null;
     }

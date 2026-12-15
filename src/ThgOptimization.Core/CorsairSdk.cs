@@ -274,7 +274,7 @@ public sealed unsafe class CorsairSdk : IDisposable
 
     public void Disconnect()
     {
-        try { _disconnect?.Invoke(); } catch { }
+        try { _disconnect?.Invoke(); } catch { /* desconexão no descarte: o SDK pode já estar fechado */ }
         State = 1;
     }
 

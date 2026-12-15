@@ -176,7 +176,7 @@ public static class MemoryBench
         }
         finally
         {
-            try { Directory.Delete(dir, recursive: true); } catch { }
+            try { Directory.Delete(dir, recursive: true); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ }
         }
     }
 

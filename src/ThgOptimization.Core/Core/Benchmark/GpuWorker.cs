@@ -160,7 +160,7 @@ public class GpuWorkerClient : IStressLoad, IDisposable, IAsyncDisposable
         }
         catch (Exception ex) { Infrastructure.AppLog.Debug("gpuworker", ex); }
         int code = -1;
-        try { code = p.ExitCode; } catch { }
+        try { code = p.ExitCode; } catch { /* o processo pode já ter saído e o código de saída fica indisponível */ }
         Exited(code);
     }
 
@@ -244,8 +244,8 @@ public class GpuWorkerClient : IStressLoad, IDisposable, IAsyncDisposable
         {
             if (HasExited(p)) return;
             try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); }
-            catch (IOException) { }
-            catch (ObjectDisposedException) { }
+            catch (IOException) { /* o worker pode já ter fechado a entrada; segue para a espera */ }
+            catch (ObjectDisposedException) { /* o processo já foi liberado; segue para a espera */ }
             var wait = grace ?? StopGrace;
             if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
             try
@@ -253,7 +253,7 @@ public class GpuWorkerClient : IStressLoad, IDisposable, IAsyncDisposable
                 await p.WaitForExitAsync().WaitAsync(wait).ConfigureAwait(false);
                 return;
             }
-            catch (TimeoutException) { }
+            catch (TimeoutException) { /* prazo de saída voluntária venceu: encerra o processo abaixo */ }
             catch (InvalidOperationException) { return; }
             if (!HasExited(p)) p.Kill(entireProcessTree: true);
             try { await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }

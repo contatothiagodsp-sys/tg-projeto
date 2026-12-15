@@ -46,8 +46,8 @@ public static class NetworkTest
                 var r = await p.SendPingAsync(ip, 1500);
                 if (r.Status == IPStatus.Success) rtts.Add(Math.Max(1, r.RoundtripTime));
             }
-            catch (PingException) { }
-            catch (InvalidOperationException) { }
+            catch (PingException) { /* sem resposta ao ping é resultado normal do teste */ }
+            catch (InvalidOperationException) { /* o objeto pode já ter mudado de estado ou saído */ }
             int wait = intervalMs - (int)sw.ElapsedMilliseconds;
             if (wait > 0) { try { await Task.Delay(wait, ct); } catch (OperationCanceledException) { break; } }
         }
@@ -74,8 +74,8 @@ public static class NetworkTest
                     while ((n = await st.ReadAsync(buf, cts.Token)) > 0) Interlocked.Add(ref total, n);
                 }
             }
-            catch (OperationCanceledException) { }
-            catch (HttpRequestException) { }
+            catch (OperationCanceledException) { /* cancelamento esperado */ }
+            catch (HttpRequestException) { /* falha de rede tratada como resultado do teste */ }
         })).ToArray();
         await Task.WhenAll(tasks);
         ct.ThrowIfCancellationRequested();
@@ -102,8 +102,8 @@ public static class NetworkTest
                     resp.EnsureSuccessStatusCode();
                 }
             }
-            catch (OperationCanceledException) { }
-            catch (HttpRequestException) { }
+            catch (OperationCanceledException) { /* cancelamento esperado */ }
+            catch (HttpRequestException) { /* falha de rede tratada como resultado do teste */ }
         })).ToArray();
         await Task.WhenAll(tasks);
         ct.ThrowIfCancellationRequested();

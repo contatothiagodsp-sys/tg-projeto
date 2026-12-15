@@ -35,7 +35,7 @@ public static class CrashReporter
                     File.AppendAllText(LogPath, entry);
             }
         }
-        catch { }
+        catch { /* dentro do relator de falhas: logar de novo poderia falhar outra vez */ }
     }
 
     /// <summary>Falhas gravadas desde a última vez que o usuário viu o aviso (null se nenhuma). Marca como vistas.</summary>

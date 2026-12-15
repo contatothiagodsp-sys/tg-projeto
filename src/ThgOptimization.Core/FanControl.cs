@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using LibreHardwareMonitor.Hardware;
+using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
 
@@ -175,7 +176,7 @@ public static class FanCurves
         var o = v.Output;
         if (v.Config.Preset == "bios")
         {
-            if (v.Duty >= 0) { try { o.SetDefault(); } catch { } v.Duty = -1; }
+            if (v.Duty >= 0) { try { o.SetDefault(); } catch (Exception ex) { AppLog.Warn("fans", ex); } v.Duty = -1; }
             return $"BIOS · {Rpm(o)}";
         }
         double? temp = v.Config.Source switch
@@ -243,6 +244,6 @@ public static class FanCurves
     /// <summary>Devolve todas as saídas à BIOS.</summary>
     public static void ReleaseAll(IEnumerable<FanChannelView> views)
     {
-        foreach (var v in views) { try { v.Output.SetDefault(); } catch { } v.Duty = -1; }
+        foreach (var v in views) { try { v.Output.SetDefault(); } catch (Exception ex) { AppLog.Warn("fans", ex); } v.Duty = -1; }
     }
 }

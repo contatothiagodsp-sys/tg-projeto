@@ -88,7 +88,7 @@ public sealed class SessionNetProbe : IDisposable
             }
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { /* cancelamento esperado */ }
     }
 
     /// <summary>A sonda mais recente ainda não consumida. Cada sonda entra em um único segundo da linha do tempo.</summary>
@@ -118,7 +118,7 @@ public sealed class SessionNetProbe : IDisposable
         if (cts == null) return;
         cts.Cancel();
         try { loop.Wait(TimeSpan.FromSeconds(2)); }
-        catch (AggregateException) { }
+        catch (AggregateException) { /* as falhas das tarefas já foram tratadas dentro delas */ }
         cts.Dispose();
     }
 

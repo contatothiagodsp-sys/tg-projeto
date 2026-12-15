@@ -229,6 +229,6 @@ public static class ProcessUtil
     {
         foreach (var p in Process.GetProcessesByName(name))
             using (p)
-                try { action(p); } catch { }
+                try { action(p); } catch { /* ação por processo de melhor esforço: o processo pode sair durante a chamada */ }
     }
 }

@@ -156,14 +156,14 @@ public sealed class CryptoVault : IDisposable
                 }
                 finally
                 {
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { }
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { /* limpeza de melhor esforço: o arquivo pode já ter sumido */ }
                 }
                 _masterKey = mk;
                 return _masterKey;
             }
             finally
             {
-                try { crossMutex?.ReleaseMutex(); } catch (ApplicationException) { }
+                try { crossMutex?.ReleaseMutex(); } catch (ApplicationException) { /* o mutex pode já ter sido liberado */ }
             }
         }
     }
@@ -334,7 +334,7 @@ public sealed class CryptoVault : IDisposable
         }
         finally
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { }
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { /* limpeza de melhor esforço: o arquivo pode já ter sumido */ }
         }
     }
 

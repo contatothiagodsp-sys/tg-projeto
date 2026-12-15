@@ -128,7 +128,7 @@ public static class WindowsCleanup
         }
         if (t.Custom != null)
         {
-            try { t.Custom(); } catch { }
+            try { t.Custom(); } catch (Exception ex) { AppLog.Warn("cleanup", ex); }
             freed = Math.Max(freed, before - Measure(t));
         }
         log($"{t.Title}: {Size(freed)} liberados" + (skipped > 0 ? $" ({skipped} arquivo(s) em uso ficaram)" : "") + ".");

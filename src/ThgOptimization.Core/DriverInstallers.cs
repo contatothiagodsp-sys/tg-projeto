@@ -35,7 +35,7 @@ public static class DriverInstallers
         if (!string.Equals(System.IO.Path.GetFullPath(path), System.IO.Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
         {
             File.Copy(path, dest, overwrite: true);
-            try { File.Delete(path); } catch { }
+            try { File.Delete(path); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ }
         }
         st.PendingDriver = new PendingDriver
         {

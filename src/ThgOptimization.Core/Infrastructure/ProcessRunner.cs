@@ -102,7 +102,7 @@ internal static class ProcessRunner
     private static void KillTree(Process p)
     {
         try { p.Kill(entireProcessTree: true); }
-        catch (InvalidOperationException) { } // terminou sozinho entre o prazo vencer e o encerramento
+        catch (InvalidOperationException) { /* o objeto pode já ter mudado de estado ou saído */ } // terminou sozinho entre o prazo vencer e o encerramento
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException or AggregateException)
         {
             AppLog.Warn("processo", ex);

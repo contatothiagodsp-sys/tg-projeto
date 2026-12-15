@@ -199,7 +199,7 @@ public static partial class AppUpdater
         EnsureDownloadable(u);
         string dir = SecureFolder.Get("update"); // protegida: o instalador não pode ser trocado depois de conferido
         Directory.CreateDirectory(dir);
-        foreach (var old in Directory.GetFiles(dir)) try { File.Delete(old); } catch { }
+        foreach (var old in Directory.GetFiles(dir)) try { File.Delete(old); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ }
         string file = Path.Combine(dir, $"tHgOptimization-Setup-{u.Version}.exe");
 
         // A release "latest" é recriada a cada versão com o mesmo endereço de download: logo depois de publicar, o cache do
@@ -246,7 +246,7 @@ public static partial class AppUpdater
                 await CopyLimitedAsync(src, dst, limit, total, progress, ct);
             await Task.Run(() => Infrastructure.BinaryTrust.VerifyUpdate(file, u.Sha256!), ct);
         }
-        catch { try { File.Delete(file); } catch { } throw; } // download pela metade, cancelado ou reprovado não fica no disco
+        catch { try { File.Delete(file); } catch { /* limpeza de melhor esforço: o arquivo ou pasta pode já ter sumido */ } throw; } // download pela metade, cancelado ou reprovado não fica no disco
     }
 
     /// <summary>Copia até o limite: um servidor que mandasse mais do que o publicado encheria o disco antes da conferência do SHA-256.</summary>
