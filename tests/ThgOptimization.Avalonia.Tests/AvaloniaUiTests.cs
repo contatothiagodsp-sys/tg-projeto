@@ -363,6 +363,193 @@ public sealed class AvaloniaUiTests
         finally { win.Close(); }
     }
 
+    private static MaintenanceViewModel MaintenanceStub(
+        Func<List<StartupEntry>>? startup = null,
+        Action<StartupEntry, bool>? setStartup = null,
+        Func<List<DriverRow>>? drivers = null) => new(new MaintenanceServices(
+            () => [], _ => 0, _ => 0,
+            startup ?? (() => []),
+            setStartup ?? ((_, _) => { }),
+            () => [new InstallableApp { Name = "VLC", Description = "vídeo" }],
+            (_, _) => Task.FromResult((true, "")),
+            drivers ?? (() => []), (_, _) => { }));
+
+    private static List<StartupEntry> StartupEntries(int count) =>
+        Enumerable.Range(0, count).Select(i => new StartupEntry
+        {
+            Name = i == count - 1 ? "Zebra Último" : $"Programa {i:000}",
+            Command = i == count - 1 ? "zebra.exe" : $"programa{i:000}.exe",
+            Source = "Registro · usuário",
+            Enabled = i % 2 == 0,
+        }).ToList();
+
+    private static List<DriverRow> DriverRows(int count) =>
+        Enumerable.Range(0, count).Select(i => new DriverRow
+        {
+            Device = i == count - 1 ? "Zebra Último" : $"Dispositivo {i:000}",
+            Vendor = i == count - 1 || i % 2 == 0 ? "Intel" : "AMD",
+            Class = "Display",
+            Version = $"1.{i}",
+            Date = "2026",
+            Signed = true,
+        }).ToList();
+
+    [AvaloniaFact]
+    public async Task L053_startup_list_shows_every_item_and_filters_the_last_one()
+    {
+        foreach (int count in new[] { 0, 40, 41, 500 })
+        {
+            var vm = MaintenanceStub(startup: () => StartupEntries(count));
+            await vm.LoadStartup();
+            Assert.Equal(count, vm.Startup.Count);
+            Assert.Equal(count, vm.StartupTotalCount);
+            if (count == 0) continue;
+
+            vm.StartupSearch = "zebra";
+            Assert.Single(vm.Startup);
+            Assert.Equal("Zebra Último", vm.Startup.Single().Title);
+
+            vm.StartupSearch = "";
+            Assert.Equal(count, vm.Startup.Count);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L053_drivers_list_shows_every_item_and_filters_the_last_one()
+    {
+        foreach (int count in new[] { 0, 40, 41, 500 })
+        {
+            var vm = MaintenanceStub(drivers: () => DriverRows(count));
+            await vm.LoadDriversCommand.ExecuteAsync(null);
+            Assert.Equal(count, vm.Apps.Count);
+            Assert.Equal(count, vm.DriverTotalCount);
+            if (count == 0) continue;
+
+            vm.DriverSearch = "zebra";
+            Assert.Single(vm.Apps);
+            Assert.Equal("Zebra Último (Intel)", vm.Apps.Single().Title);
+
+            vm.DriverSearch = "";
+            Assert.Equal(count, vm.Apps.Count);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L053_two_startup_reloads_do_not_duplicate_items()
+    {
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        var vm = MaintenanceStub(startup: () =>
+        {
+            Interlocked.Increment(ref calls);
+            release.Task.GetAwaiter().GetResult();
+            return StartupEntries(500);
+        });
+        var first = vm.LoadStartup();
+        var second = vm.LoadStartup();
+        release.SetResult(true);
+        await Task.WhenAll(first, second);
+        Assert.Equal(500, vm.Startup.Count);
+        Assert.Equal(500, vm.Startup.Select(c => c.Title).Distinct().Count());
+    }
+
+    [AvaloniaFact]
+    public async Task L053_two_driver_reloads_do_not_duplicate_items()
+    {
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        var vm = MaintenanceStub(drivers: () =>
+        {
+            Interlocked.Increment(ref calls);
+            release.Task.GetAwaiter().GetResult();
+            return DriverRows(500);
+        });
+        var first = vm.LoadDriversCommand.ExecuteAsync(null);
+        var second = vm.LoadDriversCommand.ExecuteAsync(null);
+        release.SetResult(true);
+        await Task.WhenAll(first, second);
+        Assert.Equal(500, vm.Apps.Count);
+        Assert.Equal(500, vm.Apps.Select(c => c.Title).Distinct().Count());
+    }
+
+    [AvaloniaFact]
+    public async Task L053_startup_with_500_entries_is_virtualized_and_last_is_found_by_keyboard()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new OptimizePage(ctx);
+        var vm = MaintenanceStub(startup: () => StartupEntries(500));
+        page.FindControl<Border>("PanelStartup")!.DataContext = vm;
+        await vm.LoadStartup();
+
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            page.SelectTab("Startup");
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var list = page.FindControl<ItemsControl>("StartupList")!;
+            int realized = list.GetVisualDescendants().OfType<Border>().Count(b => b.Classes.Contains("TweakCard"));
+            Assert.InRange(realized, 1, 40);
+
+            var search = page.FindControl<TextBox>("TxtStartupSearch")!;
+            search.Focus();
+            win.KeyTextInput("Zebra");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(vm.Startup);
+            Assert.Equal("Zebra Último", vm.Startup[0].Title);
+            var cards = list.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("TweakCard")).ToList();
+            Assert.Single(cards);
+            Assert.Contains(cards[0].GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Zebra Último");
+            Assert.Contains("1 de 500", page.FindControl<TextBlock>("TxtStartupCount")!.Text);
+        }
+        finally { win.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task L053_drivers_with_500_entries_are_virtualized_and_last_is_found_by_keyboard()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new OptimizePage(ctx);
+        var vm = MaintenanceStub(drivers: () => DriverRows(500));
+        page.FindControl<Border>("PanelApps")!.DataContext = vm;
+        await vm.LoadDriversCommand.ExecuteAsync(null);
+
+        var win = new Window { Width = 1280, Height = 820, Content = page };
+        win.Show();
+        try
+        {
+            page.SelectTab("Apps");
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            var list = page.FindControl<ItemsControl>("AppsList")!;
+            int realized = list.GetVisualDescendants().OfType<Border>().Count(b => b.Classes.Contains("TweakCard"));
+            Assert.InRange(realized, 1, 40);
+
+            var search = page.FindControl<TextBox>("TxtDriverSearch")!;
+            Assert.True(search.IsVisible);
+            search.Focus();
+            win.KeyTextInput("Zebra");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(vm.Apps);
+            Assert.Equal("Zebra Último (Intel)", vm.Apps[0].Title);
+            var cards = list.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("TweakCard")).ToList();
+            Assert.Single(cards);
+            Assert.Contains("1 de 500", page.FindControl<TextBlock>("TxtDriverCount")!.Text);
+        }
+        finally { win.Close(); }
+    }
+
     [AvaloniaFact]
     public void GamesPage_reflects_visual_game_boost_state()
     {

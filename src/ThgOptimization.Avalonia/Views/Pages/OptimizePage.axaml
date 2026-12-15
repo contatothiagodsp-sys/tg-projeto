@@ -349,9 +349,15 @@
                         </StackPanel>
                         <Button Grid.Column="1" Classes="Subtle" Content="Recarregar" Command="{Binding LoadStartupCommand}" />
                     </Grid>
-                    <ItemsControl x:Name="StartupList" ItemsSource="{Binding Startup}" Margin="-6,2,-6,0">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    </ItemsControl>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBox x:Name="TxtStartupSearch" Text="{Binding StartupSearch}" PlaceholderText="Buscar por nome, comando ou origem…" Margin="0,0,12,0" />
+                        <TextBlock Grid.Column="1" x:Name="TxtStartupCount" Text="{Binding StartupCountText}" Classes="Muted" VerticalAlignment="Center" />
+                    </Grid>
+                    <ScrollViewer x:Name="StartupScroll" MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
+                        <ItemsControl x:Name="StartupList" ItemsSource="{Binding Startup}" Margin="-6,2,-6,0">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </ScrollViewer>
                 </StackPanel>
             </Border>
 
@@ -407,9 +413,15 @@
                         <Button Grid.Column="1" Classes="Primary" Content="Listar apps essenciais" Margin="0,0,8,0" Command="{Binding LoadAppsCommand}" />
                         <Button Grid.Column="2" Classes="Subtle" Content="Listar drivers" Command="{Binding LoadDriversCommand}" />
                     </Grid>
-                    <ItemsControl x:Name="AppsList" ItemsSource="{Binding Apps}" Margin="-6,2,-6,0">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    </ItemsControl>
+                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowingDrivers}">
+                        <TextBox x:Name="TxtDriverSearch" Text="{Binding DriverSearch}" PlaceholderText="Buscar driver por nome, fabricante ou classe…" Margin="0,0,12,0" />
+                        <TextBlock Grid.Column="1" x:Name="TxtDriverCount" Text="{Binding DriverCountText}" Classes="Muted" VerticalAlignment="Center" />
+                    </Grid>
+                    <ScrollViewer x:Name="AppsScroll" MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
+                        <ItemsControl x:Name="AppsList" ItemsSource="{Binding Apps}" Margin="-6,2,-6,0">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </ScrollViewer>
                 </StackPanel>
             </Border>
         </StackPanel>
