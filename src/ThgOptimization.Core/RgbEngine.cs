@@ -13,6 +13,7 @@ public enum RgbEffectMode { Static, Breathing, Rainbow, TemperatureReactive, Off
 public sealed class RgbEngine : IDisposable
 {
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _operations = new(1, 1);
     private readonly LightPump _pump = new();
     private readonly List<LightDevice> _devices = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -27,8 +28,8 @@ public sealed class RgbEngine : IDisposable
     public bool Running { get { lock (_gate) return _cts != null && !_loop.IsCompleted; } }
     public long FailedSends => _pump.FailedSends;
 
-    public void Configure(
-        IEnumerable<LightDevice> devices,
+    /// <summary>Troca somente o efeito, sem mexer nos dispositivos já assumidos.</summary>
+    public void ConfigureEffect(
         RgbEffectMode mode,
         (byte R, byte G, byte B) primaryColor,
         int fps = 20,
@@ -36,8 +37,6 @@ public sealed class RgbEngine : IDisposable
     {
         lock (_gate)
         {
-            _devices.Clear();
-            _devices.AddRange(devices);
             _mode = mode;
             _primaryColor = primaryColor;
             _fps = Math.Clamp(fps, 1, 30);
@@ -45,23 +44,76 @@ public sealed class RgbEngine : IDisposable
         }
     }
 
-    public void Start()
+    /// <summary>
+    /// Troca o inventário de dispositivos. A operação é serializada: drena e encerra a sessão anterior
+    /// (Release por dispositivo e EndSession por backend) antes de assumir a nova e ativar o envio.
+    /// Lista vazia encerra a sessão anterior e deixa o motor parado.
+    /// </summary>
+    public async Task ReplaceDevicesAsync(
+        IEnumerable<LightDevice> devices,
+        RgbEffectMode mode,
+        (byte R, byte G, byte B) primaryColor,
+        int fps = 20,
+        Func<float?>? tempProvider = null)
     {
-        lock (_gate)
+        if (Volatile.Read(ref _disposed)) return;
+        var next = devices.ToList();
+        await _operations.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (_disposed || _cts != null) return;
-            foreach (var d in _devices)
+            await StopSessionCoreAsync().ConfigureAwait(false);
+            ConfigureEffect(mode, primaryColor, fps, tempProvider);
+            if (Volatile.Read(ref _disposed)) return;
+
+            var acquired = new List<LightDevice>(next.Count);
+            foreach (var d in next)
             {
-                try { d.Backend.Acquire(d, exclusive: false); }
-                catch (Exception ex) { AppLog.Debug("rgb", ex); }
+                try
+                {
+                    int error = d.Backend.Acquire(d, exclusive: false);
+                    if (error != 0)
+                    {
+                        AppLog.Warn("rgb", $"{d.Backend.Name}: falha ao assumir {d.Name}: {d.Backend.ErrorText(error)} ({error})");
+                        continue;
+                    }
+                    acquired.Add(d);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    AppLog.Warn("rgb", $"{d.Backend.Name}: falha ao assumir {d.Name}: {ex.GetType().Name}: {ex.Message}");
+                }
             }
-            _cts = new CancellationTokenSource();
-            var ct = _cts.Token;
-            _loop = Task.Run(() => RunLoopAsync(ct), ct);
+
+            lock (_gate)
+            {
+                _devices.Clear();
+                _devices.AddRange(acquired);
+                if (_disposed || acquired.Count == 0) return;
+                _cts = new CancellationTokenSource();
+                var ct = _cts.Token;
+                _loop = Task.Run(() => RunLoopAsync(ct), ct);
+            }
+        }
+        finally
+        {
+            _operations.Release();
         }
     }
 
     public async Task StopAsync()
+    {
+        await _operations.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopSessionCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _operations.Release();
+        }
+    }
+
+    private async Task StopSessionCoreAsync()
     {
         CancellationTokenSource? cts;
         Task loop;
@@ -71,7 +123,9 @@ public sealed class RgbEngine : IDisposable
             cts = _cts;
             _cts = null;
             loop = _loop;
+            _loop = Task.CompletedTask;
             snapshot = _devices.ToList();
+            _devices.Clear();
         }
         cts?.Cancel();
         try { await loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
@@ -83,12 +137,18 @@ public sealed class RgbEngine : IDisposable
         foreach (var d in snapshot)
         {
             try { d.Backend.Release(d); backends.Add(d.Backend); }
-            catch (Exception ex) { AppLog.Debug("rgb", ex); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                AppLog.Warn("rgb", $"{d.Backend.Name}: falha ao liberar {d.Name}: {ex.GetType().Name}: {ex.Message}");
+            }
         }
         foreach (var b in backends)
         {
             try { b.EndSession(); }
-            catch (Exception ex) { AppLog.Debug("rgb", ex); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                AppLog.Warn("rgb", $"{b.Name}: falha ao encerrar a sessão: {ex.GetType().Name}: {ex.Message}");
+            }
         }
     }
 
@@ -186,8 +246,11 @@ public sealed class RgbEngine : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         try { StopAsync().GetAwaiter().GetResult(); }
         catch (Exception ex) { AppLog.Debug("rgb", ex); }
         _pump.Dispose();
