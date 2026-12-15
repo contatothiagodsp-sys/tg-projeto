@@ -121,6 +121,16 @@ jobs:
       - name: Testar Avalonia UI (Headless)
         run: dotnet test tests/ThgOptimization.Avalonia.Tests/ThgOptimization.Avalonia.Tests.csproj -c Release -nologo --logger "trx;LogFileName=avaliacao-ui.trx" --results-directory TestResults
 
+      # Mesma disciplina do build comum: Cargo bloqueado e as versões resolvidas no resumo, lidas duas vezes.
+      - name: Versões resolvidas
+        shell: pwsh
+        run: |
+          & .github/scripts/resumo-resolucao.ps1 -VerificarBloqueado -SaidaPath resolucao-1.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .github/scripts/resumo-resolucao.ps1 -VerificarBloqueado -SaidaPath resolucao-2.txt -CompararCom resolucao-1.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content resolucao-1.txt | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
       # Totais e nomes do que não passou, no log: dá para conferir o resultado sem baixar o .trx.
       - name: Resumo dos testes
         if: ${{ always() }}
@@ -193,7 +203,8 @@ jobs:
         if: ${{ env.PUBLICAR == 'true' }}
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
+          $ferramentas = Get-Content .github/scripts/ferramentas.json -Raw | ConvertFrom-Json
+          choco install innosetup --version=$($ferramentas.innosetup) -y --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DAppVersion=$env:APPVER" "/DSourceDir=..\dist-app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -241,15 +252,14 @@ jobs:
           $v = (Get-Item dist\tHgOptimization.exe).VersionInfo
           Write-Host "VERSAO produto=$($v.ProductVersion) arquivo=$($v.FileVersion)"
 
-      # Uma linha por arquivo, no formato do sha256sum: dá para conferir o download sem depender da página da release.
+      # Uma linha por arquivo, no formato do sha256sum, gerada só com os nomes que cada canal empacota de fato.
       - name: SHA256SUMS
         if: ${{ env.PUBLICAR == 'true' }}
         shell: pwsh
         run: |
-          $linhas = Get-ChildItem "dist\tHgOptimization-Setup-$env:APPVER.exe", dist\tHgOptimization-Setup.exe, tHgOptimization-portatil.zip, dist\tHgOptimization.exe | ForEach-Object {
-            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
-          }
-          [IO.File]::WriteAllLines("$PWD\SHA256SUMS.txt", $linhas, [Text.UTF8Encoding]::new($false))
+          $canal = if ($env:GITHUB_REF -like 'refs/tags/v*') { 'tag' } elseif ($env:CANAL -eq 'beta') { 'beta' } else { 'estavel' }
+          & .github/scripts/montar-somas.ps1 -Canal $canal -Versao $env:APPVER -PastaDist dist -PastaRaiz . -SbomPath sbom/tHgOptimization-sbom.json -Saida SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content SHA256SUMS.txt
 
       # Lista de dependências (SBOM, CycloneDX) a partir do .csproj. Não bloqueia a release: se a ferramenta falhar, ela sai sem o SBOM e o log diz.
@@ -258,7 +268,8 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          dotnet tool install --global CycloneDX
+          $ferramentas = Get-Content .github/scripts/ferramentas.json -Raw | ConvertFrom-Json
+          dotnet tool install --global CycloneDX --version $($ferramentas.CycloneDX)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet-CycloneDX src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -o sbom -fn tHgOptimization-sbom.json -F Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

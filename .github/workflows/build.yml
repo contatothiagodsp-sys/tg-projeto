@@ -34,14 +34,24 @@ jobs:
         shell: pwsh
         run: |
           & .github/scripts/check-agent-version.ps1
-          cargo test --manifest-path agent-rs/Cargo.toml
+          cargo test --locked --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --manifest-path agent-rs/Cargo.toml
+          cargo build --release --locked --manifest-path agent-rs/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .github/scripts/check-agent-version.ps1 -RequireBinary
 
       - name: Compilar (Release)
         run: dotnet build tHgOptimization.sln -c Release -nologo
+
+      # Mesma disciplina da publicação: Cargo bloqueado e as versões resolvidas no resumo, lidas duas vezes.
+      - name: Versões resolvidas
+        shell: pwsh
+        run: |
+          & .github/scripts/resumo-resolucao.ps1 -VerificarBloqueado -SaidaPath resolucao-1.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .github/scripts/resumo-resolucao.ps1 -VerificarBloqueado -SaidaPath resolucao-2.txt -CompararCom resolucao-1.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content resolucao-1.txt | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       - name: Testar
         shell: pwsh
@@ -72,7 +82,8 @@ jobs:
           dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -o dist-app -nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item agent-rs\target\release\ThgAgent.exe dist-app\ThgAgent.exe -Force
-          choco install innosetup -y --no-progress
+          $ferramentas = Get-Content .github/scripts/ferramentas.json -Raw | ConvertFrom-Json
+          choco install innosetup --version=$($ferramentas.innosetup) -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\tHgOptimization.iss "/DSourceDir=..\dist-app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -94,7 +105,8 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          dotnet tool install --global CycloneDX
+          $ferramentas = Get-Content .github/scripts/ferramentas.json -Raw | ConvertFrom-Json
+          dotnet tool install --global CycloneDX --version $($ferramentas.CycloneDX)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet-CycloneDX src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -o sbom -fn tHgOptimization-sbom.json -F Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
