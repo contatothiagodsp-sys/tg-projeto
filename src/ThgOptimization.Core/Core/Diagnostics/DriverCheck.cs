@@ -11,15 +11,16 @@ public static class DriverCheck
 {
     public static bool Changed(string? baselineDriver, string? currentDriver) =>
         !string.IsNullOrEmpty(baselineDriver) && !string.IsNullOrEmpty(currentDriver)
-        && !string.Equals(baselineDriver, currentDriver, StringComparison.OrdinalIgnoreCase);
+        && !UpdateRegression.SameDriver(baselineDriver, currentDriver);
 
     public static string Status(string? baselineDriver, string? currentDriver, QuickValidationSnapshot? baseline)
     {
-        string cur = string.IsNullOrEmpty(currentDriver) ? "desconhecido" : currentDriver;
+        string cur = string.IsNullOrEmpty(currentDriver) ? "desconhecido" : UpdateRegression.DriverVersion(currentDriver)!;
+        string old = string.IsNullOrEmpty(baselineDriver) ? "desconhecido" : UpdateRegression.DriverVersion(baselineDriver)!;
         if (baseline == null || string.IsNullOrEmpty(baselineDriver))
             return $"Driver de vídeo atual: {cur}. Ainda não há medição de referência: clique em Medir agora para guardar uma. Depois de atualizar o driver, meça de novo para comparar.";
         if (Changed(baselineDriver, currentDriver))
-            return $"O driver de vídeo mudou de {baselineDriver} para {cur} desde a medição de {baseline.Timestamp:dd/MM HH:mm}. Clique em Medir agora para ver se algo piorou.";
+            return $"O driver de vídeo mudou de {old} para {cur} desde a medição de {baseline.Timestamp:dd/MM HH:mm}. Clique em Medir agora para ver se algo piorou.";
         return $"Driver de vídeo {cur}, o mesmo da medição de referência ({baseline.Timestamp:dd/MM HH:mm}).";
     }
 
@@ -36,13 +37,13 @@ public static class DriverCheck
         foreach (var g in sessions.Where(s => s.Minutes >= UpdateRegression.MinMinutes && s.Low1Fps > 0)
                                   .GroupBy(s => s.Game, StringComparer.OrdinalIgnoreCase))
         {
-            var before = g.Where(s => string.Equals(s.Driver, oldDriver, StringComparison.OrdinalIgnoreCase)).ToList();
-            var after = g.Where(s => string.Equals(s.Driver, newDriver, StringComparison.OrdinalIgnoreCase)).ToList();
+            var before = g.Where(s => UpdateRegression.SameDriver(s.Driver, oldDriver)).ToList();
+            var after = g.Where(s => UpdateRegression.SameDriver(s.Driver, newDriver)).ToList();
             if (before.Count == 0 || after.Count == 0) continue;
             double bLow = Median(before.Select(s => s.Low1Fps)), aLow = Median(after.Select(s => s.Low1Fps));
             double bAvg = Median(before.Select(s => s.AvgFps)), aAvg = Median(after.Select(s => s.AvgFps));
             bool worse = bLow > 0 && aLow / bLow - 1 <= -UpdateRegression.Threshold;
-            list.Add(new UpdateRegression.Finding(g.Key, $"driver {oldDriver} → {newDriver}", bLow, aLow, bAvg, aAvg, worse));
+            list.Add(new UpdateRegression.Finding(g.Key, $"driver {UpdateRegression.DriverVersion(oldDriver)} → {UpdateRegression.DriverVersion(newDriver)}", bLow, aLow, bAvg, aAvg, worse));
         }
         return list.OrderByDescending(f => f.Worse).ThenBy(f => f.Low1Change).ToList();
     }
@@ -74,8 +75,8 @@ public static class DriverCheck
         string? last = null;
         foreach (var s in sessions.Where(s => !string.IsNullOrEmpty(s.Driver)).OrderBy(s => s.Start))
         {
-            if (last != null && !string.Equals(last, s.Driver, StringComparison.OrdinalIgnoreCase))
-                list.Add(new PcChange(s.Start, $"driver de vídeo trocado ({last} → {s.Driver})"));
+            if (last != null && !UpdateRegression.SameDriver(last, s.Driver))
+                list.Add(new PcChange(s.Start, $"driver de vídeo trocado ({UpdateRegression.DriverVersion(last)} → {UpdateRegression.DriverVersion(s.Driver)})"));
             last = s.Driver;
         }
         foreach (var a in journal.Where(a => a.Status == ActionStatus.Applied))

@@ -41,45 +41,143 @@ public static class UpdateRegression
         return (GpuDriverVersion(), os);
     }
 
+    internal sealed record AdapterInfo(string Name, string? Version, string? Identity = null, bool Active = false);
+
+    internal sealed record PrimaryAdapter(string Name, string Version, string Identity, int Rank, bool Ambiguous)
+    {
+        public string Fingerprint => $"{Version}@{Identity}";
+    }
+
     private static string? _driverCache;
     private static DateTime _driverAt;
+    private static readonly object DriverCacheGate = new();
+    private static readonly TimeSpan DriverCacheTtl = TimeSpan.FromMinutes(10);
 
-    /// <summary>Escolhe a versão do driver da GPU principal dentre os adaptadores conectados.</summary>
-    internal static string? PickPrimaryDriver(IEnumerable<(string Name, string? Version)> adapters)
+    internal static Func<IReadOnlyList<AdapterInfo>> AdapterSource { get; set; } = () => ReadWmiAdapters();
+    internal static Func<DateTime> Clock { get; set; } = () => DateTime.Now;
+
+    private static List<AdapterInfo> ReadWmiAdapters() =>
+        Infrastructure.Wmi.Query("regressão",
+            "SELECT DriverVersion, Name, PNPDeviceID, CurrentHorizontalResolution, CurrentRefreshRate FROM Win32_VideoController",
+            o => new AdapterInfo(o.RawStr("Name") ?? "", o.RawStr("DriverVersion"), o.RawStr("PNPDeviceID"),
+                (o.UInt("CurrentHorizontalResolution") ?? 0) > 0 || (o.UInt("CurrentRefreshRate") ?? 0) > 0));
+
+    private static int AdapterRank(string? rawName)
     {
-        string? best = null;
-        int bestRank = -1;
-        foreach (var (rawName, version) in adapters)
+        string name = rawName ?? "";
+        if (name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)) return 2;
+        return name.Contains("Arc", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+    }
+
+    private static string StableIdentity(AdapterInfo adapter)
+    {
+        string id = (adapter.Identity ?? "").Trim();
+        if (id.Length > 0) return id.ToUpperInvariant();
+        string name = (adapter.Name ?? "").Trim();
+        return name.Length > 0 ? "nome:" + name.ToUpperInvariant() : "desconhecido";
+    }
+
+    private static IEnumerable<AdapterInfo> OrderStable(IEnumerable<AdapterInfo> adapters) =>
+        adapters.OrderBy(StableIdentity, StringComparer.Ordinal)
+                .ThenBy(a => (a.Version ?? "").Trim(), StringComparer.OrdinalIgnoreCase)
+                .ThenBy(a => (a.Name ?? "").Trim(), StringComparer.OrdinalIgnoreCase);
+
+    internal static PrimaryAdapter? PickPrimaryAdapter(IEnumerable<AdapterInfo> adapters, string? used = null)
+    {
+        ArgumentNullException.ThrowIfNull(adapters);
+        var eligible = adapters.Where(a =>
         {
-            if (string.IsNullOrWhiteSpace(version)) continue;
-            string name = rawName ?? "";
-            if (name.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.IsNullOrWhiteSpace(a.Version)) return false;
+            return !(a.Name ?? "").Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase);
+        }).ToList();
+        if (eligible.Count == 0) return null;
 
-            // Dedicada (NVIDIA ou Radeon RX) que aparecer primeiro vence; Arc só vence integradas/demais.
-            int rank = name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
-                       || name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)
-                ? 2
-                : name.Contains("Arc", StringComparison.OrdinalIgnoreCase)
-                    ? 1
-                    : 0;
+        static bool Distinct(IReadOnlyCollection<AdapterInfo> pool) =>
+            pool.Select(a => (StableIdentity(a), (a.Version ?? "").Trim().ToUpperInvariant())).Distinct().Count() > 1;
 
-            if (rank > bestRank)
+        PrimaryAdapter Build(AdapterInfo a, bool ambiguous) =>
+            new(a.Name ?? "", a.Version!.Trim(), StableIdentity(a), AdapterRank(a.Name), ambiguous);
+
+        string usedKey = (used ?? "").Trim();
+        if (usedKey.Length > 0)
+        {
+            var matches = eligible.Where(a =>
+                string.Equals((a.Identity ?? "").Trim(), usedKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals((a.Name ?? "").Trim(), usedKey, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count > 0)
             {
-                bestRank = rank;
-                best = version;
+                var chosen = OrderStable(matches).First();
+                return Build(chosen, matches.Count > 1 && Distinct(matches));
             }
         }
-        return best;
+
+        int maxRank = eligible.Max(a => AdapterRank(a.Name));
+        var top = eligible.Where(a => AdapterRank(a.Name) == maxRank).ToList();
+        if (top.Count == 1) return Build(top[0], false);
+
+        var active = top.Where(a => a.Active).ToList();
+        if (active.Count == 1) return Build(active[0], false);
+        var pool = active.Count > 0 ? active : top;
+        return Build(OrderStable(pool).First(), Distinct(pool));
     }
+
+    internal static string? PickPrimaryDriver(IEnumerable<(string Name, string? Version)> adapters) =>
+        PickPrimaryAdapter(adapters.Select(a => new AdapterInfo(a.Name, a.Version)))?.Version;
+
+    public static void InvalidateDriverCache()
+    {
+        lock (DriverCacheGate)
+        {
+            _driverCache = null;
+            _driverAt = default;
+        }
+    }
+
+    internal static string? CurrentDriverFingerprint() => GpuDriverVersion();
 
     private static string? GpuDriverVersion()
     {
-        if (_driverCache != null && DateTime.Now - _driverAt < TimeSpan.FromMinutes(10)) return _driverCache;
-        var adapters = Infrastructure.Wmi.Query("regressão", "SELECT DriverVersion, Name FROM Win32_VideoController",
-            o => (Name: o.RawStr("Name") ?? "", Version: o.RawStr("DriverVersion")));
-        _driverCache = PickPrimaryDriver(adapters);
-        _driverAt = DateTime.Now;
-        return _driverCache;
+        var now = Clock();
+        lock (DriverCacheGate)
+        {
+            if (_driverCache != null && now - _driverAt < DriverCacheTtl) return _driverCache;
+        }
+        var picked = PickPrimaryAdapter(AdapterSource());
+        string? fingerprint = picked?.Fingerprint;
+        if (picked?.Ambiguous == true)
+            Infrastructure.AppLog.Info("regressão", "Mais de uma GPU empatada; escolhida por identidade estável: " + picked.Identity);
+        lock (DriverCacheGate)
+        {
+            _driverCache = fingerprint;
+            _driverAt = now;
+        }
+        return fingerprint;
+    }
+
+    public static string? DriverVersion(string? fingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint)) return fingerprint;
+        int at = fingerprint.IndexOf('@');
+        return at > 0 ? fingerprint[..at] : fingerprint;
+    }
+
+    private static string? DriverIdentity(string? fingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint)) return null;
+        int at = fingerprint.IndexOf('@');
+        if (at <= 0 || at == fingerprint.Length - 1) return null;
+        return fingerprint[(at + 1)..].Trim();
+    }
+
+    public static bool SameDriver(string? a, string? b)
+    {
+        string? va = DriverVersion(a)?.Trim();
+        string? vb = DriverVersion(b)?.Trim();
+        if (!string.Equals(va, vb, StringComparison.OrdinalIgnoreCase)) return false;
+        string? ia = DriverIdentity(a), ib = DriverIdentity(b);
+        if (ia == null || ib == null) return true;
+        return string.Equals(ia, ib, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -91,14 +189,17 @@ public static class UpdateRegression
     {
         if (latest.Driver == null && latest.Os == null) return null;
         var same = sessions.Where(s => s.Game == latest.Game && s.Minutes >= MinMinutes && s.Low1Fps > 0 && s.Start > latest.Start.AddDays(-90)).ToList();
-        string Key(GameSessionRecord s) => $"{s.Driver}|{s.Os}";
-        string now = Key(latest);
-        var after = same.TakeWhile(s => Key(s) == now).ToList();
+        static bool SameEnv(GameSessionRecord a, GameSessionRecord b) =>
+            SameDriver(a.Driver, b.Driver)
+            && string.Equals((a.Os ?? "").Trim(), (b.Os ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+        var after = same.TakeWhile(s => SameEnv(s, latest)).ToList();
         if (after.Count != MinSessions) return null;
         var older = same.Skip(after.Count).Where(s => s.Driver != null || s.Os != null).ToList();
         if (older.Count == 0) return null;
-        string prevKey = Key(older[0]);
-        var before = older.TakeWhile(s => Key(s) == prevKey).Take(5).ToList();
+        var prev = older[0];
+        bool driverChanged = !string.Equals(DriverVersion(prev.Driver), DriverVersion(latest.Driver), StringComparison.OrdinalIgnoreCase);
+        if (driverChanged) InvalidateDriverCache();
+        var before = older.TakeWhile(s => SameEnv(s, prev)).Take(5).ToList();
         if (before.Count < MinSessions) return null;
 
         double bLow = Median(before.Select(s => s.Low1Fps)), aLow = Median(after.Select(s => s.Low1Fps));
@@ -106,9 +207,8 @@ public static class UpdateRegression
         if (bLow <= 0 || bAvg <= 0) return null;
         double lowChange = aLow / bLow - 1, avgChange = aAvg / bAvg - 1;
 
-        var prev = older[0];
-        string what = prev.Driver != latest.Driver && latest.Driver != null
-            ? $"Driver de vídeo {prev.Driver ?? "?"} → {latest.Driver}"
+        string what = driverChanged && latest.Driver != null
+            ? $"Driver de vídeo {DriverVersion(prev.Driver) ?? "?"} → {DriverVersion(latest.Driver)}"
             : $"Windows build {prev.Os ?? "?"} → {latest.Os}";
 
         if (lowChange <= -Threshold || avgChange <= -Threshold)
