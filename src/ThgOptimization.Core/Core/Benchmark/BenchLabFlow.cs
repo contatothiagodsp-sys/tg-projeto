@@ -80,8 +80,69 @@ public static class BenchLabFlow
     public static string HistoryLine(AbComparison c) =>
         $"{c.A.ConfigLabel} vs {c.B.ConfigLabel} · {c.A.Game} · {c.Verdict} · {c.ComparedAt:dd/MM/yyyy HH:mm}";
 
-    /// <summary>Captura interrompida antes disso não representa os 60 s das outras, e é descartada.</summary>
+    /// <summary>Captura interrompida antes disso não representa as outras, e é descartada.</summary>
     public const double MinKeptSeconds = 30;
+
+    /// <summary>Margem pedida ao PresentMon além dos 30 s úteis, para garantir a janela mesmo com perda nas bordas.</summary>
+    public const double CaptureMarginSeconds = 2;
+
+    /// <summary>Intervalo entre frames acima disso indica pausa ou suspensão do jogo: a captura é descartada.</summary>
+    public const double PauseGapMs = 1000;
+
+    /// <summary>Duração solicitada, duração útil depois do recorte, frames usados e motivo (aceita ou descarte).</summary>
+    public sealed record LabCaptureCheck(bool Accepted, double RequestedSeconds, double UsefulSeconds, IReadOnlyList<double> Frames, string Reason);
+
+    /// <summary>
+    /// Confere a captura A/B: recusa troca de jogo, pausa e captura curta; tira metade da sobra de cada borda e usa a mesma
+    /// janela estável de <see cref="MinKeptSeconds"/> s nos dois lados. Devolve também o registro do que foi pedido e usado.
+    /// </summary>
+    public static LabCaptureCheck CheckCapture(double requestedSeconds, IReadOnlyList<double> frameTimesMs, string? gameAtStart, string? gameAtEnd)
+    {
+        if (!string.Equals(gameAtStart, gameAtEnd, StringComparison.OrdinalIgnoreCase))
+            return new(false, requestedSeconds, 0, Array.Empty<double>(),
+                $"O jogo mudou durante a captura ({gameAtStart} → {gameAtEnd ?? "fechado"}): captura descartada.");
+
+        double available = 0;
+        foreach (double ft in frameTimesMs)
+        {
+            if (!double.IsFinite(ft) || ft < 0) continue;
+            if (ft > PauseGapMs)
+                return new(false, requestedSeconds, 0, Array.Empty<double>(),
+                    $"Pausa detectada na captura (intervalo de {ft:0} ms entre frames): captura descartada.");
+            available += ft;
+        }
+        available /= 1000.0;
+
+        if (available < MinKeptSeconds)
+            return new(false, requestedSeconds, available, Array.Empty<double>(),
+                $"Captura curta demais ({available:0.00} s de frames, mínimo {MinKeptSeconds:0} s úteis): descartada.");
+
+        // Metade da sobra sai do começo e metade do fim; usa a primeira janela que cobre os 30 s úteis.
+        double dropMs = (available - MinKeptSeconds) * 1000.0 / 2.0;
+        int start = 0;
+        double skipped = 0;
+        while (start < frameTimesMs.Count && skipped < dropMs)
+        {
+            double ft = frameTimesMs[start];
+            if (double.IsFinite(ft) && ft >= 0) skipped += ft;
+            start++;
+        }
+
+        var kept = new List<double>();
+        double sum = 0;
+        for (int i = start; i < frameTimesMs.Count; i++)
+        {
+            double ft = frameTimesMs[i];
+            if (!double.IsFinite(ft) || ft < 0) continue;
+            kept.Add(ft);
+            sum += ft;
+            if (sum / 1000.0 >= MinKeptSeconds) break;
+        }
+        if (sum / 1000.0 < MinKeptSeconds)
+            return new(false, requestedSeconds, available, Array.Empty<double>(),
+                $"Captura curta demais ({available:0.00} s de frames, mínimo {MinKeptSeconds:0} s úteis): descartada.");
+        return new(true, requestedSeconds, Math.Round(sum / 1000.0, 3), kept, "aceita");
+    }
 
     /// <summary>A repetição vai para o lado com menos capturas, para os dois crescerem juntos.</summary>
     public static string NextSlot(int capturesA, int capturesB) => capturesA <= capturesB ? "A" : "B";

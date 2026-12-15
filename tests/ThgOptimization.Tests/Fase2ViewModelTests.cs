@@ -1,6 +1,9 @@
+using System.Globalization;
+using System.Text;
 using ThgOptimization.Core.Benchmark;
 using ThgOptimization.Core.Diagnostics;
 using ThgOptimization.Core.Intelligence;
+using ThgOptimization.Infrastructure;
 using ThgOptimization.ViewModels;
 
 namespace ThgOptimization.Tests;
@@ -97,6 +100,10 @@ public class GameLabViewModelTests
         public ActiveGame? Game = new(1234, "CS2");
         public double FrameMs = 10;
         public int Seconds = 40;
+        public double? EdgeLossSeconds;
+        public double PauseMs;
+        public bool SwitchGameAfterCapture;
+        public TimeSpan? LastRequested;
         public int Captures;
         public PresentMonSummary? Last;
 
@@ -106,9 +113,13 @@ public class GameLabViewModelTests
             (pid, d, onFrames, frames, ct) =>
             {
                 Captures++;
-                int n = (int)(Seconds * 1000 / FrameMs);
+                LastRequested = d;
+                double total = EdgeLossSeconds is double loss ? d.TotalSeconds - loss : Seconds;
+                int n = (int)(total * 1000 / FrameMs);
                 frames.AddRange(Enumerable.Range(0, n).Select(i => FrameMs * (1 + 0.02 * Math.Sin(i + Captures))));
-                return Task.FromResult<PresentMonSummary?>(new PresentMonSummary(Game!.Name, n, Seconds, 1000 / FrameMs, 800 / FrameMs, null, 0.9, 3, 25, 1, null, "DXGI", "Flip", PresentMonLimit.Gpu));
+                if (PauseMs > 0) frames[n / 2] += PauseMs;
+                if (SwitchGameAfterCapture) Game = new ActiveGame(99, "Forza");
+                return Task.FromResult<PresentMonSummary?>(new PresentMonSummary(Game!.Name, n, total, 1000 / FrameMs, 800 / FrameMs, null, 0.9, 3, 25, 1, null, "DXGI", "Flip", PresentMonLimit.Gpu));
             },
             s => Last = s,
             _ => { });
@@ -182,6 +193,44 @@ public class GameLabViewModelTests
     }
 
     [Fact]
+    public async Task Captura_com_perda_de_borda_pede_margem_e_aceita_30_s_uteis()
+    {
+        var s = new AppSettings();
+        var f = new Fake { EdgeLossSeconds = 0.02 };
+        var vm = new GameLabViewModel(s, () => { }, f.Services());
+        await vm.CaptureACommand.ExecuteAsync(null);
+        Assert.Equal(1, vm.CountA);
+        Assert.True(f.LastRequested!.Value.TotalSeconds > 30);
+        Assert.InRange(s.BenchLabSessions[0].DurationSeconds, 30, 30.1);
+        Assert.Equal(32, vm.LastCaptureCheck!.RequestedSeconds, 1);
+        Assert.InRange(vm.LastCaptureCheck.UsefulSeconds, 30, 30.05);
+        Assert.Equal("aceita", vm.LastCaptureCheck.Reason);
+        Assert.Equal(0, vm.LabDiscards);
+    }
+
+    [Fact]
+    public async Task Troca_de_jogo_durante_a_captura_descarta()
+    {
+        var f = new Fake { SwitchGameAfterCapture = true };
+        var vm = new GameLabViewModel(new AppSettings(), () => { }, f.Services());
+        await vm.CaptureACommand.ExecuteAsync(null);
+        Assert.Equal(0, vm.CountA);
+        Assert.Contains("mudou", vm.LabText);
+    }
+
+    [Fact]
+    public async Task Captura_com_pausa_e_descartada()
+    {
+        var f = new Fake { Seconds = 31, PauseMs = 1500 };
+        var vm = new GameLabViewModel(new AppSettings(), () => { }, f.Services());
+        await vm.CaptureACommand.ExecuteAsync(null);
+        Assert.Equal(0, vm.CountA);
+        Assert.Contains("Pausa", vm.LabText);
+        Assert.Equal(1, vm.LabDiscards);
+        Assert.Contains("Pausa", vm.LastCaptureCheck!.Reason);
+    }
+
+    [Fact]
     public void Gargalo_ao_vivo_mede_e_exporta()
     {
         string folder = Temp();
@@ -201,6 +250,103 @@ public class GameLabViewModelTests
             Assert.Contains("Cpu", File.ReadAllText(vm.LastFile!));
         }
         finally { try { Directory.Delete(folder, true); } catch (IOException) { } }
+    }
+}
+
+public class BenchLabCaptureTests
+{
+    private const string Header = "Application,ProcessID,PresentRuntime,PresentMode,MsBetweenPresents,MsGPUBusy";
+
+    private static string Csv(double seconds, double frameMs = 10, double? pauseMs = null, string app = "CS2", string? switchTo = null)
+    {
+        int n = (int)Math.Round(seconds * 1000 / frameMs);
+        var sb = new StringBuilder(Header + "\n");
+        for (int i = 0; i < n; i++)
+        {
+            double ft = pauseMs is double p && i == n / 2 ? p : frameMs;
+            string name = switchTo != null && i >= n / 2 ? switchTo : app;
+            sb.Append(name).Append(",1234,DXGI,Flip,").Append(ft.ToString("0.###", CultureInfo.InvariantCulture)).Append(",9\n");
+        }
+        return sb.ToString();
+    }
+
+    private static List<double> ReadCsv(string csv, out string firstApp, out string lastApp)
+    {
+        var parser = PresentMonCsvParser.FromHeader(Header)!;
+        var frames = new List<double>();
+        firstApp = ""; lastApp = "";
+        foreach (string line in csv.Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1))
+        {
+            Assert.True(parser.TryParse(line, out var f, out _));
+            frames.Add(f.MsBetweenPresents);
+            string app = parser.Application(line) ?? "";
+            if (firstApp.Length == 0) firstApp = app;
+            lastApp = app;
+        }
+        return frames;
+    }
+
+    [Fact]
+    public void Captura_de_29_98_s_e_recusada_por_ser_curta()
+    {
+        var frames = ReadCsv(Csv(29.98), out _, out _);
+        var check = BenchLabFlow.CheckCapture(32, frames, "CS2", "CS2");
+        Assert.False(check.Accepted);
+        Assert.Contains("curta", check.Reason);
+        Assert.Equal(29.98, check.UsefulSeconds, 3);
+    }
+
+    [Fact]
+    public void Captura_de_30_s_exatos_e_aceita_sem_recorte()
+    {
+        var frames = ReadCsv(Csv(30), out _, out _);
+        var check = BenchLabFlow.CheckCapture(32, frames, "CS2", "CS2");
+        Assert.True(check.Accepted);
+        Assert.Equal(3000, check.Frames.Count);
+        Assert.Equal(30, check.UsefulSeconds, 3);
+        Assert.Equal(32, check.RequestedSeconds, 1);
+    }
+
+    [Fact]
+    public void Captura_de_31_s_e_recortada_para_30_s_uteis_nos_dois_lados()
+    {
+        var framesA = ReadCsv(Csv(31), out _, out _);
+        var framesB = ReadCsv(Csv(31), out _, out _);
+        var a = BenchLabFlow.CheckCapture(32, framesA, "CS2", "CS2");
+        var b = BenchLabFlow.CheckCapture(32, framesB, "CS2", "CS2");
+        Assert.True(a.Accepted);
+        Assert.True(b.Accepted);
+        Assert.Equal(3000, a.Frames.Count);
+        Assert.Equal(a.Frames.Count, b.Frames.Count);
+        Assert.InRange(a.UsefulSeconds, 30, 30.05);
+        Assert.Equal(a.UsefulSeconds, b.UsefulSeconds, 3);
+        Assert.True(a.Frames.Sum() < framesA.Sum());
+    }
+
+    [Fact]
+    public void Pausa_e_troca_de_jogo_no_csv_sao_recusadas()
+    {
+        var paused = ReadCsv(Csv(31, pauseMs: 1500), out _, out _);
+        var pauseCheck = BenchLabFlow.CheckCapture(32, paused, "CS2", "CS2");
+        Assert.False(pauseCheck.Accepted);
+        Assert.Contains("Pausa", pauseCheck.Reason);
+
+        var switched = ReadCsv(Csv(31, switchTo: "Forza"), out string start, out string end);
+        Assert.Equal("CS2", start);
+        Assert.Equal("Forza", end);
+        var switchCheck = BenchLabFlow.CheckCapture(32, switched, start, end);
+        Assert.False(switchCheck.Accepted);
+        Assert.Contains("mudou", switchCheck.Reason);
+    }
+
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(30.02, 31)]
+    [InlineData(4, 5)]
+    [InlineData(900, 600)]
+    public void PresentMon_arredonda_duracao_para_cima_nunca_encurta_a_margem(double requested, int expected)
+    {
+        Assert.Equal(expected, PresentMonTool.CaptureSeconds(TimeSpan.FromSeconds(requested)));
     }
 }
 

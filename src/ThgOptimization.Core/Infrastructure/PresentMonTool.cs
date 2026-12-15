@@ -72,7 +72,7 @@ public static class PresentMonTool
     public static async Task<PresentMonSummary?> CaptureAsync(int pid, TimeSpan duration, Action<int>? onFrames, CancellationToken ct, List<double>? frameTimesMs = null)
     {
         await EnsureAsync(ct);
-        int seconds = Math.Clamp((int)Math.Round(duration.TotalSeconds), 5, 600);
+        int seconds = CaptureSeconds(duration);
         using var proc = VerifiedLaunch.Run(ExePath,
             (hold, _) => VerifiedLaunch.CheckSha256(hold, Sha256, "O PresentMon salvo foi alterado (SHA-256 diferente). Ele foi apagado e nada rodou."),
             canonical =>
@@ -125,6 +125,9 @@ public static class PresentMonTool
             StopOrphanKernelSession();
         }
     }
+
+    /// <summary>O PresentMon conta em segundos inteiros: arredonda para cima para nunca encurtar a margem pedida.</summary>
+    internal static int CaptureSeconds(TimeSpan duration) => Math.Clamp((int)Math.Ceiling(duration.TotalSeconds), 5, 600);
 
     private static void StopSessionAndProcess(Process proc)
     {

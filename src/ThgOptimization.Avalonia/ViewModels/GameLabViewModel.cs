@@ -36,6 +36,9 @@ public partial class GameLabViewModel : ObservableObject
 
     internal TimeSpan CaptureDuration { get; init; } = TimeSpan.FromSeconds(30);
     internal string? Folder { get; init; }
+    internal TimeSpan LabCaptureDuration => CaptureDuration + TimeSpan.FromSeconds(BenchLabFlow.CaptureMarginSeconds);
+    internal BenchLabFlow.LabCaptureCheck? LastCaptureCheck { get; private set; }
+    internal int LabDiscards { get; private set; }
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(Idle))] private bool _busy;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(LiveButtonText))] private bool _liveOn;
@@ -127,22 +130,17 @@ public partial class GameLabViewModel : ObservableObject
 
     // ------------------------------------------------------------ captura de 30 s
 
-    private async Task<(PresentMonSummary? Summary, List<double> Frames, ActiveGame Game)?> CaptureAsync()
+    private async Task<(PresentMonSummary? Summary, List<double> Frames)?> CaptureAsync(ActiveGame game, TimeSpan duration)
     {
-        if (_svc.Game() is not { } game)
-        {
-            StatusText = "Abra um jogo com o GAME BOOST ativo para medir.";
-            return null;
-        }
         _cts = new CancellationTokenSource();
         var frames = new List<double>();
-        StatusText = $"Capturando {CaptureDuration.TotalSeconds:0} s de {game.Name}…";
+        StatusText = $"Capturando {duration.TotalSeconds:0} s de {game.Name}…";
         try
         {
-            var summary = await _svc.Capture(game.Pid, CaptureDuration, n => Avalonia.Threading.Dispatcher.UIThread.Post(() => StatusText = $"{n} frames capturados…"), frames, _cts.Token);
+            var summary = await _svc.Capture(game.Pid, duration, n => Avalonia.Threading.Dispatcher.UIThread.Post(() => StatusText = $"{n} frames capturados…"), frames, _cts.Token);
             StatusText = summary == null ? "Nenhum frame capturado: o jogo estava minimizado ou em pausa?" : "Concluído.";
             if (summary != null) _svc.Captured(summary);
-            return (summary, frames, game);
+            return (summary, frames);
         }
         catch (OperationCanceledException) { StatusText = "Captura cancelada."; return null; }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.Net.Http.HttpRequestException or System.ComponentModel.Win32Exception)
@@ -161,7 +159,12 @@ public partial class GameLabViewModel : ObservableObject
     [RelayCommand]
     private Task Measure() => RunBusy(async () =>
     {
-        var r = await CaptureAsync();
+        if (_svc.Game() is not { } game)
+        {
+            StatusText = "Abra um jogo com o GAME BOOST ativo para medir.";
+            return;
+        }
+        var r = await CaptureAsync(game, CaptureDuration);
         if (r?.Summary is not { } s) return;
         ResultText = Describe(s);
         LatencyText = GameLab.LatencyText(s);
@@ -185,14 +188,23 @@ public partial class GameLabViewModel : ObservableObject
 
     private Task CaptureSlot(string slot) => RunBusy(async () =>
     {
-        if (_svc.Game() is { } g && BenchLabFlow.GameConflict(_experimentGame, g.Name) is { } conflict) { LabText = conflict; return; }
-        var r = await CaptureAsync();
+        if (_svc.Game() is not { } game)
+        {
+            StatusText = "Abra um jogo com o GAME BOOST ativo para medir.";
+            return;
+        }
+        if (BenchLabFlow.GameConflict(_experimentGame, game.Name) is { } conflict) { LabText = conflict; return; }
+        var requested = LabCaptureDuration;
+        var r = await CaptureAsync(game, requested);
         if (r is not { Summary: { } s } ok) return;
-        if (ok.Frames.Sum() / 1000.0 < BenchLabFlow.MinKeptSeconds) { LabText = "Captura curta demais (menos de 30 s de frames): descartada."; return; }
+        var check = BenchLabFlow.CheckCapture(requested.TotalSeconds, ok.Frames, game.Name, _svc.Game()?.Name);
+        LastCaptureCheck = check;
+        Infrastructure.AppLog.Info("lab", $"Captura {slot} de {game.Name}: solicitada={check.RequestedSeconds:0.0} s, útil={check.UsefulSeconds:0.00} s, motivo={check.Reason}");
+        if (!check.Accepted) { LabDiscards++; LabText = check.Reason; return; }
         string label = (slot == "A" ? LabelA : LabelB).Trim();
         if (label.Length > BenchLabFlow.MaxLabelLength) label = label[..BenchLabFlow.MaxLabelLength];
-        var session = GameLab.Session(ok.Game.Name, DateTime.Now, ok.Frames, label, _experimentId, slot);
-        _experimentGame ??= ok.Game.Name;
+        var session = GameLab.Session(game.Name, DateTime.Now, check.Frames, label, _experimentId, slot);
+        _experimentGame ??= game.Name;
         (slot == "A" ? _a : _b).Add(session);
         (slot == "A" ? _pmA : _pmB).Add(s);
         _settings.Mutate(() => BenchLabFlow.RememberSession(_settings.BenchLabSessions, session));
