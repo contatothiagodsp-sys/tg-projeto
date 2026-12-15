@@ -27,6 +27,15 @@ public sealed class RgbEngine : IDisposable
     private Func<float?>? _tempProvider;
     private bool _disposed;
 
+    private sealed record FrameConfig(
+        LightDevice[] Devices,
+        RgbEffectMode Mode,
+        (byte R, byte G, byte B) PrimaryColor,
+        int Fps,
+        Func<float?>? TempProvider);
+
+    private FrameConfig _config = new(Array.Empty<LightDevice>(), RgbEffectMode.Static, (0, 180, 255), 20, null);
+
     public bool Running { get { lock (_gate) return _cts != null && !_loop.IsCompleted; } }
     public long FailedSends { get { lock (_gate) return _pump?.FailedSends ?? 0; } }
 
@@ -43,8 +52,12 @@ public sealed class RgbEngine : IDisposable
             _primaryColor = primaryColor;
             _fps = Math.Clamp(fps, 1, 30);
             _tempProvider = tempProvider;
+            PublishConfigLocked();
         }
     }
+
+    private void PublishConfigLocked() =>
+        _config = new FrameConfig(_devices.ToArray(), _mode, _primaryColor, _fps, _tempProvider);
 
     /// <summary>
     /// Troca o inventário de dispositivos. A operação é serializada: drena e encerra a sessão anterior
@@ -90,6 +103,7 @@ public sealed class RgbEngine : IDisposable
             {
                 _devices.Clear();
                 _devices.AddRange(acquired);
+                PublishConfigLocked();
                 if (_disposed || acquired.Count == 0) return;
                 var pump = _pump ??= new LightPump();
                 _cts = new CancellationTokenSource();
@@ -130,6 +144,7 @@ public sealed class RgbEngine : IDisposable
             _loop = Task.CompletedTask;
             snapshot = _devices.ToList();
             _devices.Clear();
+            PublishConfigLocked();
             pump = _pump;
         }
         cts?.Cancel();
@@ -159,37 +174,28 @@ public sealed class RgbEngine : IDisposable
 
     private async Task RunLoopAsync(LightPump pump, CancellationToken ct)
     {
+        (byte R, byte G, byte B)[] buffer = Array.Empty<(byte R, byte G, byte B)>();
         while (!ct.IsCancellationRequested)
         {
-            List<LightDevice> devs;
-            RgbEffectMode mode;
-            (byte R, byte G, byte B) color;
-            int fps;
-            Func<float?>? tempFn;
-            lock (_gate)
-            {
-                devs = _devices.ToList();
-                mode = _mode;
-                color = _primaryColor;
-                fps = _fps;
-                tempFn = _tempProvider;
-            }
+            FrameConfig config;
+            lock (_gate) config = _config;
 
-            if (devs.Count > 0)
+            if (config.Devices.Length > 0)
             {
                 double t = _clock.Elapsed.TotalSeconds;
-                float? tempC = mode == RgbEffectMode.TemperatureReactive ? tempFn?.Invoke() : null;
-                foreach (var d in devs)
+                float? tempC = config.Mode == RgbEffectMode.TemperatureReactive ? config.TempProvider?.Invoke() : null;
+                foreach (var d in config.Devices)
                 {
                     if (ct.IsCancellationRequested) break;
                     int count = Math.Max(1, d.LedCount);
-                    var frame = new (byte R, byte G, byte B)[count];
-                    RenderFrame(frame, d.LedX, mode, color, t, tempC);
+                    if (buffer.Length < count) buffer = new (byte R, byte G, byte B)[count];
+                    var frame = buffer.AsSpan(0, count);
+                    RenderFrame(frame, d.LedX, config.Mode, config.PrimaryColor, t, tempC);
                     pump.Post(d, frame, null);
                 }
             }
 
-            try { await Task.Delay(LightPump.LightFrameInterval(fps), ct).ConfigureAwait(false); }
+            try { await Task.Delay(LightPump.LightFrameInterval(config.Fps), ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
     }
