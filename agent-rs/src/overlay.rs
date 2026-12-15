@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::{s, w, Interface};
 use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -73,6 +74,9 @@ pub struct OverlayMetrics {
     pub gpu_temp_c: Option<f64>,
     pub cpu_temp_c: Option<f64>,
     pub game_name: String,
+    pub gpu_temp_ui_c: Option<f64>,
+    pub gpu_temp_ui_at: Option<Instant>,
+    pub gpu_identity: Option<String>,
 }
 
 static GLOBAL_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
@@ -92,6 +96,146 @@ fn temp_arg(args: &HashMap<String, String>, key: &str, slot: &mut Option<f64>) {
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(-50.0, 200.0));
+    }
+}
+
+const UI_GPU_SAMPLE_MAX_AGE: Duration = Duration::from_secs(3);
+const NVML_RETRY_BACKOFF: Duration = Duration::from_secs(60);
+const GPU_TEMP_MIN_C: f64 = -50.0;
+const GPU_TEMP_MAX_C: f64 = 200.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuSampleOrigin {
+    Ui,
+    Nvml,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct GpuSample {
+    temp_c: f64,
+    origin: GpuSampleOrigin,
+    #[allow(dead_code)]
+    device_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct UiGpuSample {
+    temp_c: Option<f64>,
+    at: Option<Instant>,
+    device_id: Option<String>,
+}
+
+fn choose_nvml_device(identities: &[String], preferred: Option<&str>) -> Option<String> {
+    if let Some(preferred) = preferred.map(str::trim).filter(|id| !id.is_empty()) {
+        return identities
+            .iter()
+            .find(|id| id.eq_ignore_ascii_case(preferred))
+            .cloned();
+    }
+    match identities {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+struct GpuSampleArbiter<P: nvml::NvmlProvider> {
+    provider: P,
+    session: Option<P::Session>,
+    device_id: Option<String>,
+    retry_after: Option<Instant>,
+}
+
+impl<P: nvml::NvmlProvider> GpuSampleArbiter<P> {
+    fn new(provider: P) -> Self {
+        Self {
+            provider,
+            session: None,
+            device_id: None,
+            retry_after: None,
+        }
+    }
+
+    fn close_session(&mut self) {
+        self.session = None;
+        self.device_id = None;
+    }
+
+    fn on_tick(
+        &mut self,
+        now: Instant,
+        visible: bool,
+        ui: &UiGpuSample,
+    ) -> Option<GpuSample> {
+        if !visible {
+            self.close_session();
+            return None;
+        }
+
+        let ui_is_fresh =
+            ui.at
+                .is_some_and(|at| now.saturating_duration_since(at) <= UI_GPU_SAMPLE_MAX_AGE);
+        if ui_is_fresh {
+            self.close_session();
+            return ui
+                .temp_c
+                .filter(|t| t.is_finite())
+                .map(|temp_c| GpuSample {
+                    temp_c,
+                    origin: GpuSampleOrigin::Ui,
+                    device_id: ui.device_id.clone(),
+                });
+        }
+
+        if self.retry_after.is_some_and(|until| now < until) {
+            return None;
+        }
+
+        if self.session.is_none() {
+            let Some(session) = self.provider.open() else {
+                self.retry_after = Some(now + NVML_RETRY_BACKOFF);
+                return None;
+            };
+            self.session = Some(session);
+            self.device_id = None;
+            self.retry_after = None;
+        }
+
+        if self.device_id.is_none() {
+            let identities = self
+                .session
+                .as_ref()
+                .map(|session| session.device_identities())
+                .unwrap_or_default();
+            let Some(device_id) = choose_nvml_device(&identities, ui.device_id.as_deref()) else {
+                self.close_session();
+                self.retry_after = Some(now + NVML_RETRY_BACKOFF);
+                return None;
+            };
+            self.device_id = Some(device_id);
+        }
+
+        let device_id = self.device_id.clone()?;
+        match self.session.as_ref()?.sample(&device_id) {
+            Ok(sample) => {
+                let temp_c = sample
+                    .temp_c
+                    .map(|temp| temp as f64)
+                    .filter(|temp| {
+                        temp.is_finite() && *temp >= GPU_TEMP_MIN_C && *temp <= GPU_TEMP_MAX_C
+                    })?;
+                Some(GpuSample {
+                    temp_c,
+                    origin: GpuSampleOrigin::Nvml,
+                    device_id: Some(device_id),
+                })
+            }
+            Err(nvml::NvmlSampleError::Transient) => None,
+            Err(nvml::NvmlSampleError::DeviceLost) => {
+                self.close_session();
+                self.retry_after = Some(now + NVML_RETRY_BACKOFF);
+                None
+            }
+        }
     }
 }
 
@@ -133,7 +277,25 @@ pub fn update_metrics(state: &Arc<AppState>, args: &HashMap<String, String>) {
         {
             m.frametime_ms = v.clamp(0.0, 10_000.0);
         }
+        let had_gpu_temp = args.contains_key("gpuTemp");
         temp_arg(args, "gpuTemp", &mut m.gpu_temp_c);
+        if had_gpu_temp {
+            m.gpu_temp_ui_c = m.gpu_temp_c;
+            m.gpu_temp_ui_at = Some(Instant::now());
+        }
+        if let Some(id) = args.get("gpuId") {
+            let cleaned: String = id
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(96)
+                .collect();
+            let cleaned = cleaned.trim();
+            m.gpu_identity = if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned.to_string())
+            };
+        }
         temp_arg(args, "cpuTemp", &mut m.cpu_temp_c);
         if let Some(v) = args.get("game") {
             m.game_name = v
@@ -564,6 +726,7 @@ impl DCompRenderer {
 struct WindowCtx {
     state: Arc<AppState>,
     renderer: Option<DCompRenderer>,
+    gpu: GpuSampleArbiter<nvml::SystemNvml>,
 }
 
 /// Desenha; se o dispositivo se perdeu, recria o renderizador uma vez e tenta de novo.
@@ -625,6 +788,7 @@ unsafe fn run_overlay_thread(state: Arc<AppState>) {
     let ctx = Box::into_raw(Box::new(WindowCtx {
         state: Arc::clone(&state),
         renderer,
+        gpu: GpuSampleArbiter::new(nvml::SystemNvml),
     }));
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx as isize);
     state.overlay_hwnd.store(hwnd.0 as isize, Ordering::Release);
@@ -709,6 +873,7 @@ unsafe extern "system" fn wnd_proc(
                         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         draw(hwnd, ctx, &m);
                     } else {
+                        ctx.gpu.close_session();
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
                 }
@@ -719,19 +884,28 @@ unsafe extern "system" fn wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
             if !ptr.is_null() {
                 let ctx = &mut *ptr;
-                let visible = ctx.state.overlay.lock().map(|g| g.visible).unwrap_or(false);
-                if visible {
-                    position_on_active_monitor(hwnd);
-                    if let Some(sample) = nvml::sample_gpu() {
-                        if let Some(temp) = sample.temp_c {
-                            if let Ok(mut m) = ctx.state.overlay.lock() {
-                                m.gpu_temp_c = Some(temp as f64);
-                            }
-                            let snapshot = ctx.state.overlay.lock().ok().map(|g| g.clone());
-                            if let Some(m) = snapshot {
-                                draw(hwnd, ctx, &m);
+                let snapshot = ctx.state.overlay.lock().ok().map(|g| g.clone());
+                if let Some(m) = snapshot {
+                    if m.visible {
+                        position_on_active_monitor(hwnd);
+                        let ui = UiGpuSample {
+                            temp_c: m.gpu_temp_ui_c,
+                            at: m.gpu_temp_ui_at,
+                            device_id: m.gpu_identity.clone(),
+                        };
+                        if let Some(sample) = ctx.gpu.on_tick(Instant::now(), true, &ui) {
+                            if sample.origin == GpuSampleOrigin::Nvml {
+                                if let Ok(mut guard) = ctx.state.overlay.lock() {
+                                    guard.gpu_temp_c = Some(sample.temp_c);
+                                }
+                                let snapshot = ctx.state.overlay.lock().ok().map(|g| g.clone());
+                                if let Some(updated) = snapshot {
+                                    draw(hwnd, ctx, &updated);
+                                }
                             }
                         }
+                    } else {
+                        ctx.gpu.close_session();
                     }
                 }
             }
@@ -969,5 +1143,348 @@ mod tests {
             POSITION_FLAGS_RAW & windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW.0,
             0
         );
+    }
+
+    #[test]
+    fn overlay_update_marks_ui_gpu_sample_and_identity() {
+        let state = AppState::new();
+        let mut args = HashMap::new();
+        args.insert("gpuTemp".to_string(), "68.5".to_string());
+        args.insert("gpuId".to_string(), "GPU-1".to_string());
+        update_metrics(&state, &args);
+        let m = state.overlay.lock().unwrap().clone();
+        assert_eq!(m.gpu_temp_c, Some(68.5));
+        assert_eq!(m.gpu_temp_ui_c, Some(68.5));
+        assert!(m.gpu_temp_ui_at.is_some());
+        assert_eq!(m.gpu_identity.as_deref(), Some("GPU-1"));
+
+        let mut empty = HashMap::new();
+        empty.insert("gpuTemp".to_string(), String::new());
+        update_metrics(&state, &empty);
+        let m = state.overlay.lock().unwrap().clone();
+        assert_eq!(m.gpu_temp_c, None);
+        assert_eq!(m.gpu_temp_ui_c, None);
+        assert!(m.gpu_temp_ui_at.is_some(), "vazio da UI continua sendo amostra recente");
+        assert_eq!(m.gpu_identity.as_deref(), Some("GPU-1"), "identidade fica sem novo gpuId");
+    }
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Clone)]
+    struct FakeDevice {
+        id: String,
+        temp_c: Option<u32>,
+    }
+
+    struct FakeNvmlState {
+        opens: usize,
+        shutdowns: usize,
+        available: bool,
+        devices: Vec<FakeDevice>,
+        next_error: Option<nvml::NvmlSampleError>,
+        sampled: Vec<String>,
+    }
+
+    impl FakeNvmlState {
+        fn two_gpus() -> Self {
+            Self {
+                opens: 0,
+                shutdowns: 0,
+                available: true,
+                devices: vec![
+                    FakeDevice {
+                        id: "GPU-0".to_string(),
+                        temp_c: Some(50),
+                    },
+                    FakeDevice {
+                        id: "GPU-1".to_string(),
+                        temp_c: Some(72),
+                    },
+                ],
+                next_error: None,
+                sampled: Vec::new(),
+            }
+        }
+    }
+
+    struct FakeNvml {
+        state: Rc<RefCell<FakeNvmlState>>,
+    }
+
+    struct FakeSession {
+        state: Rc<RefCell<FakeNvmlState>>,
+    }
+
+    impl nvml::NvmlProvider for FakeNvml {
+        type Session = FakeSession;
+
+        fn open(&mut self) -> Option<Self::Session> {
+            let mut state = self.state.borrow_mut();
+            state.opens += 1;
+            if !state.available {
+                return None;
+            }
+            Some(FakeSession {
+                state: Rc::clone(&self.state),
+            })
+        }
+    }
+
+    impl nvml::NvmlSession for FakeSession {
+        fn device_identities(&self) -> Vec<String> {
+            self.state
+                .borrow()
+                .devices
+                .iter()
+                .map(|d| d.id.clone())
+                .collect()
+        }
+
+        fn sample(&self, device_id: &str) -> Result<nvml::NvmlGpuSample, nvml::NvmlSampleError> {
+            let mut state = self.state.borrow_mut();
+            state.sampled.push(device_id.to_string());
+            if let Some(err) = state.next_error.take() {
+                return Err(err);
+            }
+            let Some(dev) = state.devices.iter().find(|d| d.id == device_id) else {
+                return Err(nvml::NvmlSampleError::DeviceLost);
+            };
+            Ok(nvml::NvmlGpuSample {
+                temp_c: dev.temp_c,
+                gpu_util_pct: None,
+                mem_util_pct: None,
+                graphics_clock_mhz: None,
+            })
+        }
+    }
+
+    impl Drop for FakeSession {
+        fn drop(&mut self) {
+            self.state.borrow_mut().shutdowns += 1;
+        }
+    }
+
+    #[test]
+    fn recent_ui_sample_wins_for_sixty_ticks_without_starting_nvml() {
+        let shared = Rc::new(RefCell::new(FakeNvmlState::two_gpus()));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        for tick in 0..60u64 {
+            let now = base + Duration::from_secs(tick);
+            let ui = UiGpuSample {
+                temp_c: Some(61.5),
+                at: Some(now),
+                device_id: Some("GPU-1".to_string()),
+            };
+            let sample = gpu.on_tick(now, true, &ui).expect("amostra da UI");
+            assert_eq!(sample.origin, GpuSampleOrigin::Ui);
+            assert_eq!(sample.temp_c, 61.5);
+            assert_eq!(sample.device_id.as_deref(), Some("GPU-1"));
+        }
+        let state = shared.borrow();
+        assert_eq!(state.opens, 0, "NVML não é iniciado com amostra recente da UI");
+        assert!(state.sampled.is_empty());
+    }
+
+    #[test]
+    fn nvml_fallback_reuses_one_session_and_the_same_gpu_across_sixty_ticks() {
+        let shared = Rc::new(RefCell::new(FakeNvmlState::two_gpus()));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        let ui = UiGpuSample {
+            temp_c: Some(65.0),
+            at: Some(base),
+            device_id: Some("GPU-1".to_string()),
+        };
+        for tick in 0..60u64 {
+            let now = base + Duration::from_secs(tick);
+            if tick == 20 {
+                shared.borrow_mut().next_error = Some(nvml::NvmlSampleError::Transient);
+            }
+            let result = gpu.on_tick(now, true, &ui);
+            if tick <= 3 {
+                let sample = result.expect("amostra recente da UI");
+                assert_eq!(sample.origin, GpuSampleOrigin::Ui);
+                assert_eq!(sample.temp_c, 65.0);
+            } else if tick == 20 {
+                assert!(result.is_none(), "falha transitória descarta a amostra");
+            } else {
+                let sample = result.expect("amostra NVML");
+                assert_eq!(sample.origin, GpuSampleOrigin::Nvml);
+                assert_eq!(sample.temp_c, 72.0, "temperatura da GPU-1, não da GPU-0");
+                assert_eq!(sample.device_id.as_deref(), Some("GPU-1"));
+            }
+        }
+        {
+            let state = shared.borrow();
+            assert_eq!(state.opens, 1, "uma única inicialização em 60 ticks");
+            assert!(!state.sampled.is_empty());
+            assert!(
+                state.sampled.iter().all(|id| id == "GPU-1"),
+                "nunca consulta outra GPU: {:?}",
+                state.sampled
+            );
+        }
+        drop(gpu);
+        assert_eq!(shared.borrow().shutdowns, 1, "sessão RAII encerrada ao sair");
+    }
+
+    #[test]
+    fn missing_nvml_is_not_retried_every_second() {
+        let mut initial = FakeNvmlState::two_gpus();
+        initial.available = false;
+        let shared = Rc::new(RefCell::new(initial));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        let ui = UiGpuSample::default();
+        for tick in 0..60u64 {
+            assert!(gpu.on_tick(base + Duration::from_secs(tick), true, &ui).is_none());
+        }
+        assert_eq!(
+            shared.borrow().opens,
+            1,
+            "PC sem NVML não tenta abrir o módulo a cada segundo"
+        );
+        assert!(gpu.on_tick(base + Duration::from_secs(60), true, &ui).is_none());
+        assert_eq!(shared.borrow().opens, 2, "tenta de novo depois do intervalo");
+    }
+
+    #[test]
+    fn ambiguous_or_unknown_identity_never_falls_back_to_gpu_zero() {
+        let shared = Rc::new(RefCell::new(FakeNvmlState::two_gpus()));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        let no_identity = UiGpuSample {
+            temp_c: Some(65.0),
+            at: Some(base),
+            device_id: None,
+        };
+        assert!(gpu.on_tick(base + Duration::from_secs(5), true, &no_identity).is_none());
+        {
+            let state = shared.borrow();
+            assert_eq!(state.opens, 1);
+            assert!(state.sampled.is_empty(), "duas GPUs sem identidade não usam a placa zero");
+            assert_eq!(state.shutdowns, 1);
+        }
+
+        shared.borrow_mut().next_error = None;
+        let unknown = UiGpuSample {
+            temp_c: Some(65.0),
+            at: Some(base),
+            device_id: Some("GPU-9".to_string()),
+        };
+        assert!(gpu.on_tick(base + Duration::from_secs(70), true, &unknown).is_none());
+        {
+            let state = shared.borrow();
+            assert_eq!(state.opens, 2);
+            assert!(state.sampled.is_empty(), "identidade pedida não existe: descarta");
+            assert_eq!(state.shutdowns, 2);
+        }
+    }
+
+    #[test]
+    fn device_loss_invalidates_session_and_reselects_same_identity_after_backoff() {
+        let shared = Rc::new(RefCell::new(FakeNvmlState::two_gpus()));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        let ui = UiGpuSample {
+            temp_c: Some(65.0),
+            at: Some(base),
+            device_id: Some("GPU-1".to_string()),
+        };
+        let first = gpu
+            .on_tick(base + Duration::from_secs(5), true, &ui)
+            .expect("primeira amostra NVML");
+        assert_eq!(first.device_id.as_deref(), Some("GPU-1"));
+
+        shared.borrow_mut().next_error = Some(nvml::NvmlSampleError::DeviceLost);
+        assert!(gpu.on_tick(base + Duration::from_secs(6), true, &ui).is_none());
+        {
+            let state = shared.borrow();
+            assert_eq!(state.opens, 1);
+            assert_eq!(state.shutdowns, 1, "perda de dispositivo invalida a sessão");
+        }
+        assert!(
+            gpu.on_tick(base + Duration::from_secs(7), true, &ui).is_none(),
+            "respeita o intervalo antes de reabrir"
+        );
+        assert_eq!(shared.borrow().opens, 1);
+
+        let again = gpu
+            .on_tick(base + Duration::from_secs(66), true, &ui)
+            .expect("reabre depois do intervalo");
+        assert_eq!(again.origin, GpuSampleOrigin::Nvml);
+        assert_eq!(again.device_id.as_deref(), Some("GPU-1"));
+        let state = shared.borrow();
+        assert_eq!(state.opens, 2);
+        assert!(!state.sampled.iter().any(|id| id == "GPU-0"));
+    }
+
+    #[test]
+    fn removed_gpu_identity_is_not_replaced_by_another_gpu() {
+        let shared = Rc::new(RefCell::new(FakeNvmlState::two_gpus()));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        let ui = UiGpuSample {
+            temp_c: Some(65.0),
+            at: Some(base),
+            device_id: Some("GPU-1".to_string()),
+        };
+        assert!(gpu.on_tick(base + Duration::from_secs(5), true, &ui).is_some());
+        shared.borrow_mut().next_error = Some(nvml::NvmlSampleError::DeviceLost);
+        assert!(gpu.on_tick(base + Duration::from_secs(6), true, &ui).is_none());
+        shared.borrow_mut().devices.retain(|d| d.id != "GPU-1");
+        assert!(gpu.on_tick(base + Duration::from_secs(66), true, &ui).is_none());
+        let state = shared.borrow();
+        assert_eq!(state.opens, 2);
+        assert!(
+            !state.sampled.iter().any(|id| id == "GPU-0"),
+            "não troca por outra placa: {:?}",
+            state.sampled
+        );
+    }
+
+    #[test]
+    fn hiding_or_fresh_ui_sample_releases_the_nvml_session() {
+        let shared = Rc::new(RefCell::new(FakeNvmlState::two_gpus()));
+        let mut gpu = GpuSampleArbiter::new(FakeNvml {
+            state: Rc::clone(&shared),
+        });
+        let base = Instant::now();
+        let ui = UiGpuSample {
+            temp_c: Some(65.0),
+            at: Some(base),
+            device_id: Some("GPU-1".to_string()),
+        };
+        assert!(gpu.on_tick(base + Duration::from_secs(5), true, &ui).is_some());
+        assert_eq!(shared.borrow().opens, 1);
+        assert!(gpu.on_tick(base + Duration::from_secs(6), false, &ui).is_none());
+        assert_eq!(shared.borrow().shutdowns, 1, "ocultar encerra a sessão");
+
+        assert!(gpu.on_tick(base + Duration::from_secs(7), true, &ui).is_some());
+        assert_eq!(shared.borrow().opens, 2);
+        let fresh = UiGpuSample {
+            temp_c: Some(70.0),
+            at: Some(base + Duration::from_secs(8)),
+            device_id: Some("GPU-1".to_string()),
+        };
+        let sample = gpu
+            .on_tick(base + Duration::from_secs(8), true, &fresh)
+            .expect("UI volta a ser preferida");
+        assert_eq!(sample.origin, GpuSampleOrigin::Ui);
+        assert_eq!(shared.borrow().shutdowns, 2, "amostra fresca da UI encerra a sessão NVML");
     }
 }
