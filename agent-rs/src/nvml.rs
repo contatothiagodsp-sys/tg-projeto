@@ -107,34 +107,15 @@ impl SystemNvmlSession {
                 }
             }
         };
-        let Some(init_addr) = resolve_required(s!("nvmlInit_v2").as_ptr() as *const c_char) else {
-            return None;
-        };
-        let Some(shutdown_addr) =
-            resolve_required(s!("nvmlShutdown").as_ptr() as *const c_char)
-        else {
-            return None;
-        };
-        let Some(get_count_addr) =
-            resolve_required(s!("nvmlDeviceGetCount_v2").as_ptr() as *const c_char)
-        else {
-            return None;
-        };
-        let Some(get_handle_by_index_addr) =
-            resolve_required(s!("nvmlDeviceGetHandleByIndex_v2").as_ptr() as *const c_char)
-        else {
-            return None;
-        };
-        let Some(get_uuid_addr) =
-            resolve_required(s!("nvmlDeviceGetUUID").as_ptr() as *const c_char)
-        else {
-            return None;
-        };
-        let Some(get_handle_by_uuid_addr) =
-            resolve_required(s!("nvmlDeviceGetHandleByUUID").as_ptr() as *const c_char)
-        else {
-            return None;
-        };
+        let init_addr = resolve_required(s!("nvmlInit_v2").as_ptr() as *const c_char)?;
+        let shutdown_addr = resolve_required(s!("nvmlShutdown").as_ptr() as *const c_char)?;
+        let get_count_addr =
+            resolve_required(s!("nvmlDeviceGetCount_v2").as_ptr() as *const c_char)?;
+        let get_handle_by_index_addr =
+            resolve_required(s!("nvmlDeviceGetHandleByIndex_v2").as_ptr() as *const c_char)?;
+        let get_uuid_addr = resolve_required(s!("nvmlDeviceGetUUID").as_ptr() as *const c_char)?;
+        let get_handle_by_uuid_addr =
+            resolve_required(s!("nvmlDeviceGetHandleByUUID").as_ptr() as *const c_char)?;
 
         let init: FnInit = std::mem::transmute(init_addr);
         if init() != 0 {
