@@ -43,6 +43,9 @@ public sealed class Tweak : INotifyPropertyChanged
     internal Action<AppSettings> Restore { get; init; } = _ => { };
     /// <summary>Confirma por releitura quais chaves deste ajuste em <see cref="AppSettings.TweakBackup"/> voltaram ao valor guardado.</summary>
     internal Func<AppSettings, IReadOnlyList<string>>? VerifyRestoredKeys { get; init; }
+    /// <summary>Subgrupo e configuração do plano de energia controlados por este ajuste (null para ajustes fora do powercfg).</summary>
+    internal string? PowerSettingSubgroupId { get; init; }
+    internal string? PowerSettingId { get; init; }
 
     private bool _isOn;
     public bool IsOn { get => _isOn; set { _isOn = value; Changed(nameof(IsOn)); Changed(nameof(AppliedBadge)); } }
@@ -71,7 +74,6 @@ public static partial class WindowsTweaks
     private const string CoreParkingMinCores = "0cc5b647-c1df-4637-891a-dec35c318583";
     private const string ThreadDirectorHeteroPolicy = "7f2f5cfa-f10c-4823-b5e1-e93ae85f46b5";
     private const string NvmePrimaryIdleTimeout = "d639518a-e56d-4345-8af2-b9f32fb26109";
-    private const string NvmeSecondaryIdleTimeout = "fc95af4d-40e7-4b6d-835a-56d131dbc80e";
 
     private const string MmcssPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
 
@@ -210,13 +212,15 @@ public static partial class WindowsTweaks
             "Impede o Windows de pôr portas USB para dormir para economizar energia (vale para o plano de energia ativo).",
             "Pode evitar que mouse, teclado ou headset sem fio desconectem ou engasguem ao sair da suspensão USB. Em notebook, aumenta o consumo na bateria; sem ganho de FPS demonstrado.",
             SubUsb, UsbSelectiveSuspend, on: 0, weight: 3, laptopCaution: true),
-        PowerSettingTweak("nvmepm", "Disco / NVMe sem hibernação ociosa e APST reduzido",
-            "Define o tempo limite para desligar o disco (Disk Idle Timeout) na tomada como \"Nunca\" (0) no plano de energia ativo.",
-            "Pode evitar atrasos ao reativar discos ociosos em alguns cenários; não desativa por si só o APST do controlador NVMe e não garante melhora em streaming ou FPS.",
+        PowerSettingTweak("nvmepm", "Desligar o disco após o tempo ocioso: Nunca (Disk Idle Timeout)",
+            "Define o tempo ocioso do disco (Disk Idle Timeout, a opção \"Desligar o disco rígido após\") como \"Nunca\" (0) no plano de energia ativo, na tomada. " +
+            "Este ajuste é do tempo ocioso do disco e não altera o tempo ocioso do NVMe nem a tolerância de latência de transição de energia.",
+            "Pode evitar atrasos ao reativar discos ociosos em alguns cenários; o efeito em carregamento, streaming ou FPS depende do hardware e não é garantido.",
             SubDisk, DiskIdle, on: 0, weight: 2, laptopCaution: true),
-        PowerSettingTweak("nvmeapst", "Latência mínima no NVMe (APST Primary Timeout = 0)",
-            "Reduz os timers ocultos de transição de energia autônoma (APST) do controlador NVMe enquanto na tomada.",
-            "Pode reduzir a espera de saída de estados ociosos primários (APST) em alguns SSDs; o impacto em carregamento ou FPS depende do hardware e não é garantido.",
+        PowerSettingTweak("nvmeapst", "Tempo ocioso do NVMe primário = 0 ms (Primary NVMe Idle Timeout)",
+            "Define o tempo ocioso do NVMe primário (Primary NVMe Idle Timeout) como 0 ms no plano de energia ativo, na tomada. " +
+            "No StorNVMe, o tempo ocioso e a tolerância de latência de transição de energia são controles distintos: este ajuste altera só o tempo ocioso primário do NVMe.",
+            "Pode reduzir a espera para o NVMe sair do estado ocioso primário em alguns SSDs; o efeito em carregamento, streaming ou FPS depende do controlador e não é garantido.",
             SubDisk, NvmePrimaryIdleTimeout, on: 0, weight: 2, laptopCaution: true),
         PowerSettingTweak("thread.director", "Intel Hybrid: política heterogênea (HETEROPOLICY)",
             "Ajusta o índice AC da política heterogênea (HETEROPOLICY) no plano de energia ativo (mantido como ajuste manual/legado).",
@@ -899,6 +903,7 @@ public static partial class WindowsTweaks
         Id = id, Title = title, Description = desc, Effect = effect, Weight = weight, LaptopCaution = laptopCaution,
         Impact = impact ?? (weight >= 5 ? TweakImpact.High : weight == 0 ? TweakImpact.Situational : TweakImpact.Medium),
         Safety = safety,
+        PowerSettingSubgroupId = sub, PowerSettingId = setting,
         Available = available ?? (() => true),
         AvoidFor = avoidFor ?? (_ => null),
         AvoidDualCcdX3d = avoidDualCcdX3d,
