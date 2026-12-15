@@ -1,3 +1,5 @@
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -9,6 +11,15 @@ namespace ThgOptimization.Views.Pages;
 /// <summary>Meu PC › Fans: uma linha por saída, com curva pronta ou personalizada, fonte de temperatura e teste de 10 s.</summary>
 public partial class HardwarePage
 {
+    internal sealed record FanCardParts(
+        Border Card,
+        FanCurveEditorControl Editor,
+        TextBlock Live,
+        TextBlock Want,
+        NumericUpDown TempField,
+        NumericUpDown PercentField,
+        Button TestButton);
+
     private readonly List<(FanChannelView View, FanCurveEditorControl Editor, TextBlock Live, TextBlock Want)> _fanRows = new();
     private bool _fansHooked;
 
@@ -42,71 +53,134 @@ public partial class HardwarePage
 
         foreach (var v in fans.Channels)
         {
-            var view = v;
-            var card = new Border
-            {
-                Background = (IBrush?)this.FindResource("Bg"),
-                BorderBrush = (IBrush?)this.FindResource("Line"),
-                BorderThickness = new(1),
-                CornerRadius = new(10),
-                Padding = new(14),
-            };
-            var sp = new StackPanel { Spacing = 8 };
-
-            var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            head.Children.Add(new TextBlock { Text = v.Title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 12, 0) });
-            var live = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Classes = { "Muted" }, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(live, 1);
-            head.Children.Add(live);
-            sp.Children.Add(head);
-
-            sp.Children.Add(Caption("Curva"));
-            sp.Children.Add(Chips(FanCurves.Presets, () => view.Preset, k =>
-            {
-                view.Preset = k;
-                fans.Save();
-                RenderFans();
-            }));
-            sp.Children.Add(Caption("Temperatura que manda"));
-            sp.Children.Add(Chips(FanCurves.Sources, () => view.Source, k => { view.Source = k; fans.Save(); }));
-
-            var editor = new FanCurveEditorControl { Height = 200, IsEnabled = v.Preset != "bios" };
-            editor.CurveText = string.Join(", ", FanCurves.Curve(new FanChannelSettings { Preset = v.Preset == "bios" ? "custom" : v.Preset, Custom = v.Custom })
-                .Select(p => FormattableString.Invariant($"{p.T:0}:{p.P:0}")));
-            editor.CurveChanged += text =>
-            {
-                bool presetChanged = view.Preset != "custom";
-                view.Custom = text;
-                view.Preset = "custom";
-                fans.Save();
-                if (presetChanged) Avalonia.Threading.Dispatcher.UIThread.Post(RenderFans);
-            };
-            sp.Children.Add(Caption(v.Preset == "bios"
-                ? "Escolha uma curva acima para editar. Na BIOS, o tHg não mexe nesta saída."
-                : "Arraste os pontos. A curva vale na hora e fica salva."));
-            sp.Children.Add(editor);
-
-            var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            var want = new TextBlock { Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 12, 0) };
-            bottom.Children.Add(want);
-            var test = new Button { Classes = { "Subtle" }, Content = "Testar 10 s", IsEnabled = v.Preset != "bios" };
-            ToolTip.SetTip(test, "Aplica a curva do editor por 10 s sem salvar, para ouvir a diferença. Depois volta como estava.");
-            test.Click += async (_, _) =>
-            {
-                test.IsEnabled = false;
-                test.Content = "Testando…";
-                try { await fans.TestCurveAsync(view, editor.CurveText); }
-                finally { test.Content = "Testar 10 s"; test.IsEnabled = view.Preset != "bios"; }
-            };
-            Grid.SetColumn(test, 1);
-            bottom.Children.Add(test);
-            sp.Children.Add(bottom);
-
-            card.Child = sp;
-            FanList.Children.Add(card);
-            _fanRows.Add((v, editor, live, want));
+            var parts = BuildFanCard(v, () => fans.Save(), RenderFans, fans.TestCurveAsync);
+            FanList.Children.Add(parts.Card);
+            _fanRows.Add((v, parts.Editor, parts.Live, parts.Want));
         }
         UpdateFanRows();
+    }
+
+    internal FanCardParts BuildFanCard(FanChannelView view, Action save, Action rerender, Func<FanChannelView, string, Task> testCurve)
+    {
+        var v = view;
+        bool editable = v.Preset != "bios";
+        var card = new Border
+        {
+            Background = (IBrush?)this.FindResource("Bg"),
+            BorderBrush = (IBrush?)this.FindResource("Line"),
+            BorderThickness = new(1),
+            CornerRadius = new(10),
+            Padding = new(14),
+        };
+        var sp = new StackPanel { Spacing = 8 };
+
+        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        head.Children.Add(new TextBlock { Text = v.Title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 12, 0) });
+        var live = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Classes = { "Muted" }, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(live, 1);
+        head.Children.Add(live);
+        sp.Children.Add(head);
+
+        sp.Children.Add(Caption("Curva"));
+        sp.Children.Add(Chips(FanCurves.Presets, () => v.Preset, k =>
+        {
+            v.Preset = k;
+            save();
+            rerender();
+        }));
+        sp.Children.Add(Caption("Temperatura que manda"));
+        sp.Children.Add(Chips(FanCurves.Sources, () => v.Source, k => { v.Source = k; save(); }));
+
+        var editor = new FanCurveEditorControl { Height = 200, IsEnabled = editable };
+        editor.CurveText = string.Join(", ", FanCurves.Curve(new FanChannelSettings { Preset = v.Preset == "bios" ? "custom" : v.Preset, Custom = v.Custom })
+            .Select(p => FormattableString.Invariant($"{p.T:0}:{p.P:0}")));
+        editor.CurveChanged += text =>
+        {
+            bool presetChanged = v.Preset != "custom";
+            v.Custom = text;
+            v.Preset = "custom";
+            save();
+            if (presetChanged) Avalonia.Threading.Dispatcher.UIThread.Post(rerender);
+        };
+        sp.Children.Add(Caption(editable
+            ? "Arraste os pontos, use as setas do teclado ou os campos numéricos. A curva vale na hora e fica salva."
+            : "Escolha uma curva acima para editar. Na BIOS, o tHg não mexe nesta saída."));
+        sp.Children.Add(editor);
+
+        bool syncing = false;
+        var tempField = new NumericUpDown
+        {
+            Name = "FanPointTemp",
+            Minimum = 20,
+            Maximum = 100,
+            Increment = 1,
+            FormatString = "0",
+            Width = 120,
+            Margin = new(0, 0, 12, 6),
+            IsEnabled = editable,
+        };
+        AutomationProperties.SetName(tempField, "Temperatura do ponto selecionado em graus Celsius");
+        var percentField = new NumericUpDown
+        {
+            Name = "FanPointPct",
+            Minimum = 0,
+            Maximum = 100,
+            Increment = 1,
+            FormatString = "0",
+            Width = 120,
+            Margin = new(0, 0, 0, 6),
+            IsEnabled = editable,
+        };
+        AutomationProperties.SetName(percentField, "Percentual do ponto selecionado");
+        var fields = new WrapPanel();
+        fields.Children.Add(FieldLabel("Temperatura (°C)"));
+        fields.Children.Add(tempField);
+        fields.Children.Add(FieldLabel("Percentual (%)"));
+        fields.Children.Add(percentField);
+        sp.Children.Add(fields);
+
+        void ShowSelected()
+        {
+            if (editor.SelectedPoint is not { } pt) return;
+            syncing = true;
+            try
+            {
+                tempField.Value = (decimal)Math.Round(pt.T);
+                percentField.Value = (decimal)Math.Round(pt.P);
+            }
+            finally { syncing = false; }
+        }
+        void ApplyFields()
+        {
+            if (syncing) return;
+            double t = tempField.Value is decimal dt ? (double)dt : editor.SelectedPoint?.T ?? 0;
+            double p = percentField.Value is decimal dp ? (double)dp : editor.SelectedPoint?.P ?? 0;
+            editor.SetSelectedPoint(t, p);
+            ShowSelected();
+        }
+        editor.SelectionChanged += ShowSelected;
+        tempField.ValueChanged += (_, _) => ApplyFields();
+        percentField.ValueChanged += (_, _) => ApplyFields();
+        ShowSelected();
+
+        var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var want = new TextBlock { Classes = { "Muted" }, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 12, 0) };
+        bottom.Children.Add(want);
+        var test = new Button { Classes = { "Subtle" }, Content = "Testar 10 s", IsEnabled = editable };
+        ToolTip.SetTip(test, "Aplica a curva do editor por 10 s sem salvar, para ouvir a diferença. Depois volta como estava.");
+        test.Click += async (_, _) =>
+        {
+            test.IsEnabled = false;
+            test.Content = "Testando…";
+            try { await testCurve(view, editor.CurveText); }
+            finally { test.Content = "Testar 10 s"; test.IsEnabled = view.Preset != "bios"; }
+        };
+        Grid.SetColumn(test, 1);
+        bottom.Children.Add(test);
+        sp.Children.Add(bottom);
+
+        card.Child = sp;
+        return new FanCardParts(card, editor, live, want, tempField, percentField, test);
     }
 
     /// <summary>Texto ao vivo e linha da temperatura em cada editor: só com a aba aberta, sem ler hardware (o motor já leu).</summary>
@@ -128,6 +202,15 @@ public partial class HardwarePage
     }
 
     private static TextBlock Caption(string t) => new() { Text = t, FontSize = 12, Opacity = 0.75, TextWrapping = TextWrapping.Wrap, Margin = new(0, 4, 0, 0) };
+
+    private static TextBlock FieldLabel(string t) => new()
+    {
+        Text = t,
+        FontSize = 12,
+        Opacity = 0.75,
+        VerticalAlignment = VerticalAlignment.Center,
+        Margin = new(0, 0, 6, 6),
+    };
 
     private static WrapPanel Chips((string Key, string Label)[] options, Func<string> current, Action<string> pick)
     {

@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.IO;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.LogicalTree;
@@ -781,6 +783,147 @@ public sealed class AvaloniaUiTests
             Assert.NotNull(lastBottomLeft);
             Assert.True(lastBottomLeft!.Value.Y >= -1 && lastBottomLeft.Value.Y <= scroll.Viewport.Height + 1,
                 $"Ultimo item fora da janela visivel: {lastBottomLeft.Value.Y} (viewport {scroll.Viewport.Height}).");
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void L030_fan_curve_editor_has_tab_focus_arrow_editing_limits_and_announces_values()
+    {
+        var before = new Button { Content = "Antes" };
+        var editor = new FanCurveEditorControl
+        {
+            Width = 360,
+            Height = 200,
+            CurveText = "30:25, 50:45, 70:75, 85:100",
+        };
+        var win = new Window
+        {
+            Width = 400,
+            Height = 300,
+            Content = new StackPanel { Children = { before, editor } },
+        };
+        win.Show();
+        try
+        {
+            Assert.True(editor.Focusable);
+            string initialName = AutomationProperties.GetName(editor) ?? "";
+            Assert.Contains("Ponto 1 de 4", initialName);
+            Assert.Contains("30 °C", initialName);
+            Assert.Contains("25%", initialName);
+
+            void Press(PhysicalKey key, RawInputModifiers mods = RawInputModifiers.None) => win.KeyPressQwerty(key, mods);
+
+            Press(PhysicalKey.Tab);
+            Press(PhysicalKey.Tab);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(editor.IsFocused, "Tab deve levar o foco até o editor da curva.");
+
+            Press(PhysicalKey.ArrowRight);
+            string second = AutomationProperties.GetName(editor) ?? "";
+            Assert.Contains("Ponto 2 de 4", second);
+            Assert.Contains("50 °C", second);
+            Assert.Contains("45%", second);
+
+            Press(PhysicalKey.ArrowUp);
+            Assert.Contains("50:46", editor.CurveText);
+            Assert.Contains("46%", AutomationProperties.GetName(editor) ?? "");
+
+            Press(PhysicalKey.End);
+            for (int i = 0; i < 30; i++) Press(PhysicalKey.ArrowUp);
+            Assert.EndsWith("85:100", editor.CurveText);
+            Press(PhysicalKey.ArrowDown);
+            Assert.EndsWith("85:99", editor.CurveText);
+
+            Press(PhysicalKey.Home);
+            for (int i = 0; i < 40; i++) Press(PhysicalKey.ArrowDown);
+            Assert.StartsWith("30:0", editor.CurveText);
+            Press(PhysicalKey.ArrowRight);
+            for (int i = 0; i < 60; i++) Press(PhysicalKey.ArrowDown);
+            Assert.Contains("50:0", editor.CurveText);
+
+            Press(PhysicalKey.Home);
+            Press(PhysicalKey.ArrowLeft, RawInputModifiers.Control);
+            Assert.StartsWith("29:0", editor.CurveText);
+            for (int i = 0; i < 20; i++) Press(PhysicalKey.ArrowLeft, RawInputModifiers.Control);
+            Assert.StartsWith("20:0", editor.CurveText);
+            for (int i = 0; i < 40; i++) Press(PhysicalKey.ArrowRight, RawInputModifiers.Control);
+            Assert.StartsWith("48:0", editor.CurveText);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void L030_fan_curve_numeric_fields_edit_selected_point_with_constraints()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var ctx = CreateContext(new AppSettings(), monitor, frames);
+        var page = new HardwarePage(ctx);
+        var win = new Window { Width = 900, Height = 800, Content = page };
+        win.Show();
+        try
+        {
+            var output = new FanOutput("fan1", "Teste", "CPU Fan", _ => { }, () => { }, () => "1000 RPM");
+            var view = new FanChannelView(output, new FanChannelSettings
+            {
+                Id = "fan1",
+                Preset = "custom",
+                Custom = "30:25, 50:45, 70:75, 85:100",
+            });
+            int saves = 0;
+            var parts = page.BuildFanCard(view, () => saves++, () => { }, (_, _) => Task.CompletedTask);
+
+            Assert.Equal(30m, parts.TempField.Value);
+            Assert.Equal(25m, parts.PercentField.Value);
+            Assert.Contains("Temperatura", AutomationProperties.GetName(parts.TempField) ?? "");
+            Assert.Contains("Percentual", AutomationProperties.GetName(parts.PercentField) ?? "");
+
+            parts.PercentField.Value = 30m;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("30:30", parts.Editor.CurveText);
+            Assert.Equal("30:30, 50:45, 70:75, 85:100", view.Custom);
+            Assert.Equal(1, saves);
+
+            parts.Editor.SelectedIndex = 1;
+            Assert.Equal(50m, parts.TempField.Value);
+            Assert.Equal(45m, parts.PercentField.Value);
+
+            parts.PercentField.Value = 100m;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("50:75", parts.Editor.CurveText);
+            Assert.Equal(75m, parts.PercentField.Value);
+
+            parts.TempField.Value = 80m;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("68:75", parts.Editor.CurveText);
+            Assert.Equal(68m, parts.TempField.Value);
+
+            parts.PercentField.Value = 10m;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("68:30", parts.Editor.CurveText);
+
+            parts.Editor.SelectedIndex = 0;
+            parts.TempField.Value = 5m;
+            Dispatcher.UIThread.RunJobs();
+            Assert.StartsWith("20:30", parts.Editor.CurveText);
+
+            parts.Editor.SelectedIndex = 1;
+            parts.Editor.SetSelectedPoint(50, 40);
+            Assert.Equal(40m, parts.PercentField.Value);
+
+            var biosOutput = new FanOutput("fan2", "Teste", "Sys Fan", _ => { }, () => { }, () => "900 RPM");
+            var biosView = new FanChannelView(biosOutput, new FanChannelSettings { Id = "fan2", Preset = "bios" });
+            var bios = page.BuildFanCard(biosView, () => { }, () => { }, (_, _) => Task.CompletedTask);
+            Assert.False(bios.Editor.IsEnabled);
+            Assert.False(bios.TempField.IsEnabled);
+            Assert.False(bios.PercentField.IsEnabled);
         }
         finally
         {
