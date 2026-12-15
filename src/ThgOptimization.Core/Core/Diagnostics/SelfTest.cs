@@ -40,7 +40,18 @@ public sealed record SelfTestAgentResult(
     SelfTestProbeResult Responds,
     string? Version);
 
-public sealed record SelfTestTweakInfo(string Id, string Title);
+public sealed record SelfTestTweakInfo(string Id, string Title)
+{
+    public bool NeedsRestart { get; init; }
+    public TweakSafety Safety { get; init; } = TweakSafety.Safe;
+}
+
+public sealed record SelfTestTweakState(SelfTestStatus Status, bool? Value, string Detail)
+{
+    public static SelfTestTweakState Ok(bool value, string detail) => new(SelfTestStatus.Ok, value, detail);
+    public static SelfTestTweakState Failed(string detail) => new(SelfTestStatus.Failed, null, detail);
+    public static SelfTestTweakState Unavailable(string detail) => new(SelfTestStatus.Unavailable, null, detail);
+}
 
 public enum SelfTestGpuApi { Adlx, Nvml, Nvapi }
 
@@ -53,6 +64,11 @@ public interface ISelfTestProvider
     SelfTestProbeResult CheckVault();
     IReadOnlyList<SelfTestTweakInfo> Tweaks { get; }
     SelfTestProbeResult ReadTweak(SelfTestTweakInfo tweak);
+    SelfTestTweakState ReadTweakState(SelfTestTweakInfo tweak);
+    SelfTestProbeResult ApplyTweak(SelfTestTweakInfo tweak);
+    SelfTestProbeResult UndoTweak(SelfTestTweakInfo tweak);
+    void AcceptRoundTrip(SelfTestTweakInfo tweak);
+    void LeaveRoundTripPending(SelfTestTweakInfo tweak, string reason);
     SelfTestProbeResult CheckGpuApi(SelfTestGpuApi api);
     SelfTestProbeResult CheckGameLibrary();
     SelfTestProbeResult CheckPowerPlan();
@@ -93,6 +109,13 @@ public sealed record SelfTestReport(
     public int UnavailableCount => Checks.Count(c => c.Status == SelfTestStatus.Unavailable);
     public int SkippedCount => Checks.Count(c => c.Status == SelfTestStatus.Skipped);
     public bool Passed => FailedCount == 0;
+
+    public string ModeTitle => Mode switch
+    {
+        SelfTest.ReadMode => "modo leitura",
+        SelfTest.RoundTripMode => "modo ida e volta",
+        _ => Mode,
+    };
 
     public string ToJson()
     {
@@ -137,7 +160,7 @@ public sealed record SelfTestReport(
     public string ToText()
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Autoteste — modo leitura");
+        sb.AppendLine($"Autoteste — {ModeTitle}");
         sb.AppendLine($"Gerado em: {GeneratedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC");
         sb.AppendLine($"Versão: {AppVersion}");
         sb.AppendLine($"Duração: {DurationMs} ms");
@@ -166,6 +189,7 @@ public sealed record SelfTestReport(
 public static class SelfTest
 {
     public const string ReadMode = "leitura";
+    public const string RoundTripMode = "ida_volta";
 
     public static SelfTestReport RunRead(ISelfTestProvider provider, SelfTestOptions? options = null)
     {
@@ -232,6 +256,231 @@ public static class SelfTest
             time.GetUtcNow(),
             ElapsedMs(time, totalStart),
             checks);
+    }
+
+    public static SelfTestReport RunRoundTrip(ISelfTestProvider provider, bool confirmed, SelfTestOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        options ??= new SelfTestOptions();
+        var time = options.TimeProvider;
+        var sanitizer = new SelfTestSanitizer(options.SensitiveTerms);
+        var checks = new List<SelfTestCheck>();
+        long totalStart = time.GetTimestamp();
+
+        if (!confirmed)
+        {
+            checks.Add(new SelfTestCheck(
+                "ida_volta.confirmacao", "Ida e volta", "Confirmação explícita", SelfTestStatus.Skipped,
+                ElapsedMs(time, totalStart),
+                "Modo ida e volta não executado sem confirmação explícita."));
+            return new SelfTestReport(RoundTripMode, options.AppVersion, time.GetUtcNow(), ElapsedMs(time, totalStart), checks);
+        }
+
+        IReadOnlyList<SelfTestTweakInfo> tweaks;
+        long listStart = time.GetTimestamp();
+        try
+        {
+            tweaks = provider.Tweaks ?? Array.Empty<SelfTestTweakInfo>();
+        }
+        catch (Exception ex)
+        {
+            checks.Add(new SelfTestCheck(
+                "ajustes.lista", "Ajustes", "Lista de ajustes", SelfTestStatus.Failed,
+                ElapsedMs(time, listStart), sanitizer.Clean(FriendlyError.Of(ex))));
+            return new SelfTestReport(RoundTripMode, options.AppVersion, time.GetUtcNow(), ElapsedMs(time, totalStart), checks);
+        }
+
+        foreach (var item in tweaks)
+        {
+            var tweak = item;
+            string rawId = string.IsNullOrWhiteSpace(tweak.Id) ? "sem-id" : tweak.Id;
+            string id = sanitizer.Clean("ida_volta." + rawId);
+            string title = sanitizer.Clean(string.IsNullOrWhiteSpace(tweak.Title) ? $"Ajuste {rawId}" : tweak.Title);
+            string? ineligible = RoundTripIneligibleReason(tweak);
+            long started = time.GetTimestamp();
+            if (ineligible != null)
+            {
+                checks.Add(new SelfTestCheck(id, "Ida e volta", title, SelfTestStatus.Skipped,
+                    ElapsedMs(time, started), sanitizer.Clean(ineligible)));
+                continue;
+            }
+            bool diverged = false;
+            SelfTestProbeResult result = ExecuteRoundTrip(provider, tweak, out diverged);
+            checks.Add(new SelfTestCheck(id, "Ida e volta", title, result.Status,
+                ElapsedMs(time, started), sanitizer.Clean(result.Detail)));
+            if (diverged) break;
+        }
+
+        return new SelfTestReport(RoundTripMode, options.AppVersion, time.GetUtcNow(), ElapsedMs(time, totalStart), checks);
+    }
+
+    private static string? RoundTripIneligibleReason(SelfTestTweakInfo tweak)
+    {
+        bool restart = tweak.NeedsRestart;
+        bool notSafe = tweak.Safety != TweakSafety.Safe;
+        if (!restart && !notSafe) return null;
+        if (restart && notSafe)
+            return "Fora do modo ida e volta: o ajuste exige reiniciar o PC e a segurança não é Safe.";
+        return restart
+            ? "Fora do modo ida e volta: o ajuste exige reiniciar o PC."
+            : "Fora do modo ida e volta: a segurança do ajuste não é Safe.";
+    }
+
+    private static SelfTestProbeResult ExecuteRoundTrip(ISelfTestProvider provider, SelfTestTweakInfo tweak, out bool diverged)
+    {
+        diverged = false;
+        SelfTestTweakState original = SafeReadState(provider, tweak);
+
+        if (original.Status == SelfTestStatus.Unavailable || (original.Status == SelfTestStatus.Ok && original.Value is null))
+            return SelfTestProbeResult.Unavailable(DetailOr(original.Detail, "A leitura do ajuste não retornou valor."));
+        if (original.Status != SelfTestStatus.Ok || original.Value is null)
+            return SelfTestProbeResult.Failed(DetailOr(original.Detail, "Não foi possível ler o valor original do ajuste."));
+        if (original.Value.Value)
+            return SelfTestProbeResult.Skipped("Ajuste já está ligado; ida e volta não foi executada.");
+
+        SelfTestProbeResult apply;
+        try
+        {
+            apply = provider.ApplyTweak(tweak) ?? SelfTestProbeResult.Failed("O provedor não retornou resultado ao aplicar o ajuste.");
+        }
+        catch (Exception ex)
+        {
+            apply = SelfTestProbeResult.Failed(FriendlyError.Of(ex));
+        }
+
+        if (apply.Status == SelfTestStatus.Unavailable || apply.Status == SelfTestStatus.Skipped)
+            return apply;
+
+        if (apply.Status != SelfTestStatus.Ok)
+        {
+            var (restored, cleanupReason) = TryUndoAndRead(provider, tweak, original.Value.Value);
+            if (!restored)
+            {
+                diverged = true;
+                string pending = LeavePending(provider, tweak, cleanupReason);
+                return SelfTestProbeResult.Failed(
+                    DetailOr(apply.Detail, "Não foi possível aplicar o ajuste.") + pending + " " + cleanupReason);
+            }
+            try
+            {
+                provider.AcceptRoundTrip(tweak);
+            }
+            catch (Exception ex)
+            {
+                diverged = true;
+                string pending = LeavePending(provider, tweak, FriendlyError.Of(ex));
+                return SelfTestProbeResult.Failed("O ajuste voltou ao original, mas não foi possível limpar a cópia do teste." + pending);
+            }
+            return SelfTestProbeResult.Failed(DetailOr(apply.Detail, "Não foi possível aplicar o ajuste."));
+        }
+
+        SelfTestTweakState afterApply = SafeReadState(provider, tweak);
+        if (!IsExact(afterApply, true))
+        {
+            diverged = true;
+            string reason = $"Divergência após aplicar: esperado ligado, lido {Describe(afterApply)}.";
+            string pending = LeavePending(provider, tweak, reason);
+            return SelfTestProbeResult.Failed(reason + pending);
+        }
+
+        SelfTestProbeResult undo;
+        try
+        {
+            undo = provider.UndoTweak(tweak) ?? SelfTestProbeResult.Failed("O provedor não retornou resultado ao desfazer o ajuste.");
+        }
+        catch (Exception ex)
+        {
+            undo = SelfTestProbeResult.Failed(FriendlyError.Of(ex));
+        }
+
+        if (undo.Status != SelfTestStatus.Ok)
+        {
+            diverged = true;
+            string reason = $"Divergência após desfazer: {DetailOr(undo.Detail, SelfTestStatusText.Label(undo.Status))}.";
+            string pending = LeavePending(provider, tweak, reason);
+            return SelfTestProbeResult.Failed(reason + pending);
+        }
+
+        SelfTestTweakState afterUndo = SafeReadState(provider, tweak);
+        if (!IsExact(afterUndo, original.Value.Value))
+        {
+            diverged = true;
+            string reason = $"Divergência após desfazer: esperado {DescribeValue(original.Value.Value)} (original), lido {Describe(afterUndo)}.";
+            string pending = LeavePending(provider, tweak, reason);
+            return SelfTestProbeResult.Failed(reason + pending);
+        }
+
+        try
+        {
+            provider.AcceptRoundTrip(tweak);
+        }
+        catch (Exception ex)
+        {
+            diverged = true;
+            string pending = LeavePending(provider, tweak, FriendlyError.Of(ex));
+            return SelfTestProbeResult.Failed("O ajuste voltou ao original, mas não foi possível limpar a cópia do teste." + pending);
+        }
+
+        return SelfTestProbeResult.Ok("Aplicou, releu ligado, desfez e releu desligado igual ao original.");
+    }
+
+    private static (bool Restored, string Reason) TryUndoAndRead(ISelfTestProvider provider, SelfTestTweakInfo tweak, bool originalValue)
+    {
+        try
+        {
+            SelfTestProbeResult? undo = provider.UndoTweak(tweak);
+            if (undo is null || undo.Status != SelfTestStatus.Ok)
+                return (false, "Não foi possível confirmar a volta ao valor original após a falha ao aplicar.");
+        }
+        catch (Exception)
+        {
+            return (false, "Não foi possível confirmar a volta ao valor original após a falha ao aplicar.");
+        }
+        SelfTestTweakState after = SafeReadState(provider, tweak);
+        return IsExact(after, originalValue)
+            ? (true, "")
+            : (false, "Não foi possível confirmar a volta ao valor original após a falha ao aplicar.");
+    }
+
+    private static SelfTestTweakState SafeReadState(ISelfTestProvider provider, SelfTestTweakInfo tweak)
+    {
+        try
+        {
+            return provider.ReadTweakState(tweak) ?? SelfTestTweakState.Failed("O provedor não retornou a leitura do ajuste.");
+        }
+        catch (Exception ex)
+        {
+            return SelfTestTweakState.Failed(FriendlyError.Of(ex));
+        }
+    }
+
+    private static bool IsExact(SelfTestTweakState state, bool expected) =>
+        state.Status == SelfTestStatus.Ok && state.Value == expected;
+
+    private static string Describe(SelfTestTweakState state)
+    {
+        if (state.Status == SelfTestStatus.Ok && state.Value is bool value)
+            return DescribeValue(value);
+        string label = SelfTestStatusText.Label(state.Status);
+        return string.IsNullOrWhiteSpace(state.Detail) ? label : $"{label} ({state.Detail})";
+    }
+
+    private static string DescribeValue(bool value) => value ? "ligado" : "desligado";
+
+    private static string DetailOr(string? detail, string fallback) =>
+        string.IsNullOrWhiteSpace(detail) ? fallback : detail.Trim();
+
+    private static string LeavePending(ISelfTestProvider provider, SelfTestTweakInfo tweak, string reason)
+    {
+        try
+        {
+            provider.LeaveRoundTripPending(tweak, reason);
+            return " Pendência deixada na Central de Restauração.";
+        }
+        catch (Exception ex)
+        {
+            return " Não foi possível registrar a pendência na Central de Restauração: " + FriendlyError.Of(ex) + ".";
+        }
     }
 
     public static SelfTestProbeResult CheckAgentVersion(SelfTestAgentResult? agent, string? expectedVersion)

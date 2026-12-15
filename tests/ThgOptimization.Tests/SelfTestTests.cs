@@ -31,6 +31,13 @@ public sealed class SelfTestTests
         public SelfTestProbeResult GameLibrary { get; set; } = SelfTestProbeResult.Ok("2 jogo(s) encontrado(s).");
         public SelfTestProbeResult PowerPlan { get; set; } = SelfTestProbeResult.Ok("Plano ativo lido.");
         public bool ThrowOnSensors { get; set; }
+        public Dictionary<string, bool?> TweakStates { get; } = new(StringComparer.Ordinal);
+        public List<string> RoundTripCalls { get; } = new();
+        public List<string> PendingTweaks { get; } = new();
+        public Func<SelfTestTweakInfo, SelfTestProbeResult>? ApplyHandler { get; set; }
+        public Func<SelfTestTweakInfo, SelfTestProbeResult>? UndoHandler { get; set; }
+        public Func<SelfTestTweakInfo, SelfTestTweakState>? ReadStateHandler { get; set; }
+        public string? LastPendingReason { get; private set; }
 
         public SelfTestSensorResults ReadSensors()
         {
@@ -44,6 +51,41 @@ public sealed class SelfTestTests
         public SelfTestProbeResult CheckVault() => Vault;
         public IReadOnlyList<SelfTestTweakInfo> Tweaks => TweakList;
         public SelfTestProbeResult ReadTweak(SelfTestTweakInfo tweak) => ReadTweakHandler(tweak);
+
+        public SelfTestTweakState ReadTweakState(SelfTestTweakInfo tweak)
+        {
+            RoundTripCalls.Add("ler:" + tweak.Id);
+            if (ReadStateHandler != null) return ReadStateHandler(tweak);
+            return TweakStates.TryGetValue(tweak.Id, out bool? value) && value is bool on
+                ? SelfTestTweakState.Ok(on, on ? "Valor lido: ligado." : "Valor lido: desligado.")
+                : SelfTestTweakState.Unavailable("A leitura do ajuste não retornou valor.");
+        }
+
+        public SelfTestProbeResult ApplyTweak(SelfTestTweakInfo tweak)
+        {
+            RoundTripCalls.Add("aplicar:" + tweak.Id);
+            if (ApplyHandler != null) return ApplyHandler(tweak);
+            TweakStates[tweak.Id] = true;
+            return SelfTestProbeResult.Ok("Ajuste aplicado.");
+        }
+
+        public SelfTestProbeResult UndoTweak(SelfTestTweakInfo tweak)
+        {
+            RoundTripCalls.Add("desfazer:" + tweak.Id);
+            if (UndoHandler != null) return UndoHandler(tweak);
+            TweakStates[tweak.Id] = false;
+            return SelfTestProbeResult.Ok("Ajuste desfeito.");
+        }
+
+        public void AcceptRoundTrip(SelfTestTweakInfo tweak) => RoundTripCalls.Add("confirmar:" + tweak.Id);
+
+        public void LeaveRoundTripPending(SelfTestTweakInfo tweak, string reason)
+        {
+            RoundTripCalls.Add("pendencia:" + tweak.Id);
+            PendingTweaks.Add(tweak.Id);
+            LastPendingReason = reason;
+        }
+
         public SelfTestProbeResult CheckGpuApi(SelfTestGpuApi api) => GpuApis.TryGetValue(api, out var result)
             ? result
             : SelfTestProbeResult.Failed("API não configurada.");
@@ -305,6 +347,281 @@ public sealed class SelfTestTests
         Assert.Contains("%PERFIL%", json);
         Assert.Contains("[removido]", json);
         Assert.DoesNotContain("\"serial\"", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Ida_e_volta_exige_confirmacao_explicita_e_nao_toca_no_provedor()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new() { new SelfTestTweakInfo("power", "Plano de energia") },
+        };
+        provider.TweakStates["power"] = false;
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: false, Options());
+
+        Assert.True(report.Passed);
+        Assert.Equal("ida_volta", report.Mode);
+        Assert.Single(report.Checks);
+        var check = report.Checks[0];
+        Assert.Equal("ida_volta.confirmacao", check.Id);
+        Assert.Equal("Ida e volta", check.Area);
+        Assert.Equal(SelfTestStatus.Skipped, check.Status);
+        Assert.Equal("ignorado", check.Result);
+        Assert.Contains("confirmação explícita", check.Detail);
+        Assert.Empty(provider.RoundTripCalls);
+        Assert.Empty(provider.PendingTweaks);
+        Assert.Equal("ida_volta", JsonDocument.Parse(report.ToJson()).RootElement.GetProperty("modo").GetString());
+        Assert.Contains("Autoteste — modo ida e volta", report.ToText());
+    }
+
+    [Fact]
+    public void Ida_e_volta_ok_aplica_rele_desfaz_rele_confirma_e_volta_ao_original()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("power", "Plano de energia"),
+                new SelfTestTweakInfo("gamemode", "Modo de Jogo"),
+            },
+        };
+        provider.TweakStates["power"] = false;
+        provider.TweakStates["gamemode"] = false;
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options());
+
+        Assert.True(report.Passed);
+        Assert.Equal("ida_volta", report.Mode);
+        Assert.Equal(2, report.Total);
+        Assert.Equal(2, report.OkCount);
+        Assert.Equal(0, report.FailedCount);
+        Assert.Equal(0, report.UnavailableCount);
+        Assert.Equal(0, report.SkippedCount);
+        Assert.All(report.Checks, c =>
+        {
+            Assert.StartsWith("ida_volta.", c.Id);
+            Assert.Equal("Ida e volta", c.Area);
+            Assert.Equal(SelfTestStatus.Ok, c.Status);
+            Assert.True(c.DurationMs > 0);
+            Assert.Contains("igual ao original", c.Detail);
+        });
+        Assert.Equal(new[]
+        {
+            "ler:power", "aplicar:power", "ler:power", "desfazer:power", "ler:power", "confirmar:power",
+            "ler:gamemode", "aplicar:gamemode", "ler:gamemode", "desfazer:gamemode", "ler:gamemode", "confirmar:gamemode",
+        }, provider.RoundTripCalls);
+        Assert.False(provider.TweakStates["power"]);
+        Assert.False(provider.TweakStates["gamemode"]);
+        Assert.Empty(provider.PendingTweaks);
+
+        using var doc = JsonDocument.Parse(report.ToJson());
+        var root = doc.RootElement;
+        Assert.Equal("ida_volta", root.GetProperty("modo").GetString());
+        Assert.Equal(2, root.GetProperty("resumo").GetProperty("total").GetInt32());
+        Assert.Equal(2, root.GetProperty("resumo").GetProperty("ok").GetInt32());
+        Assert.True(root.GetProperty("resumo").GetProperty("aprovado").GetBoolean());
+        Assert.Equal("ida_volta.power", root.GetProperty("verificacoes")[0].GetProperty("id").GetString());
+        string text = report.ToText();
+        Assert.Contains("Autoteste — modo ida e volta", text);
+        Assert.Contains("Resumo: 2 verificações · 2 ok", text);
+        Assert.Contains("[ok] Ida e volta · Plano de energia", text);
+    }
+
+    [Fact]
+    public void Ida_e_volta_ignora_ajustes_com_reinicio_ou_seguranca_diferente_de_safe()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("ok", "Ajuste seguro"),
+                new SelfTestTweakInfo("restart", "Exige reiniciar") { NeedsRestart = true },
+                new SelfTestTweakInfo("moderado", "Moderado") { Safety = TweakSafety.Moderate },
+                new SelfTestTweakInfo("avancado", "Avançado") { Safety = TweakSafety.Advanced },
+                new SelfTestTweakInfo("reinicia_moderado", "Os dois") { NeedsRestart = true, Safety = TweakSafety.Moderate },
+            },
+        };
+        provider.TweakStates["ok"] = false;
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options());
+
+        Assert.True(report.Passed);
+        Assert.Equal(1, report.OkCount);
+        Assert.Equal(4, report.SkippedCount);
+        Assert.Equal(0, report.FailedCount);
+        Assert.Contains("reiniciar", report.Checks.Single(c => c.Id == "ida_volta.restart").Detail);
+        Assert.Contains("não é Safe", report.Checks.Single(c => c.Id == "ida_volta.moderado").Detail);
+        Assert.Contains("não é Safe", report.Checks.Single(c => c.Id == "ida_volta.avancado").Detail);
+        Assert.Contains("reiniciar", report.Checks.Single(c => c.Id == "ida_volta.reinicia_moderado").Detail);
+        Assert.Contains("não é Safe", report.Checks.Single(c => c.Id == "ida_volta.reinicia_moderado").Detail);
+        Assert.Equal(new[] { "ler:ok", "aplicar:ok", "ler:ok", "desfazer:ok", "ler:ok", "confirmar:ok" }, provider.RoundTripCalls);
+    }
+
+    [Fact]
+    public void Ida_e_volta_indisponivel_e_ja_ligado_nao_sao_falha()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("sem_valor", "Sem valor"),
+                new SelfTestTweakInfo("ja_ligado", "Já ligado"),
+            },
+        };
+        provider.TweakStates["ja_ligado"] = true;
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options());
+
+        Assert.True(report.Passed);
+        Assert.Equal(0, report.FailedCount);
+        Assert.Equal(1, report.UnavailableCount);
+        Assert.Equal(1, report.SkippedCount);
+        var semValor = report.Checks.Single(c => c.Id == "ida_volta.sem_valor");
+        Assert.Equal(SelfTestStatus.Unavailable, semValor.Status);
+        Assert.Equal("indisponível", semValor.Result);
+        Assert.Contains("não retornou valor", semValor.Detail);
+        var jaLigado = report.Checks.Single(c => c.Id == "ida_volta.ja_ligado");
+        Assert.Equal(SelfTestStatus.Skipped, jaLigado.Status);
+        Assert.Contains("já está ligado", jaLigado.Detail);
+        Assert.Equal(new[] { "ler:sem_valor", "ler:ja_ligado" }, provider.RoundTripCalls);
+    }
+
+    [Fact]
+    public void Ida_e_volta_falha_ao_ler_ou_ao_aplicar_reprova_e_segue_os_outros()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("leitura", "Leitura explode"),
+                new SelfTestTweakInfo("aplicar", "Aplicar recusa"),
+                new SelfTestTweakInfo("ok", "Segue"),
+            },
+        };
+        provider.TweakStates["aplicar"] = false;
+        provider.TweakStates["ok"] = false;
+        provider.ReadStateHandler = t => t.Id == "leitura"
+            ? throw new InvalidOperationException("leitura explodiu")
+            : provider.TweakStates.TryGetValue(t.Id, out bool? value) && value is bool on
+                ? SelfTestTweakState.Ok(on, on ? "Valor lido: ligado." : "Valor lido: desligado.")
+                : SelfTestTweakState.Unavailable("sem valor");
+        provider.ApplyHandler = t => t.Id == "aplicar"
+            ? SelfTestProbeResult.Failed("aplicação recusou")
+            : (provider.TweakStates[t.Id] = true) == true
+                ? SelfTestProbeResult.Ok("Ajuste aplicado.")
+                : SelfTestProbeResult.Failed("inesperado");
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options());
+
+        Assert.False(report.Passed);
+        Assert.Equal(2, report.FailedCount);
+        Assert.Equal(1, report.OkCount);
+        Assert.Contains("leitura explodiu", report.Checks.Single(c => c.Id == "ida_volta.leitura").Detail);
+        Assert.Contains("aplicação recusou", report.Checks.Single(c => c.Id == "ida_volta.aplicar").Detail);
+        Assert.Equal(SelfTestStatus.Ok, report.Checks.Single(c => c.Id == "ida_volta.ok").Status);
+        Assert.Equal(new[]
+        {
+            "ler:leitura",
+            "ler:aplicar", "aplicar:aplicar", "desfazer:aplicar", "ler:aplicar", "confirmar:aplicar",
+            "ler:ok", "aplicar:ok", "ler:ok", "desfazer:ok", "ler:ok", "confirmar:ok",
+        }, provider.RoundTripCalls);
+        Assert.Empty(provider.PendingTweaks);
+    }
+
+    [Fact]
+    public void Ida_e_volta_para_na_primeira_divergencia_ao_aplicar_e_deixa_pendencia()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("um", "Primeiro"),
+                new SelfTestTweakInfo("dois", "Segundo"),
+            },
+        };
+        provider.TweakStates["um"] = false;
+        provider.TweakStates["dois"] = false;
+        provider.ApplyHandler = t => SelfTestProbeResult.Ok("Ajuste aplicado.");
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options());
+
+        Assert.False(report.Passed);
+        Assert.Single(report.Checks);
+        var check = report.Checks[0];
+        Assert.Equal("ida_volta.um", check.Id);
+        Assert.Equal(SelfTestStatus.Failed, check.Status);
+        Assert.Contains("Divergência após aplicar", check.Detail);
+        Assert.Contains("Pendência deixada na Central de Restauração", check.Detail);
+        Assert.Equal(new[] { "um" }, provider.PendingTweaks);
+        Assert.Contains("Divergência após aplicar", provider.LastPendingReason);
+        Assert.Equal(new[] { "ler:um", "aplicar:um", "ler:um", "pendencia:um" }, provider.RoundTripCalls);
+        Assert.DoesNotContain(provider.RoundTripCalls, c => c.Contains("dois"));
+    }
+
+    [Fact]
+    public void Ida_e_volta_para_na_primeira_divergencia_ao_desfazer_e_deixa_pendencia()
+    {
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("um", "Primeiro"),
+                new SelfTestTweakInfo("dois", "Segundo"),
+            },
+        };
+        provider.TweakStates["um"] = false;
+        provider.TweakStates["dois"] = false;
+        provider.UndoHandler = _ => SelfTestProbeResult.Ok("Ajuste desfeito.");
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options());
+
+        Assert.False(report.Passed);
+        Assert.Single(report.Checks);
+        var check = report.Checks[0];
+        Assert.Equal("ida_volta.um", check.Id);
+        Assert.Equal(SelfTestStatus.Failed, check.Status);
+        Assert.Contains("Divergência após desfazer", check.Detail);
+        Assert.Contains("esperado desligado (original), lido ligado", check.Detail);
+        Assert.Contains("Pendência deixada na Central de Restauração", check.Detail);
+        Assert.Equal(new[] { "um" }, provider.PendingTweaks);
+        Assert.Equal(new[] { "ler:um", "aplicar:um", "ler:um", "desfazer:um", "ler:um", "pendencia:um" }, provider.RoundTripCalls);
+        Assert.DoesNotContain(provider.RoundTripCalls, c => c.Contains("dois"));
+    }
+
+    [Fact]
+    public void Ida_e_volta_nao_contem_dado_pessoal()
+    {
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string userFile = Path.Combine(profile, "Documentos", "relatorio.txt");
+        var provider = new FakeProvider
+        {
+            TweakList = new()
+            {
+                new SelfTestTweakInfo("um", "Ajuste de " + Path.Combine(profile, "nome.txt")),
+            },
+        };
+        provider.TweakStates["um"] = false;
+        provider.ReadStateHandler = t =>
+            provider.RoundTripCalls.Count == 1
+                ? SelfTestTweakState.Ok(false, "Original lido em " + userFile)
+                : SelfTestTweakState.Failed("Falhou em " + userFile + " serial SN-ABC-98765");
+        provider.ApplyHandler = _ => SelfTestProbeResult.Ok("Aplicado em " + userFile);
+
+        var report = SelfTest.RunRoundTrip(provider, confirmed: true, Options(null, "SN-ABC-98765"));
+
+        string json = report.ToJson();
+        string text = report.ToText();
+        foreach (string output in new[] { json, text })
+        {
+            Assert.DoesNotContain(profile, output, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Documentos", output, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"C:\Users\", output, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("SN-ABC-98765", output, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Contains("%PERFIL%", json);
+        Assert.Contains("[removido]", json);
+        Assert.Equal(new[] { "um" }, provider.PendingTweaks);
     }
 
     [Fact]
