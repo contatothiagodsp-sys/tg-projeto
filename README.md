@@ -18,7 +18,7 @@ Desenvolvido para Windows 10/11 em duas camadas: interface **Avalonia 12 + Skia 
 
 ---
 
-## Principais recursos (v3.1.3)
+## Principais recursos (v3.2.1)
 
 Esta lista traz só o que a interface oferece hoje. O que já tem código no núcleo mas ainda não está ligado a um botão fica em **Em desenvolvimento**, mais abaixo.
 
@@ -26,36 +26,50 @@ Esta lista traz só o que a interface oferece hoje. O que já tem código no nú
 - **Interface (`src/ThgOptimization.Avalonia/`):** Avalonia 12, 7 áreas (`Início`, `Jogos`, `Otimizar`, `Meu PC`, `Testes`, `Periféricos`, `Configurações`) carregadas sob demanda e temas `Escuro`, `Obsidian OLED`, `Claro` e `Igual ao Windows`.
 - **Agente residente (`agent-rs/`):** `ThgAgent.exe` elevado pela tarefa agendada do instalador. Desenha o overlay click-through em Direct2D/DirectComposition, limpa a memória em espera e lê a saúde dos NVMe quando a interface roda sem administrador. Conversa só com o `tHgOptimization.exe` da mesma pasta, pelo pipe `\\.\pipe\tHgOptimization.Agent.v2` (somente leitura e escrita para o seu usuário, sem clientes remotos, identidade conferida nos dois lados).
 
-### 2. Ajustes permanentes × sessão GAME BOOST
-- **Ajustes permanentes:** auditoria TURBO e ajustes reversíveis de Windows, energia e latência, com cópia do valor de antes guardada no cofre `AES-256-GCM`.
-- **GAME BOOST:** liga ao abrir o jogo e desfaz ao fechar (EPP, Wi-Fi sem varredura, ProBalance, perfis de driver e EcoQoS em navegadores, sem mexer em Discord, Spotify ou softwares de RGB/LCD).
-- **Biblioteca de jogos:** Steam, Epic Games, GOG, Ubisoft Connect, EA App, Battle.net, Xbox/Game Pass, Riot Client e os jogos adicionados à mão.
-- **Medição com PresentMon:** 30 s do jogo aberto, pelo botão em `Jogos` ou pelo atalho global dentro do jogo.
-- **Aviso de piora:** depois de trocar o driver de vídeo ou a build do Windows, se o mesmo jogo passar a rodar pior (ou melhor), o tHg avisa com os números.
-- **Central de Restauração (`Otimizar › Restaurar`):** mostra tudo o que o tHg mudou (ajustes do Windows, SHIELD, perfis NVIDIA, DNS, monitores, GAME BOOST, fans) e desfaz por grupo ou tudo de uma vez.
+### 2. Otimizar e Proteger
+- **TURBO:** auditoria com nota e filtro `Pendências primeiro` / `Ver tudo`, correções reversíveis de energia, BIOS, GPU, agendador e latência. Inclui monitores (taxa de atualização, VRR e HDR) e guias de processador X3D, HAGS, RAM, timer de 0,5 ms e BIOS. Os valores anteriores ficam guardados no cofre `AES-256-GCM`.
+- **Ajustes do Windows:** filtros `Recomendados`, `Todos`, `Aplicados` e `Avançados`, busca por nome ou efeito, aplicar recomendados e restaurar originais.
+- **DDU:** remove drivers NVIDIA, AMD, Intel (vídeo/todos) e áudio Realtek no Windows normal ou em Modo de Segurança, com ponto de restauração, backup dos pacotes, limpeza de caches de shaders e opção de bloquear o driver automático do Windows Update. Se a proteção pedida falhar, nada é removido.
+- **SHIELD Gamer:** auditoria de anti-cheat, antivírus, exclusões do Defender, firewall, UAC e drivers.
+- **Limpeza e Inicialização:** limpeza segura (temporários, caches de shaders e relatórios) e programas de inicialização com busca. Itens desativados entram no desfazer tudo da Central de Restauração.
+- **Drivers & Apps:** lista apps essenciais para instalar pelo winget e drivers instalados, com busca.
+- **Central de Restauração (`Otimizar › Restaurar`):** mostra tudo o que o tHg mudou (ajustes do Windows, SHIELD, perfis NVIDIA, DNS, monitores, GAME BOOST, fans e inicialização) e desfaz por grupo ou tudo de uma vez; pendências podem ser arquivadas.
 
-### 3. Meu PC: sensores, fans e discos
-- **Sensores:** lista virtualizada com filtro por tipo e busca.
-- **Fans:** curvas prontas ou personalizadas (arraste os pontos) nas saídas da placa-mãe e da controladora Lian Li UNI FAN TL, com teste de 10 s. Proteção sempre ativa: 100% sem leitura, com a CPU a 95 °C ou a GPU a 88 °C; ao fechar o tHg, tudo volta à BIOS.
-- **Discos e bateria:** saúde dos NVMe (S.M.A.R.T., Log Page `0x02`) e inventário de GPU (NVML, DXGI).
+### 3. Jogos: GAME BOOST, biblioteca e medições
+- **GAME BOOST:** por padrão liga ao abrir o jogo e desfaz ao fechar (a opção `Manter GAME BOOST após fechar` preserva os ajustes ao encerrar o tHg). Opções na aba: plano de energia Alto Desempenho, limpar RAM ao abrir, ProBalance, EcoQoS em apps de fundo, taxa máxima do monitor, timer de 0,5 ms, silenciar notificações, modo leve, manter após fechar e overlay em barra compacta.
+- **Biblioteca e iniciar jogo:** Steam, Epic Games, GOG, Ubisoft Connect, EA App, Battle.net, Xbox/Game Pass, Riot Client e jogos adicionados à mão. O botão `Jogar…` permite escolher modo de janela, resolução, taxa de atualização, argumentos por engine, placa de vídeo dedicada, sem otimização de tela cheia e plano de desempenho enquanto joga.
+- **Medir e comparar:** gargalo ao vivo por segundo (GPU, CPU, núcleo mais ocupado, VRAM, RAM e temperaturas) com exportação em CSV; medição com PresentMon 2.6.1 por 30 s (GPU Busy, 1% low, engasgos e latência do clique à tela); Performance Lab A/B com capturas alternadas e relatório HTML.
+- **Histórico inteligente:** linha do tempo das últimas sessões, tendência de 1% low por jogo, diagnósticos automáticos, recomendações e relatório HTML da última sessão.
+- **Competitivo:** perfis competitivos do GAME BOOST (`Preparar agora` / `Desfazer tudo`) e perfis do driver NVIDIA por jogo (`Aplicar nos jogos encontrados` / `Desfazer`).
 
-### 4. Testes
-- **Validador Antes × Depois:** mede CPU, jitter do agendador, banda e latência de RAM e resolução do timer, e compara as duas medições.
-- **Também:** RAM (latência e banda), stress de CPU+RAM com corte térmico, disco do sistema e engasgos de drivers (DPC/ISR por ETW).
+### 4. Meu PC: sensores, fans, sistema, GPU, discos e rede
+- **Sensores:** lista virtualizada com filtro por tipo (temperatura, clock, uso, energia, ventoinha) e busca.
+- **Fans:** curvas prontas (`Silencioso`, `Equilibrado`, `Turbo`) ou personalizadas (arraste os pontos, setas do teclado ou campos numéricos de temperatura e percentual) nas saídas da placa-mãe e da controladora Lian Li UNI FAN TL, com teste de 10 s. Proteção sempre ativa: 100% sem leitura, com a CPU a 95 °C ou a GPU a 88 °C; ao fechar o tHg, tudo volta à BIOS.
+- **Sistema e placa de vídeo:** inventário do sistema (SMBIOS, Registro e Win32), adaptadores gráficos e drivers, atalho para o DDU e comparação com outra placa pelo nome.
+- **Discos e energia:** saúde dos NVMe (S.M.A.R.T., Log Page `0x02`) e bateria.
+- **Rede e latência:** teste de conexão, medição de servidores de jogos e DNS, troca de DNS com retorno ao anterior e prioridade dos jogos na rede (QoS).
 
-### 5. Periféricos, SHIELD e DDU
-- **RGB via OpenRGB** e hub Lian Li; dispositivos USB fantasmas e portas COM.
-- **LCD Studio:** imagem ou GIF, sensores, brilho e rotação por tela, com prévia e atualização contínua, para TURZX, Turing (serial) e Lian Li UNI FAN TL LCD.
-- **SHIELD Gamer:** verificação prática de segurança.
-- **DDU:** remove drivers NVIDIA/AMD/Intel/Realtek no Windows normal ou em Modo de Segurança, com backup dos pacotes e ponto de restauração. Se a proteção pedida falhar, nada é removido.
+### 5. Testes e Overclock
+- **Stress:** CPU, RAM e GPU (esta em processo separado), com parada no primeiro erro, em erro de hardware (WHEA), queda do driver de vídeo, 95 °C na CPU ou 88 °C na GPU; validação de EXPO/XMP (só RAM, 30 min) e teste por núcleo.
+- **Benchmarks:** render de CPU multi-core e single-core, CPU de jogo (simulação), cena de GPU em janela ou tela cheia, histórico e cartão para compartilhar.
+- **Ferramentas:** validador Antes × Depois (CPU, jitter do agendador, banda e latência de RAM e resolução do timer), RAM (latência e banda com SIMD AVX2), disco do sistema e engasgos de drivers (DPC/ISR por ETW).
+- **Diagnóstico:** `Por que meu PC travou?` (últimos 30 dias de eventos e minidumps), verificação e comparação depois de atualizar o driver de vídeo, relatório do sistema em HTML e pacote de diagnóstico em ZIP para o suporte.
+- **Overclock:** limite de energia e teto de clock em placas NVIDIA (NVML, com confirmação para manter e volta automática), 5 perfis, opção de aplicar o perfil 1 ao abrir, verificador de estabilidade com reversão automática em falha, teste de VRAM, offset de clock experimental travado por padrão, erros de hardware recentes e guia do que dá para ajustar neste PC/BIOS.
 
-### 6. Atalhos e atualizações
-- **Atalhos globais** (funcionam dentro do jogo e com o tHg na bandeja, configuráveis em `Configurações`): overlay `Ctrl+Shift+O`, GAME BOOST `Ctrl+Shift+F9`, limpar RAM `Ctrl+Shift+F8`, mostrar/esconder o tHg `Ctrl+Shift+F7` e medir o jogo `Ctrl+Shift+F10`. Dentro da janela, `Ctrl+1` a `Ctrl+7` trocam de área e `Ctrl+K` abre a busca.
+### 6. Periféricos
+- **RGB:** efeitos fixo, respiração, arco-íris e reativo à temperatura da CPU via OpenRGB, hub Lian Li e Razer Chroma (com o Razer Synapse aberto), com devolução do controle.
+- **LCD Studio:** imagem ou GIF, sensores (CPU/GPU °C e %, relógio), brilho, rotação por tela, prévia e atualização contínua, para TURZX, Turing (serial) e Lian Li UNI FAN TL LCD.
+- **USB e portas COM:** inventário com atualização automática por hotplug e limpeza de dispositivos fantasmas.
+
+### 7. Configurações, atalhos, bandeja e atualizações
+- **Configurações:** temas, fechar no X para a bandeja, atualização automática com verificação de assinatura e SHA-256, canal beta, alertas em segundo plano (temperatura alta e saúde de disco/bateria), exportar/importar preferências, status do cofre, agente e memória, compactar memória, autoteste (modo leitura e ida e volta) e registro técnico local.
+- **Assistente da primeira abertura:** em instalação nova, pergunta sobre alertas, bandeja e se o usuário quer medir o PC antes de aplicar ajustes.
+- **Atalhos globais** (funcionam dentro do jogo e com o tHg na bandeja, configuráveis em `Configurações › Atalhos`, com opção de restaurar padrão ou desligar): overlay `Ctrl+Shift+O`, GAME BOOST `Ctrl+Shift+F9`, limpar RAM `Ctrl+Shift+F8`, mostrar/esconder o tHg `Ctrl+Shift+F7` e medir o jogo `Ctrl+Shift+F10`. Dentro da janela, `Ctrl+1` a `Ctrl+7` trocam de área e `Ctrl+K` abre a busca.
+- **Menu da bandeja:** abrir o tHg, overlay de FPS, GAME BOOST, limpar memória RAM, procurar atualização, medir jogo aberto, ir para as áreas, alternar alertas em segundo plano e sair.
 - **Canal beta:** com "Receber versões de teste" ligado em `Configurações`, o app instala também a pre-release `beta` (publicada pelo branch `beta`). Quem não liga continua só na estável.
 
 ### Em desenvolvimento (ainda sem botão na interface)
-- Laboratório A/B com PresentMon (5 ou mais execuções por lado).
-- Razer Chroma, Corsair iCUE e overclock.
+- Corsair iCUE no RGB: a ponte existe no núcleo, mas a interface ainda não a procura nem oferece botão.
 
 ---
 
