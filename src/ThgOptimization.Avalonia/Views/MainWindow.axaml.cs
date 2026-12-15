@@ -54,10 +54,16 @@ public partial class MainWindow : Window
     private readonly Func<bool, CancellationToken, Task<UpdateInfo?>> _updateCheck;
     private readonly bool _updateCheckInjected;
     private readonly AppUpdater.UpdateCheckSession _updates;
+    private readonly Func<UpdateInfo, IProgress<double>, CancellationToken, Task<string>> _downloadUpdate;
+    private readonly Action<string, UpdateInfo> _runInstaller;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly object _updateLock = new();
+    private Task _updateOperation = Task.CompletedTask;
+    private bool _updateBusy;
+    private UpdateOperationState _updateState;
     private TrayIcon? _tray;
     private ToastWindow? _toast;
     private OverlayWindow? _overlay;
-    private bool _updating;
     private bool _exiting;
     private bool _hardwareLoadStarted;
     private bool _agentStartAttempted;
@@ -88,6 +94,10 @@ public partial class MainWindow : Window
         _updateCheck = updateCheck ?? ((beta, ct) => AppUpdater.CheckAsync(ct, beta));
         _updateCheckInjected = updateCheck != null;
         _updates = new AppUpdater.UpdateCheckSession(_updateCheck);
+        var updateDownload = services?.GetService<Func<UpdateInfo, IProgress<double>, CancellationToken, Task<string>>>();
+        _downloadUpdate = updateDownload ?? ((u, progress, ct) => AppUpdater.DownloadAsync(u, progress, ct));
+        var updateInstall = services?.GetService<Action<string, UpdateInfo>>();
+        _runInstaller = updateInstall ?? ((file, u) => AppUpdater.RunInstaller(file, u));
         var confirm = services?.GetService<Func<string, string, string, string?, Task<bool>>>();
         var info = services?.GetService<Func<string, string, Task>>();
 
@@ -771,9 +781,17 @@ public partial class MainWindow : Window
 
     // ---------------- Atualização Automática ----------------
 
+    private enum UpdateOperationState { Idle, Checking, AwaitingDecision, Downloading }
+
+    private void SetUpdateState(UpdateOperationState state)
+    {
+        lock (_updateLock) _updateState = state;
+    }
+
     private async Task StartUpdateCheckAsync()
     {
         if (AppUpdater.Repo == null) return;
+        var ct = _lifetime.Token;
         if (Version.TryParse(_settings.UpdateTriedVersion, out var tried))
         {
             if (AppUpdater.Current >= tried)
@@ -789,39 +807,88 @@ public partial class MainWindow : Window
                 ShowToast("Atualização não concluída", $"A {tried} não foi instalada e o tHg continua na {AppUpdater.Current}.");
             }
         }
-        await Task.Delay(12_000);
-        if (_settings.AutoCheckUpdates && !_exiting)
+        try { await Task.Delay(12_000, ct); }
+        catch (OperationCanceledException) { return; }
+        if (_settings.AutoCheckUpdates && !_exiting && !ct.IsCancellationRequested)
             await CheckUpdateAsync(manual: false);
     }
 
-    public async Task CheckUpdateAsync(bool manual)
+    public Task CheckUpdateAsync(bool manual)
     {
-        if (_updating) return;
+        TaskCompletionSource<bool> conclusao;
+        lock (_updateLock)
+        {
+            if (_updateBusy) return _updateOperation;
+            if (_exiting || _lifetime.IsCancellationRequested) return Task.CompletedTask;
+            conclusao = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _updateOperation = conclusao.Task;
+            _updateBusy = true;
+            _updateState = UpdateOperationState.Checking;
+        }
+        _ = RunUpdateOperationAsync(manual, conclusao, _lifetime.Token);
+        return conclusao.Task;
+    }
+
+    private async Task RunUpdateOperationAsync(bool manual, TaskCompletionSource<bool> conclusao, CancellationToken ct)
+    {
+        try
+        {
+            await CheckUpdateCoreAsync(manual, ct);
+            conclusao.TrySetResult(true);
+        }
+        catch (OperationCanceledException)
+        {
+            conclusao.TrySetResult(true);
+        }
+        catch (Exception ex)
+        {
+            conclusao.TrySetException(ex);
+        }
+        finally
+        {
+            lock (_updateLock)
+            {
+                _updateBusy = false;
+                _updateState = UpdateOperationState.Idle;
+            }
+        }
+    }
+
+    private async Task CheckUpdateCoreAsync(bool manual, CancellationToken ct)
+    {
+        if (_exiting || ct.IsCancellationRequested) return;
         bool beta = _settings.BetaUpdates;
         _updates.SetChannel(beta);
         if (_updates.CompatibleOffer(beta) is { } cached)
         {
-            await InstallUpdateAsync(cached.Info, ask: true);
+            await InstallUpdateAsync(cached.Info, ask: true, ct);
             return;
         }
         if (AppUpdater.Repo == null && !_updateCheckInjected)
         {
-            if (manual) await _ctx.InfoAsync("Atualizações", $"Você está na versão {AppUpdater.Current} (build local).");
+            if (manual && !_exiting && !ct.IsCancellationRequested)
+                await _ctx.InfoAsync("Atualizações", $"Você está na versão {AppUpdater.Current} (build local).");
             return;
         }
         if (manual) TxtSideVersion.Text = "Procurando…";
         AppUpdater.UpdateCheckResult result;
         try
         {
-            result = await _updates.RefreshAsync();
+            result = await _updates.RefreshAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
         catch (Exception ex)
         {
+            if (_exiting || ct.IsCancellationRequested) return;
             TxtSideVersion.Text = $"v{AppUpdater.Current}";
             UiStyle.SetTone(TxtSideVersion, null);
             if (manual) await _ctx.InfoAsync("Atualizações", $"Não foi possível consultar o GitHub: {ex.Message}");
             return;
         }
+        if (_exiting || ct.IsCancellationRequested) return;
         if (result.Superseded) return;
 
         _settings.LastUpdateCheck = DateTime.Now;
@@ -832,41 +899,59 @@ public partial class MainWindow : Window
             _ctx.AvailableUpdate = null;
             TxtSideVersion.Text = $"v{AppUpdater.Current}";
             UiStyle.SetTone(TxtSideVersion, null);
-            if (manual) await _ctx.InfoAsync("Atualizações", $"Você já está na versão mais nova ({AppUpdater.Current}).");
+            if (manual && !_exiting && !ct.IsCancellationRequested)
+                await _ctx.InfoAsync("Atualizações", $"Você já está na versão mais nova ({AppUpdater.Current}).");
             return;
         }
 
         _ctx.AvailableUpdate = offer.Info;
         TxtSideVersion.Text = $"Atualizar para {offer.Info.Version} · clique";
         UiStyle.SetTone(TxtSideVersion, "AccentText");
-        if (manual) await InstallUpdateAsync(offer.Info, ask: true);
-        else ShowToast("Nova versão do tHg", AppUpdater.AvailableMessage(offer.Info.Version));
+        if (manual) await InstallUpdateAsync(offer.Info, ask: true, ct);
+        else if (!_exiting && !ct.IsCancellationRequested)
+            ShowToast("Nova versão do tHg", AppUpdater.AvailableMessage(offer.Info.Version));
     }
 
-    private async Task InstallUpdateAsync(UpdateInfo u, bool ask)
+    private async Task InstallUpdateAsync(UpdateInfo u, bool ask, CancellationToken ct)
     {
-        if (_updating) return;
-        if (ask && !await _ctx.ConfirmAsync(AppUpdater.ActionLabel(u.Version),
+        if (_exiting || ct.IsCancellationRequested) return;
+        if (ask)
+        {
+            SetUpdateState(UpdateOperationState.AwaitingDecision);
+            bool confirmado = await _ctx.ConfirmAsync(AppUpdater.ActionLabel(u.Version),
                 $"Você está na {AppUpdater.Current}. O tHg baixa a atualização ({u.Size / 1048576.0:0} MB), instala e reabre sozinho.",
-                "Atualizar", "Agora não"))
-            return;
-
-        _updating = true;
+                "Atualizar", "Agora não");
+            if (!confirmado || _exiting || ct.IsCancellationRequested) return;
+        }
+        if (_exiting || ct.IsCancellationRequested) return;
+        SetUpdateState(UpdateOperationState.Downloading);
         try
         {
-            var progress = new Progress<double>(p => Dispatcher.UIThread.Post(() => TxtSideVersion.Text = $"Baixando… {p:P0}"));
-            string file = await AppUpdater.DownloadAsync(u, progress, CancellationToken.None);
+            var progress = new Progress<double>(p =>
+            {
+                if (_exiting || ct.IsCancellationRequested) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_exiting || ct.IsCancellationRequested) return;
+                    TxtSideVersion.Text = $"Baixando… {p:P0}";
+                });
+            });
+            string file = await _downloadUpdate(u, progress, ct);
+            if (_exiting || ct.IsCancellationRequested) return;
             TxtSideVersion.Text = "Instalando…";
             _settings.ResumeInTray = !IsVisible;
             _settings.UpdateTriedVersion = u.Version.ToString();
             _settings.Save();
-            AppUpdater.RunInstaller(file, u);
-            await Task.Delay(150);
+            _runInstaller(file, u);
+            await Task.Delay(150, ct);
             ExitApp();
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
-            _updating = false;
+            if (_exiting || ct.IsCancellationRequested) return;
             TxtSideVersion.Text = $"Atualizar para {u.Version}";
             if (ask) await _ctx.InfoAsync("Atualizações", $"A atualização não foi concluída: {ex.Message}");
         }
@@ -942,6 +1027,7 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        try { _lifetime.Cancel(); } catch { }
         _tickTimer.Stop();
         ThemeManager.Changed -= ApplyDwmThemeAttributes;
         UnregisterAllHotkeys();

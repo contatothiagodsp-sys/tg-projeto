@@ -1491,6 +1491,134 @@ public sealed class AvaloniaUiTests
     private static UpdateInfo L026Info(int major, int minor, int build) =>
         new(new Version(major, minor, build), "https://github.com/x/y/tHgOptimization-Setup.exe", new string('a', 64), 100, "");
 
+    private static MainWindow L027Window(
+        AppSettings settings,
+        SensorMonitor monitor,
+        Func<bool, CancellationToken, Task<UpdateInfo?>> check,
+        Func<string, string, string, string?, Task<bool>>? confirm = null,
+        Func<string, string, Task>? info = null,
+        Func<UpdateInfo, IProgress<double>, CancellationToken, Task<string>>? download = null,
+        Action<string, UpdateInfo>? install = null)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(check);
+        services.AddSingleton<Func<string, string, string, string?, Task<bool>>>(_ => confirm ?? ((_, _, _, _) => Task.FromResult(false)));
+        services.AddSingleton<Func<string, string, Task>>(_ => info ?? ((_, _) => Task.CompletedTask));
+        if (download != null) services.AddSingleton(download);
+        if (install != null) services.AddSingleton(install);
+        return new MainWindow(settings, monitor, null, services.BuildServiceProvider());
+    }
+
+    [AvaloniaFact]
+    public async Task L027_consulta_manual_e_automatica_compartilham_consulta_e_dialogo()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { BetaUpdates = false, AutoCheckUpdates = false };
+        var oferta = L026Info(9, 2, 0);
+        int consultas = 0, dialogos = 0, downloads = 0, instalacoes = 0;
+        var pendente = new TaskCompletionSource<UpdateInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var win = L027Window(settings, monitor,
+            (_, _) => { Interlocked.Increment(ref consultas); return pendente.Task; },
+            confirm: (_, _, _, _) => { Interlocked.Increment(ref dialogos); return Task.FromResult(false); },
+            download: (_, _, _) => { Interlocked.Increment(ref downloads); return Task.FromResult("instalador-falso"); },
+            install: (_, _) => Interlocked.Increment(ref instalacoes));
+        Task manual = Task.CompletedTask, automatica = Task.CompletedTask;
+        try
+        {
+            manual = win.CheckUpdateAsync(manual: true);
+            automatica = win.CheckUpdateAsync(manual: false);
+            Assert.Equal(1, Volatile.Read(ref consultas));
+
+            pendente.TrySetResult(oferta);
+            await Task.WhenAll(manual, automatica);
+
+            Assert.Equal(1, Volatile.Read(ref consultas));
+            Assert.Equal(1, Volatile.Read(ref dialogos));
+            Assert.Equal(0, Volatile.Read(ref downloads));
+            Assert.Equal(0, Volatile.Read(ref instalacoes));
+        }
+        finally
+        {
+            pendente.TrySetResult(null);
+            try { await Task.WhenAll(manual, automatica); } catch { }
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L027_fechar_durante_a_consulta_nao_inicia_dialogo_nem_instalacao()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { BetaUpdates = false, AutoCheckUpdates = false };
+        // SHA inválido: mesmo sem a correção, a instalação é recusada antes de rede ou disco.
+        var oferta = new UpdateInfo(new Version(9, 2, 0), "https://github.com/x/y/tHgOptimization-Setup.exe", null, 100, "");
+        int consultas = 0, dialogos = 0, downloads = 0, instalacoes = 0, avisos = 0;
+        var pendente = new TaskCompletionSource<UpdateInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var win = L027Window(settings, monitor,
+            (_, _) => { Interlocked.Increment(ref consultas); return pendente.Task; },
+            confirm: (_, _, _, _) => { Interlocked.Increment(ref dialogos); return Task.FromResult(true); },
+            info: (_, _) => { Interlocked.Increment(ref avisos); return Task.CompletedTask; },
+            download: (_, _, _) => { Interlocked.Increment(ref downloads); return Task.FromResult("instalador-falso"); },
+            install: (_, _) => Interlocked.Increment(ref instalacoes));
+        var tarefa = Task.CompletedTask;
+        try
+        {
+            tarefa = win.CheckUpdateAsync(manual: true);
+            Assert.Equal(1, Volatile.Read(ref consultas));
+
+            win.ExitApp();
+            pendente.TrySetResult(oferta);
+            await tarefa;
+
+            Assert.Equal(0, Volatile.Read(ref dialogos));
+            Assert.Equal(0, Volatile.Read(ref downloads));
+            Assert.Equal(0, Volatile.Read(ref instalacoes));
+            Assert.Equal(0, Volatile.Read(ref avisos));
+        }
+        finally
+        {
+            pendente.TrySetResult(null);
+            try { await tarefa; } catch { }
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L027_fechar_durante_a_decisao_nao_baixa_nem_instala()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { BetaUpdates = false, AutoCheckUpdates = false };
+        var oferta = new UpdateInfo(new Version(9, 2, 0), "https://github.com/x/y/tHgOptimization-Setup.exe", null, 100, "");
+        int confirmacoes = 0, downloads = 0, instalacoes = 0, avisos = 0;
+        var decisao = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var win = L027Window(settings, monitor,
+            (_, _) => Task.FromResult<UpdateInfo?>(oferta),
+            confirm: (_, _, _, _) => { Interlocked.Increment(ref confirmacoes); return decisao.Task; },
+            info: (_, _) => { Interlocked.Increment(ref avisos); return Task.CompletedTask; },
+            download: (_, _, _) => { Interlocked.Increment(ref downloads); return Task.FromResult("instalador-falso"); },
+            install: (_, _) => Interlocked.Increment(ref instalacoes));
+        var tarefa = Task.CompletedTask;
+        try
+        {
+            tarefa = win.CheckUpdateAsync(manual: true);
+            Assert.Equal(1, Volatile.Read(ref confirmacoes));
+
+            win.ExitApp();
+            decisao.TrySetResult(true);
+            await tarefa;
+
+            Assert.Equal(0, Volatile.Read(ref downloads));
+            Assert.Equal(0, Volatile.Read(ref instalacoes));
+            Assert.Equal(0, Volatile.Read(ref avisos));
+        }
+        finally
+        {
+            decisao.TrySetResult(false);
+            try { await tarefa; } catch { }
+            win.ExitApp();
+        }
+    }
+
     private static MainWindow L026Window(AppSettings settings, SensorMonitor monitor, Func<bool, CancellationToken, Task<UpdateInfo?>> check)
     {
         var services = new ServiceCollection();
