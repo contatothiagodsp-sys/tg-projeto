@@ -136,6 +136,8 @@ public sealed class AppSessionContext
     public required Action<string> NavigateTo { get; init; }
     public required Action RefreshDashboard { get; init; }
     public required Func<Task> CheckUpdateManualAsync { get; init; }
+    /// <summary>Aviso da página Configurações quando o canal beta muda: a janela descarta a oferta guardada.</summary>
+    public Action UpdateChannelChanged { get; init; } = () => { };
     public required Action ToggleOverlay { get; init; }
     public required Func<Task> ToggleBoostAsync { get; init; }
 }

@@ -51,10 +51,12 @@ public partial class MainWindow : Window
     private readonly TickGuard _tickGuard = new("janela");
     private bool _tickRunning;
 
+    private readonly Func<bool, CancellationToken, Task<UpdateInfo?>> _updateCheck;
+    private readonly bool _updateCheckInjected;
+    private readonly AppUpdater.UpdateCheckSession _updates;
     private TrayIcon? _tray;
     private ToastWindow? _toast;
     private OverlayWindow? _overlay;
-    private UpdateInfo? _update;
     private bool _updating;
     private bool _exiting;
     private bool _hardwareLoadStarted;
@@ -82,6 +84,12 @@ public partial class MainWindow : Window
         _desktop = desktop;
         _frames = services?.GetService<FrameMonitor>() ?? new FrameMonitor();
         var rgb = services?.GetService<RgbEngine>() ?? new RgbEngine();
+        var updateCheck = services?.GetService<Func<bool, CancellationToken, Task<UpdateInfo?>>>();
+        _updateCheck = updateCheck ?? ((beta, ct) => AppUpdater.CheckAsync(ct, beta));
+        _updateCheckInjected = updateCheck != null;
+        _updates = new AppUpdater.UpdateCheckSession(_updateCheck);
+        var confirm = services?.GetService<Func<string, string, string, string?, Task<bool>>>();
+        var info = services?.GetService<Func<string, string, Task>>();
 
         _ctx = new AppSessionContext
         {
@@ -89,8 +97,9 @@ public partial class MainWindow : Window
             Monitor = monitor,
             Frames = _frames,
             Rgb = rgb,
-            ConfirmAsync = (title, msg, yes, no) => DialogWindow.ConfirmAsync(this, title, msg, yes, no),
-            InfoAsync = (title, msg) => DialogWindow.InfoAsync(this, title, msg),
+            ConfirmAsync = confirm ?? ((title, msg, yes, no) => DialogWindow.ConfirmAsync(this, title, msg, yes, no)),
+            InfoAsync = info ?? ((title, msg) => DialogWindow.InfoAsync(this, title, msg)),
+            UpdateChannelChanged = InvalidateUpdateOffer,
             Toast = (title, msg) => Dispatcher.UIThread.Post(() => ShowToast(title, msg)),
             NavigateTo = area => Dispatcher.UIThread.Post(() => NavigateTo(area)),
             RefreshDashboard = () => Dispatcher.UIThread.Post(() => { if (_pageCache.TryGetValue("Dash", out var d) && d is ILazyPage lp) lp.OnActivated(); }),
@@ -788,44 +797,56 @@ public partial class MainWindow : Window
     public async Task CheckUpdateAsync(bool manual)
     {
         if (_updating) return;
-        if (_update != null) { await InstallUpdateAsync(_update, ask: true); return; }
-        if (AppUpdater.Repo == null)
+        bool beta = _settings.BetaUpdates;
+        _updates.SetChannel(beta);
+        if (_updates.CompatibleOffer(beta) is { } cached)
         {
-            if (manual) await DialogWindow.InfoAsync(this, "Atualizações", $"Você está na versão {AppUpdater.Current} (build local).");
+            await InstallUpdateAsync(cached.Info, ask: true);
             return;
         }
-        TxtSideVersion.Text = manual ? "Procurando…" : TxtSideVersion.Text;
+        if (AppUpdater.Repo == null && !_updateCheckInjected)
+        {
+            if (manual) await _ctx.InfoAsync("Atualizações", $"Você está na versão {AppUpdater.Current} (build local).");
+            return;
+        }
+        if (manual) TxtSideVersion.Text = "Procurando…";
+        AppUpdater.UpdateCheckResult result;
         try
         {
-            _update = await AppUpdater.CheckAsync(beta: _settings.BetaUpdates);
-            _settings.LastUpdateCheck = DateTime.Now;
-            _settings.Save();
+            result = await _updates.RefreshAsync();
         }
         catch (Exception ex)
         {
             TxtSideVersion.Text = $"v{AppUpdater.Current}";
-            if (manual) await DialogWindow.InfoAsync(this, "Atualizações", $"Não foi possível consultar o GitHub: {ex.Message}");
+            UiStyle.SetTone(TxtSideVersion, null);
+            if (manual) await _ctx.InfoAsync("Atualizações", $"Não foi possível consultar o GitHub: {ex.Message}");
             return;
         }
+        if (result.Superseded) return;
 
-        if (_update == null)
+        _settings.LastUpdateCheck = DateTime.Now;
+        _settings.Save();
+
+        if (result.Offer is not { } offer)
         {
+            _ctx.AvailableUpdate = null;
             TxtSideVersion.Text = $"v{AppUpdater.Current}";
-            if (manual) await DialogWindow.InfoAsync(this, "Atualizações", $"Você já está na versão mais nova ({AppUpdater.Current}).");
+            UiStyle.SetTone(TxtSideVersion, null);
+            if (manual) await _ctx.InfoAsync("Atualizações", $"Você já está na versão mais nova ({AppUpdater.Current}).");
             return;
         }
 
-        _ctx.AvailableUpdate = _update;
-        TxtSideVersion.Text = $"Atualizar para {_update.Version} · clique";
+        _ctx.AvailableUpdate = offer.Info;
+        TxtSideVersion.Text = $"Atualizar para {offer.Info.Version} · clique";
         UiStyle.SetTone(TxtSideVersion, "AccentText");
-        if (manual) await InstallUpdateAsync(_update, ask: true);
-        else ShowToast("Nova versão do tHg", AppUpdater.AvailableMessage(_update.Version));
+        if (manual) await InstallUpdateAsync(offer.Info, ask: true);
+        else ShowToast("Nova versão do tHg", AppUpdater.AvailableMessage(offer.Info.Version));
     }
 
     private async Task InstallUpdateAsync(UpdateInfo u, bool ask)
     {
         if (_updating) return;
-        if (ask && !await DialogWindow.ConfirmAsync(this, AppUpdater.ActionLabel(u.Version),
+        if (ask && !await _ctx.ConfirmAsync(AppUpdater.ActionLabel(u.Version),
                 $"Você está na {AppUpdater.Current}. O tHg baixa a atualização ({u.Size / 1048576.0:0} MB), instala e reabre sozinho.",
                 "Atualizar", "Agora não"))
             return;
@@ -847,11 +868,20 @@ public partial class MainWindow : Window
         {
             _updating = false;
             TxtSideVersion.Text = $"Atualizar para {u.Version}";
-            if (ask) await DialogWindow.InfoAsync(this, "Atualizações", $"A atualização não foi concluída: {ex.Message}");
+            if (ask) await _ctx.InfoAsync("Atualizações", $"A atualização não foi concluída: {ex.Message}");
         }
     }
 
     private void BtnSideVersion_Click(object? sender, RoutedEventArgs e) => _ = CheckUpdateAsync(manual: true);
+
+    /// <summary>Ao trocar de canal, a oferta antiga deixa de valer: some o texto e o atalho de instalação.</summary>
+    private void InvalidateUpdateOffer()
+    {
+        _updates.SetChannel(_settings.BetaUpdates);
+        _ctx.AvailableUpdate = null;
+        TxtSideVersion.Text = $"v{AppUpdater.Current}";
+        UiStyle.SetTone(TxtSideVersion, null);
+    }
 
     // ---------------- Bandeja, Toast e Ciclo de Vida ----------------
 

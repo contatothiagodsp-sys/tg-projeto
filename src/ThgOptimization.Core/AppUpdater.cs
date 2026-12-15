@@ -70,6 +70,61 @@ public static partial class AppUpdater
         return Pick(stable, test, Current);
     }
 
+    /// <summary>Oferta de atualização associada ao canal consultado e à geração que a produziu.</summary>
+    public sealed record UpdateOffer(UpdateInfo Info, bool Beta, int Generation);
+
+    /// <summary>Resultado de uma consulta: <see cref="Superseded"/> quando a resposta perdeu a validade antes de chegar.</summary>
+    public readonly record struct UpdateCheckResult(bool Superseded, UpdateOffer? Offer);
+
+    /// <summary>
+    /// Guarda a oferta de atualização amarrada ao canal e à geração da consulta: trocar de canal invalida a oferta,
+    /// resposta atrasada de outra geração é descartada e só a oferta do canal atual pode ser reapresentada.
+    /// </summary>
+    public sealed class UpdateCheckSession
+    {
+        private readonly Func<bool, CancellationToken, Task<UpdateInfo?>> _check;
+        private int _generation;
+        private bool _beta;
+        private UpdateOffer? _offer;
+
+        public UpdateCheckSession(Func<bool, CancellationToken, Task<UpdateInfo?>> check) => _check = check;
+
+        public UpdateOffer? Offer => _offer;
+
+        /// <summary>Troca o canal e descarta a oferta anterior.</summary>
+        public void SetChannel(bool beta)
+        {
+            if (_beta == beta) return;
+            _beta = beta;
+            Invalidate();
+        }
+
+        /// <summary>Descarta a oferta e toma por superadas as consultas em andamento.</summary>
+        public void Invalidate()
+        {
+            _generation++;
+            _offer = null;
+        }
+
+        /// <summary>Oferta guardada, somente se for do canal pedido e da geração atual.</summary>
+        public UpdateOffer? CompatibleOffer(bool beta) =>
+            _offer is { } offer && offer.Beta == beta && beta == _beta && offer.Generation == _generation ? offer : null;
+
+        /// <summary>
+        /// Consulta o canal atual. Se o canal trocar ou outra consulta começar antes da resposta, devolve
+        /// <see cref="UpdateCheckResult.Superseded"/> sem guardar a oferta antiga.
+        /// </summary>
+        public async Task<UpdateCheckResult> RefreshAsync(CancellationToken ct = default)
+        {
+            int generation = ++_generation;
+            bool beta = _beta;
+            var info = await _check(beta, ct);
+            if (generation != _generation || beta != _beta) return new UpdateCheckResult(true, null);
+            _offer = info == null ? null : new UpdateOffer(info, beta, generation);
+            return new UpdateCheckResult(false, _offer);
+        }
+    }
+
     /// <summary>A maior versão acima da atual entre a estável e a beta, ou null.</summary>
     internal static UpdateInfo? Pick(UpdateInfo? stable, UpdateInfo? beta, Version current)
     {

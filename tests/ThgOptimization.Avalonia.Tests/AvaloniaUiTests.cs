@@ -1487,4 +1487,88 @@ public sealed class AvaloniaUiTests
             win.ExitApp();
         }
     }
+
+    private static UpdateInfo L026Info(int major, int minor, int build) =>
+        new(new Version(major, minor, build), "https://github.com/x/y/tHgOptimization-Setup.exe", new string('a', 64), 100, "");
+
+    private static MainWindow L026Window(AppSettings settings, SensorMonitor monitor, Func<bool, CancellationToken, Task<UpdateInfo?>> check)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(check);
+        services.AddSingleton<Func<string, string, string, string?, Task<bool>>>(_ => (_, _, _, _) => Task.FromResult(false));
+        services.AddSingleton<Func<string, string, Task>>(_ => (_, _) => Task.CompletedTask);
+        return new MainWindow(settings, monitor, null, services.BuildServiceProvider());
+    }
+
+    [AvaloniaFact]
+    public async Task L026_trocar_de_canal_invalida_a_oferta_e_so_a_estavel_e_ofertada()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { BetaUpdates = true, AutoCheckUpdates = false };
+        var stable = L026Info(9, 1, 0);
+        var beta = L026Info(9, 9, 0);
+        var pedidos = new List<bool>();
+        var win = L026Window(settings, monitor, (isBeta, _) =>
+        {
+            pedidos.Add(isBeta);
+            return Task.FromResult<UpdateInfo?>(isBeta ? beta : stable);
+        });
+        try
+        {
+            await win.CheckUpdateAsync(manual: false);
+            Assert.Equal(beta.Version, win.SessionContext.AvailableUpdate?.Version);
+            Assert.Contains(beta.Version.ToString(), win.FindControl<TextBlock>("TxtSideVersion")!.Text);
+
+            settings.BetaUpdates = false;
+            win.SessionContext.UpdateChannelChanged();
+            Assert.Null(win.SessionContext.AvailableUpdate);
+            Assert.Equal($"v{AppUpdater.Current}", win.FindControl<TextBlock>("TxtSideVersion")!.Text);
+
+            await win.CheckUpdateAsync(manual: false);
+            Assert.Equal(stable.Version, win.SessionContext.AvailableUpdate?.Version);
+            Assert.Contains(stable.Version.ToString(), win.FindControl<TextBlock>("TxtSideVersion")!.Text);
+            Assert.Equal(new[] { true, false }, pedidos);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task L026_resposta_atrasada_do_canal_antigo_e_ignorada()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { BetaUpdates = true, AutoCheckUpdates = false };
+        var stable = L026Info(9, 1, 0);
+        var beta = L026Info(9, 9, 0);
+        var pendente = new TaskCompletionSource<UpdateInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pedidos = new List<bool>();
+        var win = L026Window(settings, monitor, (isBeta, _) =>
+        {
+            pedidos.Add(isBeta);
+            return isBeta ? pendente.Task : Task.FromResult<UpdateInfo?>(stable);
+        });
+        try
+        {
+            var consulta = win.CheckUpdateAsync(manual: false);
+            Assert.Equal(new[] { true }, pedidos);
+
+            settings.BetaUpdates = false;
+            win.SessionContext.UpdateChannelChanged();
+            pendente.SetResult(beta);
+            await consulta;
+
+            Assert.Null(win.SessionContext.AvailableUpdate);
+            Assert.Equal($"v{AppUpdater.Current}", win.FindControl<TextBlock>("TxtSideVersion")!.Text);
+
+            await win.CheckUpdateAsync(manual: false);
+            Assert.Equal(stable.Version, win.SessionContext.AvailableUpdate?.Version);
+            Assert.Equal(new[] { true, false }, pedidos);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
 }

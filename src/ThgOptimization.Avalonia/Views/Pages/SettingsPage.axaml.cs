@@ -55,6 +55,7 @@ public partial class SettingsPage : UserControl, ILazyPage
         ReadOptions: () => ctx.Settings.Read(x => new SettingsOptions(x.CloseToTray, x.AutoCheckUpdates, x.BetaUpdates, x.AlertsEnabled)),
         SaveOptions: o =>
         {
+            bool betaChanged = ctx.Settings.Read(x => x.BetaUpdates) != o.BetaUpdates;
             ctx.Settings.Mutate(() =>
             {
                 ctx.Settings.CloseToTray = o.CloseToTray;
@@ -63,6 +64,7 @@ public partial class SettingsPage : UserControl, ILazyPage
                 ctx.Settings.AlertsEnabled = o.AlertsEnabled;
             });
             ctx.Settings.Save();
+            if (betaChanged) ctx.UpdateChannelChanged();
         },
         ReadThemeMode: () => ThemeManager.Mode,
         ApplyAndSaveTheme: mode =>
