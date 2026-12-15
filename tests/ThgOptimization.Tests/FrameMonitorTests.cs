@@ -1,3 +1,5 @@
+using Microsoft.Diagnostics.Tracing;
+
 namespace ThgOptimization.Tests;
 
 public class PresentRingTests
@@ -264,6 +266,120 @@ public class FrameMonitorPathTests
         m.Stop();
         m.Dispose();
         m.Dispose();
+    }
+}
+
+public class EtwSessionOwnershipTests
+{
+    private const string FramesSession = "tHgOptimization-Frames";
+
+    [Fact]
+    public void Saida_do_worker_nao_para_a_sessao_da_interface_e_o_dono_encerra_a_propria_uma_vez()
+    {
+        var kernel = new FakeEtwController();
+        var ui = new EtwSessionOwner(kernel);
+        var worker = new EtwSessionOwner(kernel);
+        using var monitor = new FrameMonitor(ui);
+
+        monitor.Start();
+        var session = kernel.Active(FramesSession);
+        Assert.NotNull(session);
+
+        worker.EmergencyStopSessions();
+        Assert.Equal(0, session!.StopCount);
+        Assert.Equal(1, kernel.ActiveCount);
+        Assert.Same(session, kernel.Active(FramesSession));
+
+        ui.EmergencyStopSessions();
+        Assert.Equal(1, session.StopCount);
+        monitor.Dispose();
+        Assert.Equal(1, session.StopCount);
+    }
+
+    [Fact]
+    public void Encerramento_normal_da_propria_sessao_conta_uma_vez_e_emergencia_depois_nao_repete()
+    {
+        var kernel = new FakeEtwController();
+        var ui = new EtwSessionOwner(kernel);
+        using var monitor = new FrameMonitor(ui);
+
+        monitor.Start();
+        var session = kernel.Active(FramesSession);
+        Assert.NotNull(session);
+
+        monitor.Stop();
+        Assert.Equal(1, session!.StopCount);
+
+        ui.EmergencyStopSessions();
+        Assert.Equal(1, session.StopCount);
+        Assert.Equal(0, kernel.ActiveCount);
+    }
+
+    private sealed class FakeEtwController : IEtwSessionController
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, FakeEtwSession> _active = new();
+
+        public int ActiveCount { get { lock (_gate) return _active.Count; } }
+
+        public IFrameEtwSession Create(string sessionName, int? bufferSizeMB = null)
+        {
+            lock (_gate)
+            {
+                var session = new FakeEtwSession(this, sessionName);
+                _active[sessionName] = session;
+                return session;
+            }
+        }
+
+        public FakeEtwSession? Active(string sessionName)
+        {
+            lock (_gate)
+            {
+                _active.TryGetValue(sessionName, out var session);
+                return session;
+            }
+        }
+
+        public void Remove(FakeEtwSession session)
+        {
+            lock (_gate)
+                if (_active.TryGetValue(session.Name, out var current) && ReferenceEquals(current, session))
+                    _active.Remove(session.Name);
+        }
+    }
+
+    private sealed class FakeEtwSession : IFrameEtwSession
+    {
+        private readonly FakeEtwController _controller;
+        private readonly ManualResetEventSlim _done = new(false);
+        private int _stopped;
+        private int _stops;
+
+        public FakeEtwSession(FakeEtwController controller, string name)
+        {
+            _controller = controller;
+            Name = name;
+        }
+
+        public string Name { get; }
+        public int StopCount => Volatile.Read(ref _stops);
+        public TraceEventSource? RawSource => null;
+        public long EventsLost => 0;
+        public void EnableProvider(Guid provider, TraceEventLevel level, ulong keywords) { }
+        public void Subscribe(Action<TraceEvent> handler) { }
+        public void Process() => _done.Wait();
+        public void StopProcessing() => _done.Set();
+        public void Stop()
+        {
+            if (Interlocked.Exchange(ref _stopped, 1) == 0) Interlocked.Increment(ref _stops);
+            _done.Set();
+        }
+        public void Dispose()
+        {
+            Stop();
+            _controller.Remove(this);
+        }
     }
 }
 

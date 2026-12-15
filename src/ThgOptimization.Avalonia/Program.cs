@@ -66,11 +66,41 @@ internal static class Program
             Console.Out,
             Console.Error);
 
+    internal static bool IsAuxiliaryWorker(string[] args) =>
+        Core.Diagnostics.SelfTestCommand.Matches(args) ||
+        (args.Length > 0 && args[0] == Core.Benchmark.GpuWorkerRequest.Flag) ||
+        args.Contains("--ddu-worker");
+
+    private static void RegisterWorkerCrashHandlers()
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
+            CrashReporter.Log(ev.ExceptionObject as Exception, "processo");
+        TaskScheduler.UnobservedTaskException += (_, ev) =>
+        {
+            CrashReporter.Log(ev.Exception, "tarefa");
+            ev.SetObserved();
+        };
+    }
+
     public static int Main(string[] args)
     {
         ProcessHardening.Apply();
         LaunchArgs = args;
         StartupLog.Mark("Program.Main (Avalonia)");
+
+        // Processos auxiliares (GPU e DDU) saem antes dos finalizadores exclusivos do aplicativo.
+        if (IsAuxiliaryWorker(args))
+        {
+            RegisterWorkerCrashHandlers();
+            if (Core.Diagnostics.SelfTestCommand.Matches(args))
+                return RunSelfTestCommand(args);
+            if (args.Contains("--ddu-worker"))
+            {
+                if (!ProtectedFolderReady(out _)) return 0;
+                return DduCleaner.WorkerMain(args.Contains("--finish"));
+            }
+            return RunBenchWorker(args);
+        }
 
         AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
         {
@@ -92,19 +122,6 @@ internal static class Program
             CrashReporter.Log(ev.Exception, "tarefa");
             ev.SetObserved();
         };
-
-        // Processo da GPU (stress e cena de jogo): sem janela do app, sem instância única. Uma queda do driver derruba só ele.
-        if (args.Length > 0 && args[0] == Core.Benchmark.GpuWorkerRequest.Flag)
-            return RunBenchWorker(args);
-
-        if (args.Contains("--ddu-worker"))
-        {
-            if (!ProtectedFolderReady(out _)) return 0;
-            return DduCleaner.WorkerMain(args.Contains("--finish"));
-        }
-
-        if (Core.Diagnostics.SelfTestCommand.Matches(args))
-            return RunSelfTestCommand(args);
 
         int at = Array.IndexOf(args, "--after");
         if (at >= 0 && at + 1 < args.Length && int.TryParse(args[at + 1], out int pid))

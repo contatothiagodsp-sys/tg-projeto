@@ -1,6 +1,5 @@
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Parsers;
-using Microsoft.Diagnostics.Tracing.Session;
 using ThgOptimization.Infrastructure;
 
 namespace ThgOptimization;
@@ -154,24 +153,24 @@ public sealed class EtwPresentationModeMonitor : IPresentationModeMonitor
 
     public async Task<PresentationReport> SampleAsync(int pid, TimeSpan duration, CancellationToken cancel = default)
     {
-        TraceEventSession? session = null;
+        IFrameEtwSession? session = null;
         Task? pump = null;
         try
         {
             var counter = new Counter(pid);
-            session = new TraceEventSession(SessionName, TraceEventSessionOptions.Create) { StopOnDispose = true };
+            session = EtwSessionOwner.Current.Start(SessionName);
             session.EnableProvider(Dxgi, TraceEventLevel.Informational, PresentKeywords);
             session.EnableProvider(D3D9, TraceEventLevel.Informational, PresentKeywords);
             session.EnableProvider(DxgKrnl, TraceEventLevel.Informational, DxgKrnlKeywords);
             session.EnableProvider(Win32k, TraceEventLevel.Informational, Win32kKeywords);
             session.EnableProvider(DwmCore, TraceEventLevel.Informational, DwmKeywords);
-            var parser = new RegisteredTraceEventParser(session.Source);
+            var parser = new RegisteredTraceEventParser(session.RawSource!);
             parser.All += counter.OnEvent;
             var active = session;
             // Parar a sessão antes de o processamento começar faz Process lançar: a amostra já terminou, então só registra.
             pump = Task.Factory.StartNew(() =>
             {
-                try { active.Source.Process(); }
+                try { active.Process(); }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ObjectDisposedException or System.Runtime.InteropServices.COMException) { AppLog.Error("apresentação", ex); }
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             await Task.Delay(duration, cancel).ConfigureAwait(false);
@@ -188,7 +187,7 @@ public sealed class EtwPresentationModeMonitor : IPresentationModeMonitor
             if (session != null)
             {
                 // Source só existe numa sessão que chegou a abrir: Dispose precisa rodar mesmo se StopProcessing lançar.
-                try { if (pump != null) session.Source.StopProcessing(); }
+                try { if (pump != null) session.StopProcessing(); }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException) { AppLog.Error("apresentação", ex); }
                 finally
                 {

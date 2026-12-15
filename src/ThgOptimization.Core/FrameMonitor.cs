@@ -158,8 +158,9 @@ public sealed class FrameMonitor : IDisposable
     private readonly object _captureGate = new();
     private readonly ConcurrentDictionary<int, PresentRing> _rings = new();
     private readonly Dictionary<int, (PresentRing Ring, CaptureBuffer Buffer)> _captures = new();
+    private readonly EtwSessionOwner _etw;
     private int _nextCapture;
-    private TraceEventSession? _session;
+    private IFrameEtwSession? _session;
     private Thread? _thread;
     private Timer? _maintenance;
     private volatile string? _error;
@@ -168,6 +169,10 @@ public sealed class FrameMonitor : IDisposable
     // Só a thread do ETW usa: um jogo manda quase todos os eventos, então o mapa quase nunca é consultado.
     private int _lastPid = -1;
     private PresentRing? _lastRing;
+
+    public FrameMonitor() : this(EtwSessionOwner.Current) { }
+
+    internal FrameMonitor(EtwSessionOwner etw) => _etw = etw;
 
     public bool Running => _thread?.IsAlive == true;
     public string? Error => _error;
@@ -182,20 +187,20 @@ public sealed class FrameMonitor : IDisposable
         lock (_lifecycle)
         {
             if (Running) return;
-            TraceEventSession? session = null;
+            IFrameEtwSession? session = null;
             try
             {
                 // Opção Create derruba uma sessão antiga com o mesmo nome (ex.: app fechado à força).
-                session = new TraceEventSession(SessionName, TraceEventSessionOptions.Create) { StopOnDispose = true, BufferSizeMB = 2 };
-                session.EnableProvider(DxgiProvider, TraceEventLevel.Informational, PresentKeywords, null);
-                session.EnableProvider(D3D9Provider, TraceEventLevel.Informational, PresentKeywords, null);
-                session.Source.AllEvents += OnEvent;
+                session = _etw.Start(SessionName, bufferSizeMB: 2);
+                session.EnableProvider(DxgiProvider, TraceEventLevel.Informational, PresentKeywords);
+                session.EnableProvider(D3D9Provider, TraceEventLevel.Informational, PresentKeywords);
+                session.Subscribe(OnEvent);
                 _error = null;
                 _stopping = false;
                 var active = session;
                 _thread = new Thread(() =>
                 {
-                    try { active.Source.Process(); }
+                    try { active.Process(); }
                     catch (Exception ex) { if (!_stopping) { _error = ex.Message; AppLog.Error("frames", ex); } }
                 }) { IsBackground = true, Name = "ETW frames" };
                 _session = session;
@@ -453,7 +458,7 @@ public sealed class FrameMonitor : IDisposable
         _thread = null;
         if (session != null)
         {
-            try { session.Source.StopProcessing(); }
+            try { session.StopProcessing(); }
             catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { AppLog.Error("frames", ex); }
             try { session.Dispose(); }
             catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { AppLog.Error("frames", ex); }
@@ -469,21 +474,7 @@ public sealed class FrameMonitor : IDisposable
     }
 
     /// <summary>Encerra eventuais sessões ETW órfãs no kernel ao fechar com erro ou queda inesperada.</summary>
-    public static void EmergencyStopSessions()
-    {
-        foreach (string name in new[] { SessionName, "tHgOptimization-Presentation" })
-        {
-            try
-            {
-                using var active = TraceEventSession.GetActiveSession(name);
-                active?.Stop(noThrow: true);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Debug("frames", ex);
-            }
-        }
-    }
+    public static void EmergencyStopSessions() => EtwSessionOwner.Current.EmergencyStopSessions();
 
     public void Dispose()
     {
@@ -492,4 +483,120 @@ public sealed class FrameMonitor : IDisposable
 
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+}
+
+internal interface IFrameEtwSession : IDisposable
+{
+    TraceEventSource? RawSource { get; }
+    long EventsLost { get; }
+    void EnableProvider(Guid provider, TraceEventLevel level, ulong keywords);
+    void Subscribe(Action<TraceEvent> handler);
+    void Process();
+    void StopProcessing();
+    void Stop();
+}
+
+internal interface IEtwSessionController
+{
+    IFrameEtwSession Create(string sessionName, int? bufferSizeMB = null);
+}
+
+internal sealed class TraceEventFrameSession : IFrameEtwSession
+{
+    private readonly TraceEventSession _session;
+
+    public TraceEventFrameSession(string sessionName, int? bufferSizeMB)
+    {
+        _session = new TraceEventSession(sessionName, TraceEventSessionOptions.Create) { StopOnDispose = true };
+        if (bufferSizeMB is int mb) _session.BufferSizeMB = mb;
+    }
+
+    public TraceEventSource? RawSource => _session.Source;
+    public long EventsLost { get { try { return _session.EventsLost; } catch (ObjectDisposedException) { return 0; } } }
+    public void EnableProvider(Guid provider, TraceEventLevel level, ulong keywords) => _session.EnableProvider(provider, level, keywords, null);
+    public void Subscribe(Action<TraceEvent> handler) => _session.Source.AllEvents += handler;
+    public void Process() => _session.Source.Process();
+    public void StopProcessing() => _session.Source.StopProcessing();
+    public void Stop() => _session.Stop(noThrow: true);
+    public void Dispose() => _session.Dispose();
+}
+
+internal sealed class TraceEventSessionController : IEtwSessionController
+{
+    public IFrameEtwSession Create(string sessionName, int? bufferSizeMB = null) => new TraceEventFrameSession(sessionName, bufferSizeMB);
+}
+
+internal sealed class EtwSessionOwner
+{
+    private readonly object _gate = new();
+    private readonly List<OwnedFrameEtwSession> _owned = new();
+    private readonly IEtwSessionController _controller;
+
+    public EtwSessionOwner(IEtwSessionController controller) => _controller = controller;
+
+    public static EtwSessionOwner Current { get; } = new(new TraceEventSessionController());
+
+    public IFrameEtwSession Start(string sessionName, int? bufferSizeMB = null)
+    {
+        var owned = new OwnedFrameEtwSession(this, _controller.Create(sessionName, bufferSizeMB));
+        lock (_gate) _owned.Add(owned);
+        return owned;
+    }
+
+    internal void Forget(OwnedFrameEtwSession session)
+    {
+        lock (_gate) _owned.Remove(session);
+    }
+
+    public void EmergencyStopSessions()
+    {
+        OwnedFrameEtwSession[] owned;
+        lock (_gate)
+        {
+            if (_owned.Count == 0) return;
+            owned = _owned.ToArray();
+            _owned.Clear();
+        }
+        foreach (var session in owned)
+        {
+            try { session.EmergencyStop(); }
+            catch (Exception ex) { AppLog.Debug("frames", ex); }
+        }
+    }
+
+    internal sealed class OwnedFrameEtwSession : IFrameEtwSession
+    {
+        private readonly EtwSessionOwner _owner;
+        private readonly IFrameEtwSession _inner;
+        private int _closed;
+
+        public OwnedFrameEtwSession(EtwSessionOwner owner, IFrameEtwSession inner)
+        {
+            _owner = owner;
+            _inner = inner;
+        }
+
+        public TraceEventSource? RawSource => _inner.RawSource;
+        public long EventsLost => _inner.EventsLost;
+        public void EnableProvider(Guid provider, TraceEventLevel level, ulong keywords) => _inner.EnableProvider(provider, level, keywords);
+        public void Subscribe(Action<TraceEvent> handler) => _inner.Subscribe(handler);
+        public void Process() => _inner.Process();
+        public void StopProcessing() { if (Volatile.Read(ref _closed) == 0) _inner.StopProcessing(); }
+        public void Stop() { if (Volatile.Read(ref _closed) == 0) _inner.Stop(); }
+
+        public void Dispose()
+        {
+            _owner.Forget(this);
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            _inner.Dispose();
+        }
+
+        internal void EmergencyStop()
+        {
+            _owner.Forget(this);
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            try { _inner.Stop(); }
+            finally { _inner.Dispose(); }
+        }
+    }
 }
