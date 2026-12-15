@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
@@ -213,6 +214,7 @@ public partial class MainWindow : Window
             {
                 IconWinMax.Data = max ? RestoreIconGeometry : MaxIconGeometry;
                 ToolTip.SetTip(BtnWinMax, max ? "Restaurar tamanho" : "Maximizar");
+                AutomationProperties.SetName(BtnWinMax, max ? "Restaurar tamanho" : "Maximizar");
             }
         }
     }

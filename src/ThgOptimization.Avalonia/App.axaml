@@ -32,6 +32,7 @@
         <SolidColorBrush x:Key="AccentSoft" Color="#0A2A33" />
         <SolidColorBrush x:Key="OnAccent" Color="#0A0E14" />
         <SolidColorBrush x:Key="Good" Color="#00FF88" />
+        <SolidColorBrush x:Key="GoodText" Color="#00FF88" />
         <SolidColorBrush x:Key="GoodSoft" Color="#06291C" />
         <SolidColorBrush x:Key="Warn" Color="#FFB020" />
         <SolidColorBrush x:Key="WarnSoft" Color="#2E2210" />
@@ -104,7 +105,7 @@
         <Style Selector="Button.TopBoostPill.Active">
             <Setter Property="Background" Value="{DynamicResource GoodSoft}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Good}" />
-            <Setter Property="Foreground" Value="{DynamicResource Good}" />
+            <Setter Property="Foreground" Value="{DynamicResource GoodText}" />
         </Style>
 
         <Style Selector="TextBlock.PageTitle">
@@ -304,7 +305,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Fg}" />
         </Style>
         <Style Selector="TextBlock.ToneText.Ok">
-            <Setter Property="Foreground" Value="{DynamicResource Good}" />
+            <Setter Property="Foreground" Value="{DynamicResource GoodText}" />
         </Style>
         <Style Selector="TextBlock.ToneText.Warn">
             <Setter Property="Foreground" Value="{DynamicResource Warn}" />

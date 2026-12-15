@@ -134,13 +134,13 @@
                         </Button>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                            <Button x:Name="BtnWinMin" Classes="WinCtrl" ToolTip.Tip="Minimizar" Click="BtnWinMin_Click">
+                            <Button x:Name="BtnWinMin" Classes="WinCtrl" ToolTip.Tip="Minimizar" AutomationProperties.Name="Minimizar" Click="BtnWinMin_Click">
                                 <PathIcon Data="M 0,4.5 H 10 V 5.5 H 0 Z" Width="10" Height="10" />
                             </Button>
-                            <Button x:Name="BtnWinMax" Classes="WinCtrl" ToolTip.Tip="Maximizar" Click="BtnWinMax_Click">
+                            <Button x:Name="BtnWinMax" Classes="WinCtrl" ToolTip.Tip="Maximizar" AutomationProperties.Name="Maximizar" Click="BtnWinMax_Click">
                                 <PathIcon x:Name="IconWinMax" Data="M 0,0 H 10 V 10 H 0 V 0 Z M 1,1 V 9 H 9 V 1 H 1 Z" Width="10" Height="10" />
                             </Button>
-                            <Button x:Name="BtnWinClose" Classes="WinClose" ToolTip.Tip="Fechar" Click="BtnWinClose_Click">
+                            <Button x:Name="BtnWinClose" Classes="WinClose" ToolTip.Tip="Fechar" AutomationProperties.Name="Fechar" Click="BtnWinClose_Click">
                                 <PathIcon Data="M 0.8,0 L 5,4.2 L 9.2,0 L 10,0.8 L 5.8,5 L 10,9.2 L 9.2,10 L 5,5.8 L 0.8,10 L 0,9.2 L 4.2,5 L 0,0.8 Z" Width="10" Height="10" />
                             </Button>
                         </StackPanel>

@@ -931,6 +931,94 @@ public sealed class AvaloniaUiTests
         }
     }
 
+    private static double ContrastRatio(Color a, Color b)
+    {
+        static double Channel(byte value)
+        {
+            double c = value / 255.0;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        static double Luminance(Color c) => 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+        double l1 = Luminance(a), l2 = Luminance(b);
+        return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(ThemeManager.Light)]
+    [InlineData(ThemeManager.Dark)]
+    [InlineData(ThemeManager.Obsidian)]
+    public void L031_texto_verde_mantem_contraste_minimo_de_4_5_por_1(string mode)
+    {
+        ThemeManager.SetMode(mode);
+        try
+        {
+            var pillText = new TextBlock { Text = "ATIVO", Classes = { "ToneText", "Ok" }, FontSize = 11.5 };
+            var pill = new Border { Child = pillText, Classes = { "Pill", "Ok" } };
+            var cardText = new TextBlock { Text = "OK", Classes = { "ToneText", "Ok" }, FontSize = 12 };
+            var card = new Border { Child = cardText, Classes = { "Card" } };
+            var activeButton = new Button { Content = "GAME BOOST ATIVO", Classes = { "TopBoostPill", "Active" } };
+            var panel = new StackPanel { Children = { pill, card, activeButton } };
+            var win = new Window { Width = 400, Height = 240, Content = panel };
+            win.Show();
+            try
+            {
+                win.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                var pillFg = Assert.IsType<SolidColorBrush>(pillText.Foreground).Color;
+                var pillBg = Assert.IsType<SolidColorBrush>(pill.Background).Color;
+                double pillRatio = ContrastRatio(pillFg, pillBg);
+                Assert.True(pillRatio >= 4.5, $"{mode}: ToneText.Ok sobre Pill.Ok = {pillRatio:0.00}:1");
+
+                var cardFg = Assert.IsType<SolidColorBrush>(cardText.Foreground).Color;
+                var cardBg = Assert.IsType<SolidColorBrush>(card.Background).Color;
+                double cardRatio = ContrastRatio(cardFg, cardBg);
+                Assert.True(cardRatio >= 4.5, $"{mode}: ToneText.Ok sobre Card = {cardRatio:0.00}:1");
+
+                var buttonFg = Assert.IsType<SolidColorBrush>(activeButton.Foreground).Color;
+                double buttonRatio = ContrastRatio(buttonFg, pillBg);
+                Assert.True(buttonRatio >= 4.5, $"{mode}: TopBoostPill.Active = {buttonRatio:0.00}:1");
+            }
+            finally
+            {
+                win.Close();
+            }
+        }
+        finally
+        {
+            ThemeManager.SetMode(ThemeManager.Dark);
+        }
+    }
+
+    [AvaloniaFact]
+    public void L031_botoes_de_icone_da_janela_tem_nome_de_automacao_e_restaurar()
+    {
+        using var monitor = new SensorMonitor();
+        var win = new MainWindow(new AppSettings(), monitor, null);
+        win.Show();
+        try
+        {
+            var min = win.FindControl<Button>("BtnWinMin")!;
+            var max = win.FindControl<Button>("BtnWinMax")!;
+            var close = win.FindControl<Button>("BtnWinClose")!;
+            Assert.Equal("Minimizar", AutomationProperties.GetName(min));
+            Assert.Equal("Maximizar", AutomationProperties.GetName(max));
+            Assert.Equal("Fechar", AutomationProperties.GetName(close));
+
+            win.WindowState = WindowState.Maximized;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Restaurar tamanho", AutomationProperties.GetName(max));
+
+            win.WindowState = WindowState.Normal;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Maximizar", AutomationProperties.GetName(max));
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
     [AvaloniaFact]
     public void DduRunWindow_constructs_safely_in_isolated_mode()
     {
