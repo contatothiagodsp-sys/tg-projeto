@@ -66,12 +66,7 @@ jobs:
         if: ${{ always() }}
         shell: pwsh
         run: |
-          $trx = Get-ChildItem TestResults -Recurse -Filter *.trx -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $trx) { Write-Host "Sem resultado de testes."; exit 0 }
-          [xml]$x = Get-Content $trx.FullName
-          $c = $x.TestRun.ResultSummary.Counters
-          Write-Host "TESTES total=$($c.total) executados=$($c.executed) aprovados=$($c.passed) reprovados=$($c.failed) ignorados=$([int]$c.total - [int]$c.executed)"
-          foreach ($t in @($x.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -ne 'Passed' })) { Write-Host "NAO-APROVADO [$($t.outcome)] $($t.testName)" }
+          & .github/scripts/resumo-testes.ps1 -PastaResultados TestResults -Esperados "testes.trx,avaliacao-ui.trx"
 
       - name: Publicar (Avalonia 11 arquivo único portátil)
         run: dotnet publish src/ThgOptimization.Avalonia/ThgOptimization.Avalonia.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist -nologo

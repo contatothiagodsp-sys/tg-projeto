@@ -136,14 +136,7 @@ jobs:
         if: ${{ always() }}
         shell: pwsh
         run: |
-          $trxs = @(Get-ChildItem TestResults -Recurse -Filter *.trx -ErrorAction SilentlyContinue)
-          if ($trxs.Count -eq 0) { Write-Host "Sem resultado de testes."; exit 0 }
-          foreach ($trx in $trxs) {
-            [xml]$x = Get-Content $trx.FullName
-            $c = $x.TestRun.ResultSummary.Counters
-            Write-Host "TESTES [$($trx.Name)] total=$($c.total) executados=$($c.executed) aprovados=$($c.passed) reprovados=$($c.failed) ignorados=$([int]$c.total - [int]$c.executed)"
-            foreach ($t in @($x.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -ne 'Passed' })) { Write-Host "NAO-APROVADO [$($trx.Name) / $($t.outcome)] $($t.testName)" }
-          }
+          & .github/scripts/resumo-testes.ps1 -PastaResultados TestResults -Esperados "testes.trx,avaliacao-ui.trx"
 
       # O log só abre com login; as anotações saem também pela API pública. O GitHub mostra no máximo 10 por passo.
       - name: Apontar os testes que falharam
