@@ -36,6 +36,9 @@ public class SettingsViewModelTests
         public bool StartWithWindows;
         public readonly List<bool> StartWithWindowsSet = new();
         public Func<bool, StartWithWindowsResult> SetStartWithWindows = enabled => StartWithWindowsResult.Success(enabled);
+        public bool AgentWithWindows = true;
+        public readonly List<bool> AgentWithWindowsSet = new();
+        public Func<bool, AgentWithWindowsResult> SetAgentWithWindows = enabled => AgentWithWindowsResult.Success(enabled);
 
         public SettingsViewModel Vm(string? version = "3.1.3") => new(new SettingsServices(
             () => Options,
@@ -66,6 +69,14 @@ public class SettingsViewModelTests
                 StartWithWindowsSet.Add(enabled);
                 var r = SetStartWithWindows(enabled);
                 StartWithWindows = r.Enabled;
+                return r;
+            },
+            () => AgentWithWindows,
+            enabled =>
+            {
+                AgentWithWindowsSet.Add(enabled);
+                var r = SetAgentWithWindows(enabled);
+                AgentWithWindows = r.Enabled;
                 return r;
             }),
             version);
@@ -355,6 +366,43 @@ public class SettingsViewModelTests
         Assert.True(vm.HasStartWithWindowsMessage);
         Assert.Contains("permissão", vm.StartWithWindowsMessage);
         Assert.Contains("schtasks /Delete /TN \"tHg Optimization\" /F", vm.StartWithWindowsMessage);
+    }
+
+    [Fact]
+    public void Iniciar_o_agente_com_o_Windows_le_o_estado_real_e_altera()
+    {
+        var f = new Fake { AgentWithWindows = true };
+        var vm = f.Vm();
+        vm.LoadOptions();
+        Assert.True(vm.AgentWithWindows);
+        Assert.False(vm.HasAgentWithWindowsMessage);
+
+        vm.AgentWithWindows = false;
+
+        Assert.Equal(new[] { false }, f.AgentWithWindowsSet);
+        Assert.False(vm.AgentWithWindows);
+        Assert.False(vm.HasAgentWithWindowsMessage);
+    }
+
+    [Fact]
+    public void Iniciar_o_agente_com_o_Windows_mostra_mensagem_quando_o_windows_recusa()
+    {
+        var f = new Fake
+        {
+            AgentWithWindows = true,
+            SetAgentWithWindows = _ => AgentWithWindowsResult.Failure(true,
+                "Não foi possível alterar a opção \"Iniciar o agente com o Windows\": a janela de permissão do administrador (UAC) foi cancelada."),
+        };
+        var vm = f.Vm();
+        vm.LoadOptions();
+
+        vm.AgentWithWindows = false;
+
+        Assert.Equal(new[] { false }, f.AgentWithWindowsSet);
+        Assert.True(vm.AgentWithWindows);
+        Assert.True(vm.HasAgentWithWindowsMessage);
+        Assert.Contains("Não foi possível alterar", vm.AgentWithWindowsMessage);
+        Assert.Contains("UAC", vm.AgentWithWindowsMessage);
     }
 
     [Fact]

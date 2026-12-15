@@ -108,7 +108,9 @@ public partial class SettingsPage : UserControl, ILazyPage
             var result = StartWithWindows.SetEnabled(ctx.StartWithWindowsBackend, enabled, ctx.AppExePath);
             ctx.StartWithWindowsChanged?.Invoke(result.Enabled);
             return result;
-        });
+        },
+        ReadAgentWithWindows: () => AgentWithWindows.IsEnabled(ctx.AgentWithWindowsBackend),
+        SetAgentWithWindows: enabled => AgentWithWindows.SetEnabled(ctx.AgentWithWindowsBackend, enabled));
 
     public void OnActivated() => Settings?.LoadAll(includeHotkeys: _capturing == null);
 

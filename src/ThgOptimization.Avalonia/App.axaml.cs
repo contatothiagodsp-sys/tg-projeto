@@ -109,6 +109,12 @@ public partial class App : Application
             var exit = new NativeMenuItem("Sair do tHg");
             exit.Click += (_, _) => main.ExitApp();
 
+            var stopAgent = new NativeMenuItem("Sair e parar o agente")
+            {
+                IsVisible = main.IsAgentActive,
+            };
+            stopAgent.Click += (_, _) => _ = main.ExitAndStopAgentAsync();
+
             // O atalho aparece ao lado do nome enquanto estiver registrado.
             main.AttachTrayItem(HotkeyAction.ShowWindow, open, "Abrir tHg Optimization");
             main.AttachTrayItem(HotkeyAction.Overlay, overlay, "Overlay de FPS");
@@ -151,6 +157,8 @@ public partial class App : Application
             menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(update);
             menu.Items.Add(exit);
+            menu.Items.Add(stopAgent);
+            menu.NeedsUpdate += (_, _) => stopAgent.IsVisible = main.IsAgentActive;
 
             var tray = new TrayIcon
             {

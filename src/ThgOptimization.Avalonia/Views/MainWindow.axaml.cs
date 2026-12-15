@@ -88,7 +88,7 @@ public partial class MainWindow : Window
         : this(settings, monitor, desktop, services, null) { }
 
     public MainWindow(AppSettings settings, SensorMonitor monitor, IClassicDesktopStyleApplicationLifetime? desktop, IServiceProvider? services,
-        IStartWithWindowsBackend? startWithWindows)
+        IStartWithWindowsBackend? startWithWindows, Func<bool>? agentActive = null, Func<Task<bool>>? stopAgent = null)
     {
         _settings = settings;
         _monitor = monitor;
@@ -113,6 +113,8 @@ public partial class MainWindow : Window
             Frames = _frames,
             Rgb = rgb,
             StartWithWindowsBackend = startWithWindows ?? WindowsStartupBackend.Instance,
+            AgentActive = agentActive ?? (() => AgentClient.IsPipePresent()),
+            StopAgentAsync = stopAgent ?? (async () => (await AgentClient.ShutdownAsync(timeoutMs: 1000).ConfigureAwait(false))?.Ok == true),
             AppExePath = Environment.ProcessPath ?? "",
             StartWithWindowsChanged = enabled => { if (_trayStartupItem != null) _trayStartupItem.IsChecked = enabled; },
             ConfirmAsync = confirm ?? ((title, msg, yes, no) => DialogWindow.ConfirmAsync(this, title, msg, yes, no)),
@@ -711,6 +713,15 @@ public partial class MainWindow : Window
         if (_trayStartupItem != null) _trayStartupItem.IsChecked = result.Enabled;
         if (PageHost.Content is SettingsPage sp) sp.OnActivated();
         return result;
+    }
+
+    internal bool IsAgentActive => _ctx.AgentActive();
+
+    internal async Task ExitAndStopAgentAsync()
+    {
+        try { await _ctx.StopAgentAsync().ConfigureAwait(true); }
+        catch (Exception ex) { AppLog.Debug("agente", ex); }
+        ExitApp();
     }
 
     private readonly BackgroundAlerts _alerts = new();

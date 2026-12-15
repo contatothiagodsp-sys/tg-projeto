@@ -120,6 +120,16 @@
                     <TextBlock x:Name="TxtVault" Text="{Binding VaultText}" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtMem" Text="{Binding MemoryText}" Classes="Muted" TextWrapping="Wrap" />
                     <TextBlock x:Name="TxtAgent" Text="{Binding AgentText}" Classes="Muted" TextWrapping="Wrap" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" Margin="0,0,12,0">
+                            <TextBlock x:Name="ChkAgentWithWindowsLabel" Text="Iniciar o agente com o Windows" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TxtAgentWithWindowsDescription" TextWrapping="Wrap" Classes="Muted"
+                                       Text="Mantém o ThgAgent ativo desde o logon, sem pedir administrador. Sem ele, com a janela fechada ficam indisponíveis: o overlay pelo atalho global, a limpeza de RAM e a leitura de NVMe sem UAC." />
+                            <TextBlock x:Name="TxtAgentWithWindowsMessage" Text="{Binding AgentWithWindowsMessage}" Classes="Muted ToneText"
+                                       Classes.Warn="{Binding HasAgentWithWindowsMessage}" IsVisible="{Binding HasAgentWithWindowsMessage}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" x:Name="ChkAgentWithWindows" Classes="Compact" IsChecked="{Binding AgentWithWindows}" />
+                    </Grid>
                     <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                         <Button Classes="Subtle" Content="Compactar memória" Margin="0,0,8,8" Command="{Binding TrimHeapCommand}" />
                         <Button Classes="Subtle" Content="Verificar agente" Margin="0,0,8,8" Command="{Binding RefreshAgentStatusCommand}" />

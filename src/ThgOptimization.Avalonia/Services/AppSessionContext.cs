@@ -28,6 +28,13 @@ public sealed class AppSessionContext
     public string AppExePath { get; init; } = Environment.ProcessPath ?? "";
     /// <summary>Avisa a bandeja quando a tela de Configurações muda "Iniciar com o Windows".</summary>
     public Action<bool>? StartWithWindowsChanged { get; init; }
+    /// <summary>Acesso à tarefa agendada do agente para "Iniciar o agente com o Windows"; os testes injetam um falso.</summary>
+    public IAgentWithWindowsBackend AgentWithWindowsBackend { get; init; } = WindowsAgentWithWindowsBackend.Instance;
+    /// <summary>O agente está respondendo? Usado para mostrar "Sair e parar o agente" só quando ele está ativo.</summary>
+    public Func<bool> AgentActive { get; init; } = static () => Infrastructure.AgentClient.IsPipePresent();
+    /// <summary>Pede ao agente que encerre pelo IPC já existente ("shutdown").</summary>
+    public Func<Task<bool>> StopAgentAsync { get; init; } = static async () =>
+        (await Infrastructure.AgentClient.ShutdownAsync(timeoutMs: 1000).ConfigureAwait(false))?.Ok == true;
     public RgbEngine? Rgb { get; set; }
     /// <summary>Curvas de fan: vivem o app inteiro (seguem valendo com a janela na bandeja).</summary>
     public FanService? Fans { get; set; }

@@ -33,7 +33,9 @@ public sealed record SettingsServices(
     Action<HotkeyAction> DisableHotkey,
     Func<HotkeyAction, uint, uint, string?> TryRebindHotkey,
     Func<bool> ReadStartWithWindows,
-    Func<bool, StartWithWindowsResult> SetStartWithWindows);
+    Func<bool, StartWithWindowsResult> SetStartWithWindows,
+    Func<bool> ReadAgentWithWindows,
+    Func<bool, AgentWithWindowsResult> SetAgentWithWindows);
 
 /// <summary>Uma linha da seção de atalhos globais em Configurações.</summary>
 public sealed partial class HotkeyRow : ObservableObject
@@ -85,6 +87,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private bool _diagnosticsRunning;
     private bool _agentRefreshRunning;
     private bool _applyingStartWithWindows;
+    private bool _applyingAgentWithWindows;
 
     public SettingsViewModel(SettingsServices services, string? appVersion = null, SelfTestViewModel? selfTest = null)
     {
@@ -133,6 +136,14 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public bool HasStartWithWindowsMessage => !string.IsNullOrEmpty(StartWithWindowsMessage);
 
+    [ObservableProperty] private bool _agentWithWindows;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAgentWithWindowsMessage))]
+    private string _agentWithWindowsMessage = "";
+
+    public bool HasAgentWithWindowsMessage => !string.IsNullOrEmpty(AgentWithWindowsMessage);
+
     public void LoadOptions()
     {
         var o = _svc.ReadOptions();
@@ -145,6 +156,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             AlertsEnabled = o.AlertsEnabled;
             StartWithWindows = _svc.ReadStartWithWindows();
             StartWithWindowsMessage = "";
+            AgentWithWindows = _svc.ReadAgentWithWindows();
+            AgentWithWindowsMessage = "";
         }
         finally { _loading = false; }
     }
@@ -152,7 +165,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        if (_loading || _applyingStartWithWindows) return;
+        if (_loading) return;
+        if (_applyingStartWithWindows || _applyingAgentWithWindows) return;
         if (e.PropertyName is nameof(CloseToTray) or nameof(AutoCheckUpdates) or nameof(BetaUpdates) or nameof(AlertsEnabled))
         {
             _svc.SaveOptions(new SettingsOptions(CloseToTray, AutoCheckUpdates, BetaUpdates, AlertsEnabled));
@@ -170,6 +184,20 @@ public sealed partial class SettingsViewModel : ObservableObject
                     : result.Message ?? "Não foi possível alterar a opção \"Iniciar com o Windows\".";
             }
             finally { _applyingStartWithWindows = false; }
+            return;
+        }
+        if (e.PropertyName == nameof(AgentWithWindows))
+        {
+            _applyingAgentWithWindows = true;
+            try
+            {
+                var result = _svc.SetAgentWithWindows(AgentWithWindows);
+                AgentWithWindows = result.Enabled;
+                AgentWithWindowsMessage = result.Ok
+                    ? ""
+                    : result.Message ?? "Não foi possível alterar a opção \"Iniciar o agente com o Windows\".";
+            }
+            finally { _applyingAgentWithWindows = false; }
         }
     }
 

@@ -225,12 +225,18 @@ public sealed class AvaloniaUiTests
         AppSettings settings,
         SensorMonitor monitor,
         FrameMonitor frames,
-        IStartWithWindowsBackend? startWithWindows = null) => new()
+        IStartWithWindowsBackend? startWithWindows = null,
+        IAgentWithWindowsBackend? agentWithWindows = null,
+        Func<bool>? agentActive = null,
+        Func<Task<bool>>? stopAgent = null) => new()
     {
         Settings = settings,
         Monitor = monitor,
         Frames = frames,
         StartWithWindowsBackend = startWithWindows ?? new FakeStartWithWindowsBackend(),
+        AgentWithWindowsBackend = agentWithWindows ?? new FakeAgentWithWindowsBackend(),
+        AgentActive = agentActive ?? (() => false),
+        StopAgentAsync = stopAgent ?? (() => Task.FromResult(true)),
         AppExePath = TestAppExe,
         ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
         InfoAsync = (_, _) => Task.CompletedTask,
@@ -988,7 +994,9 @@ public sealed class AvaloniaUiTests
                 startWithWindowsSet.Add(enabled);
                 startWithWindows = enabled;
                 return StartWithWindowsResult.Success(enabled);
-            }),
+            },
+            () => false,
+            enabled => AgentWithWindowsResult.Success(enabled)),
             "3.1.3");
         vm.LoadAll();
         page.DataContext = vm;
@@ -1052,6 +1060,111 @@ public sealed class AvaloniaUiTests
         Assert.Equal("tHg Optimization", backend.WrittenName);
         Assert.Equal($"\"{TestAppExe}\" --tray", backend.Value);
         Assert.False(page.FindControl<TextBlock>("TxtStartWithWindowsMessage")!.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public void SettingsPage_agent_with_windows_reads_real_backend_and_toggles()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var backend = new FakeAgentWithWindowsBackend { Enabled = true };
+        var ctx = CreateContext(new AppSettings(), monitor, frames, agentWithWindows: backend);
+        var page = new SettingsPage(ctx);
+        var chk = page.FindControl<ToggleSwitch>("ChkAgentWithWindows")!;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.True(chk.IsChecked);
+        Assert.Contains("Iniciar o agente com o Windows", page.FindControl<TextBlock>("ChkAgentWithWindowsLabel")!.Text);
+        var description = page.FindControl<TextBlock>("TxtAgentWithWindowsDescription")!.Text!;
+        Assert.Contains("overlay", description);
+        Assert.Contains("RAM", description);
+        Assert.Contains("NVMe", description);
+        Assert.False(page.FindControl<TextBlock>("TxtAgentWithWindowsMessage")!.IsVisible);
+
+        chk.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(new[] { false }, backend.SetCalls);
+        Assert.False(chk.IsChecked);
+        Assert.False(page.FindControl<TextBlock>("TxtAgentWithWindowsMessage")!.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public void SettingsPage_agent_with_windows_shows_message_when_elevation_denied()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var backend = new FakeAgentWithWindowsBackend
+        {
+            Enabled = true,
+            SetThrows = new System.ComponentModel.Win32Exception(1223, "A operação foi cancelada pelo usuário."),
+        };
+        var ctx = CreateContext(new AppSettings(), monitor, frames, agentWithWindows: backend);
+        var page = new SettingsPage(ctx);
+        var chk = page.FindControl<ToggleSwitch>("ChkAgentWithWindows")!;
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(chk.IsChecked);
+
+        chk.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.True(chk.IsChecked);
+        var msg = page.FindControl<TextBlock>("TxtAgentWithWindowsMessage")!;
+        Assert.True(msg.IsVisible);
+        Assert.Contains("Não foi possível alterar", msg.Text);
+        Assert.Contains("UAC", msg.Text);
+    }
+
+    [AvaloniaFact]
+    public void Tray_menu_omits_stop_agent_when_agent_is_inactive_and_shows_it_when_active()
+    {
+        var app = Assert.IsType<App>(Application.Current);
+        using var monitor = new SensorMonitor();
+        var active = false;
+        var win = new MainWindow(new AppSettings(), monitor, null, null, null,
+            agentActive: () => active,
+            stopAgent: () => Task.FromResult(true));
+        try
+        {
+            app.InitTrayIcon(win);
+            var tray = Assert.Single(TrayIcon.GetIcons(app)!);
+            var stop = tray.Menu!.Items.OfType<NativeMenuItem>().Single(i => Equals(i.Header, "Sair e parar o agente"));
+            Assert.False(stop.IsVisible);
+            Assert.Contains(tray.Menu.Items.OfType<NativeMenuItem>(), i => Equals(i.Header, "Sair do tHg"));
+
+            TrayIcon.SetIcons(app, null);
+            active = true;
+            app.InitTrayIcon(win);
+            tray = Assert.Single(TrayIcon.GetIcons(app)!);
+            stop = tray.Menu!.Items.OfType<NativeMenuItem>().Single(i => Equals(i.Header, "Sair e parar o agente"));
+            Assert.True(stop.IsVisible);
+        }
+        finally
+        {
+            TrayIcon.SetIcons(app, null);
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Exit_and_stop_agent_asks_agent_to_shutdown_then_exits()
+    {
+        using var monitor = new SensorMonitor();
+        var stopped = 0;
+        var win = new MainWindow(new AppSettings(), monitor, null, null, null,
+            agentActive: () => true,
+            stopAgent: () => { stopped++; return Task.FromResult(true); });
+        try
+        {
+            await win.ExitAndStopAgentAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, stopped);
+            Assert.True(win.IsExiting);
+        }
+        finally
+        {
+            if (!win.IsExiting) win.ExitApp();
+        }
     }
 
     [AvaloniaFact]
