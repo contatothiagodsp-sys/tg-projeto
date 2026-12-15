@@ -166,7 +166,7 @@ public partial class MainWindow
     private void ToggleWindowVisibility()
     {
         bool shown = IsVisible && WindowState != WindowState.Minimized && IsActive;
-        if (shown && _tray != null) Hide();
+        if (shown && TrayAvailable) Hide();
         else if (shown) WindowState = WindowState.Minimized;
         else ShowFromTray();
     }

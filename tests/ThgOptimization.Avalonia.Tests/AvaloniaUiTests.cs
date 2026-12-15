@@ -792,6 +792,132 @@ public sealed class AvaloniaUiTests
         Dispatcher.UIThread.RunJobs();
         Assert.False(win.IsVisible);
         Assert.False(settings.AutoGameMode);
+        Assert.True(win.IsExiting);
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_close_with_visible_tray_and_CloseToTray_hides_without_exiting()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { CloseToTray = true, AutoGameMode = false, BoostKeepAfterExit = false };
+        var win = new MainWindow(settings, monitor, null);
+        try
+        {
+            win.Show();
+            win.AttachTray(new TrayIcon { IsVisible = true });
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(win.IsVisible);
+            Assert.False(win.IsExiting);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_close_without_tray_minimizes_and_never_hides()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { CloseToTray = true, AutoGameMode = false, BoostKeepAfterExit = false };
+        var win = new MainWindow(settings, monitor, null);
+        try
+        {
+            win.Show();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(win.IsVisible);
+            Assert.Equal(WindowState.Minimized, win.WindowState);
+            Assert.False(win.IsExiting);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_close_with_invisible_tray_minimizes_and_never_hides()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { CloseToTray = true, AutoGameMode = false, BoostKeepAfterExit = false };
+        var win = new MainWindow(settings, monitor, null);
+        try
+        {
+            win.Show();
+            win.AttachTray(new TrayIcon { IsVisible = false });
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(win.IsVisible);
+            Assert.Equal(WindowState.Minimized, win.WindowState);
+            Assert.False(win.IsExiting);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_StartInTray_without_tray_shows_window()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { CloseToTray = true, AutoGameMode = false, BoostKeepAfterExit = false };
+        var win = new MainWindow(settings, monitor, null);
+        try
+        {
+            win.StartInTray();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(win.IsVisible);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_StartInTray_with_visible_tray_hides_window()
+    {
+        using var monitor = new SensorMonitor();
+        var settings = new AppSettings { CloseToTray = true, AutoGameMode = false, BoostKeepAfterExit = false };
+        var win = new MainWindow(settings, monitor, null);
+        try
+        {
+            win.AttachTray(new TrayIcon { IsVisible = true });
+            win.StartInTray();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(win.IsVisible);
+        }
+        finally
+        {
+            win.ExitApp();
+        }
+    }
+
+    [AvaloniaFact]
+    public void App_registers_tray_icon_in_application_tray_icons_collection()
+    {
+        var app = Assert.IsType<App>(Application.Current);
+        using var monitor = new SensorMonitor();
+        var win = new MainWindow(new AppSettings(), monitor, null);
+        try
+        {
+            app.InitTrayIcon(win);
+            var icons = TrayIcon.GetIcons(app);
+            Assert.NotNull(icons);
+            var tray = Assert.Single(icons!);
+            Assert.True(tray.IsVisible);
+            Assert.Equal("tHg Optimization", tray.ToolTipText);
+            Assert.NotNull(tray.Icon);
+            Assert.NotNull(tray.Menu);
+        }
+        finally
+        {
+            TrayIcon.SetIcons(app, null);
+            win.ExitApp();
+        }
     }
 
     [Fact]

@@ -198,6 +198,8 @@ public partial class MainWindow : Window
         }
     }
 
+    internal bool IsExiting => _exiting;
+    internal bool TrayAvailable => _tray is { IsVisible: true };
     internal void AttachTray(TrayIcon tray) => _tray = tray;
 
     private static string DescribeMemoryWithSkia()
@@ -980,7 +982,7 @@ public partial class MainWindow : Window
     public void StartInTray()
     {
         Show();
-        Hide();
+        if (TrayAvailable) Hide();
     }
 
     public void AnnounceUpdated()
@@ -1012,10 +1014,15 @@ public partial class MainWindow : Window
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
         if (_exiting) return;
-        if (_tray != null && _settings.CloseToTray)
+        if (_settings.CloseToTray)
         {
             e.Cancel = true;
-            Hide();
+            if (TrayAvailable)
+            {
+                Hide();
+                return;
+            }
+            WindowState = WindowState.Minimized;
             return;
         }
         // Quando CloseToTray == false, encerrar de verdade sob ShutdownMode.OnExplicitShutdown (evita processo zumbi).

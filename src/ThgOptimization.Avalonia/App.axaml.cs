@@ -68,6 +68,7 @@ public partial class App : Application
             desktop.MainWindow = main;
 
             Program.ListenForShowRequests(() => Dispatcher.UIThread.Post(main.ShowFromTray));
+            InitTrayIcon(main);
 
             if (args.Contains("--after-update"))
                 main.AnnounceUpdated();
@@ -75,14 +76,12 @@ public partial class App : Application
                 main.StartInTray();
             else
                 main.Show();
-
-            InitTrayIcon(main);
         }
 
         base.OnFrameworkInitializationCompleted();
     }
 
-    private static void InitTrayIcon(MainWindow main)
+    internal void InitTrayIcon(MainWindow main)
     {
         try
         {
@@ -150,6 +149,7 @@ public partial class App : Application
                 IsVisible = true,
             };
             tray.Clicked += (_, _) => main.ShowFromTray();
+            TrayIcon.SetIcons(this, new TrayIcons { tray });
             main.AttachTray(tray);
         }
         catch (Exception ex)
