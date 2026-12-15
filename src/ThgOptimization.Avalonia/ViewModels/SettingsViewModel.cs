@@ -83,13 +83,16 @@ public sealed partial class SettingsViewModel : ObservableObject
     private bool _diagnosticsRunning;
     private bool _agentRefreshRunning;
 
-    public SettingsViewModel(SettingsServices services, string? appVersion = null)
+    public SettingsViewModel(SettingsServices services, string? appVersion = null, SelfTestViewModel? selfTest = null)
     {
         _svc = services;
+        SelfTest = selfTest;
         _versionText = $"Versão instalada: {appVersion ?? AppUpdater.Current.ToString()}";
         foreach (var a in GlobalHotkeys.All)
             Hotkeys.Add(new HotkeyRow(a, GlobalHotkeys.Title(a), RequestCapture, ResetHotkey, DisableHotkey));
     }
+
+    public SelfTestViewModel? SelfTest { get; }
 
     /// <summary>Disparado quando o usuário clica no botão de atalho para gravar uma nova combinação.</summary>
     public event Action<HotkeyAction>? CaptureRequested;

@@ -1,6 +1,7 @@
 using System.IO;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using ThgOptimization.Core.Diagnostics;
 using ThgOptimization.Infrastructure;
 using ThgOptimization.Services;
 using ThgOptimization.ViewModels;
@@ -19,11 +20,33 @@ public partial class SettingsPage : UserControl, ILazyPage
     {
         _ctx = ctx;
         InitializeComponent();
-        Settings = new SettingsViewModel(SettingsFor(ctx, SaveBackupFileAsync, OpenBackupFileAsync));
+        Settings = new SettingsViewModel(SettingsFor(ctx, SaveBackupFileAsync, OpenBackupFileAsync), null,
+            new SelfTestViewModel(SelfTestFor(ctx)));
         Settings.CaptureRequested += BeginCapture;
+        PanelSelfTest.DataContext = Settings.SelfTest;
         DataContext = Settings;
         OnActivated();
     }
+
+    internal static SelfTestUiServices SelfTestFor(AppSessionContext ctx) => new(
+        RunRead: () => SelfTest.RunRead(new WindowsSelfTestProvider()),
+        RunRoundTrip: () => SelfTest.RunRoundTrip(new WindowsSelfTestProvider(), confirmed: true),
+        ReportFolder: () => AppSettings.Folder,
+        OpenFolder: folder =>
+        {
+            try
+            {
+                Directory.CreateDirectory(folder);
+                UnelevatedResult result = Unelevated.OpenInShell(folder);
+                try { result.Process?.Dispose(); } catch (Exception ex) { AppLog.Debug("autoteste", ex); }
+                return result.Started ? null : result.Error ?? "Não foi possível abrir a pasta do app.";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return "Não foi possível abrir a pasta do app.";
+            }
+        },
+        Confirm: ctx.ConfirmAsync);
 
     internal static SettingsServices SettingsFor(
         AppSessionContext ctx,

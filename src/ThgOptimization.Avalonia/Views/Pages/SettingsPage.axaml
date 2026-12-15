@@ -120,6 +120,57 @@
             </Border>
 
             <Border Classes="Card">
+                <StackPanel x:Name="PanelSelfTest" Spacing="10" x:DataType="vm:SelfTestViewModel">
+                    <TextBlock Text="AUTOTESTE" Classes="SectionTitle" />
+                    <TextBlock Classes="Muted" TextWrapping="Wrap"
+                               Text="Confere neste PC o que o tHg consegue ler: sensores, agente, sessão ETW de frames, PresentMon, cofre, ajustes, drivers de vídeo, biblioteca de jogos e plano de energia. O modo leitura não altera nada." />
+                    <TextBlock Classes="Muted" TextWrapping="Wrap"
+                               Text="O modo ida e volta só roda com confirmação explícita, apenas em ajustes sem reinício e com segurança Safe: aplica, relê, desfaz e confere o valor original. Para na primeira divergência e deixa a pendência na Central de Restauração." />
+                    <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <Button x:Name="BtnSelfTestRead" Classes="Primary" Content="Rodar autoteste (leitura)" Margin="0,0,8,8"
+                                Command="{Binding RunReadCommand}" IsEnabled="{Binding CanRun}" />
+                        <Button x:Name="BtnSelfTestRoundTrip" Classes="Subtle" Content="Ida e volta…" Margin="0,0,8,8"
+                                Command="{Binding RunRoundTripCommand}" IsEnabled="{Binding CanRun}" />
+                        <Button x:Name="BtnSelfTestOpenFolder" Classes="Subtle" Content="Abrir pasta" Margin="0,0,8,8"
+                                Command="{Binding OpenFolderCommand}" IsEnabled="{Binding CanRun}" />
+                    </WrapPanel>
+                    <ProgressBar x:Name="SelfTestProgress" Height="6" Minimum="0" Maximum="100"
+                                 Value="{Binding ProgressPercent}" IsIndeterminate="{Binding IsRunning}"
+                                 IsVisible="{Binding IsRunning}" />
+                    <TextBlock x:Name="TxtSelfTestProgress" Text="{Binding ProgressText}" Classes="Muted" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtSelfTestSummary" Text="{Binding SummaryText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtSelfTestResult" Text="{Binding ResultText}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtSelfTestSaved" Text="{Binding SavedText}" Classes="Muted" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="SelfTestRows" ItemsSource="{Binding Checks}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:SelfTestCheckRow">
+                                <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Border Classes="Pill" Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsUnavailable}" Classes.Bad="{Binding IsFailed}">
+                                                <TextBlock Text="{Binding Result}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText"
+                                                           Classes.Ok="{Binding IsOk}" Classes.Warn="{Binding IsUnavailable}" Classes.Bad="{Binding IsFailed}" />
+                                            </Border>
+                                            <TextBlock Grid.Column="1" Text="{Binding Title}" Margin="8,0,0,0" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Column="2" Text="{Binding DurationText}" Margin="8,0,0,0"
+                                                       Classes="Muted" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <TextBlock Text="{Binding Detail}" Classes="Muted" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <Border Classes="Card">
                 <Expander Header="Registro técnico local (thg.log)" IsExpanded="False" HorizontalAlignment="Stretch">
                     <StackPanel Spacing="10" Margin="0,10,0,0">
                         <Button Classes="Subtle" Content="Atualizar log" HorizontalAlignment="Left" Command="{Binding RefreshLogCommand}" />

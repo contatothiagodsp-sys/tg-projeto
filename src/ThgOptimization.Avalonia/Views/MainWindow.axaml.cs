@@ -33,7 +33,7 @@ public partial class MainWindow : Window
         ("Hardware", "Meu PC · Sensores ao vivo, Fans, GPU, Discos NVMe S.M.A.R.T. e Rede", "sensores temperatura clock sistema placa video gpu disco nvme smart fan curva rede ping"),
         ("Bench", "Testes · Validador Antes × Depois, RAM, Stress, Disco e Latência", "benchmark validador antes depois ram simd stress dpc latencia disco"),
         ("Peripherals", "Periféricos · RGB, LCD Studio, USB, Fantasmas e Portas COM", "usb fantasmas com rgb openrgb lian li lcd studio tela turzx turing"),
-        ("Settings", "Configurações · Tema, Atalhos, Atualizações (beta), Cofre e Agente", "tema claro escuro obsidian atualizacao beta cofre memoria log agente atalho atalhos teclado hotkey"),
+        ("Settings", "Configurações · Tema, Atalhos, Atualizações (beta), Cofre, Agente e Autoteste", "tema claro escuro obsidian atualizacao beta cofre memoria log agente atalho atalhos teclado hotkey autoteste"),
     };
 
     private static readonly Geometry MaxIconGeometry = Geometry.Parse("M 0,0 H 10 V 10 H 0 V 0 Z M 1,1 V 9 H 9 V 1 H 1 Z");
