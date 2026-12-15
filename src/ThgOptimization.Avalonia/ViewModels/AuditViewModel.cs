@@ -145,13 +145,13 @@ public sealed partial class AuditViewModel : ObservableObject
                 return;
             }
 
-            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            try { cts.Cancel(); } catch (ObjectDisposedException) { /* a auditoria já terminou e liberou o token */ }
             var grace = await Task.WhenAny(task, Task.Delay(TimeoutGrace)).ConfigureAwait(false);
             List<GamerCheck>? partial = null;
             if (grace == task)
             {
                 try { partial = await task.ConfigureAwait(false); }
-                catch (OperationCanceledException) { }
+                catch (OperationCanceledException) { /* cancelada pelo prazo: sem resultado parcial */ }
                 catch (Exception ex) { Infrastructure.AppLog.Warn(_name.ToLowerInvariant(), ex); }
             }
             if (generation != _generation) return;
