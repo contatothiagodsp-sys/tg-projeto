@@ -93,6 +93,12 @@ public partial class OptimizePage : UserControl, ILazyPage
         InitializeComponent();
         _tweaks = new ViewModels.TweaksViewModel(TweaksFor(ctx));
         PanelTweaks.DataContext = _tweaks;
+        ctx.TweaksChanged += () => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (_tweaks is not { CatalogReady: true }) return;
+            _tweaks.ReloadCatalog();
+            _ = _tweaks.RefreshAsync();
+        });
         Turbo = new ViewModels.AuditViewModel(AuditFor(ctx, () =>
         {
             ctx.EnsureTweaksReadyAsync().GetAwaiter().GetResult();

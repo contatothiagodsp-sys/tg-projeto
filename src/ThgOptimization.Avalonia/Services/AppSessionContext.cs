@@ -6,7 +6,9 @@ namespace ThgOptimization.Services;
 public sealed class AppSessionContext
 {
     private readonly List<Tweak> _descriptorTweaks;
+    private readonly object _tweakCatalogLock = new();
     private Task? _tweakCatalogTask;
+    private int _tweakCatalogGeneration;
 
     public AppSessionContext()
     {
@@ -35,9 +37,27 @@ public sealed class AppSessionContext
     internal Func<IReadOnlyList<Tweak>, Task<List<Tweak>>>? TweakAvailabilityResolver { get; init; }
 
     /// <summary>Resolve a disponibilidade uma única vez, em segundo plano, e atualiza <see cref="Tweaks"/> ao terminar.</summary>
-    public Task EnsureTweaksReadyAsync() => _tweakCatalogTask ??= LoadTweakCatalogAsync();
+    public Task EnsureTweaksReadyAsync() => _tweakCatalogTask ??= StartTweakCatalogLoad();
 
-    private async Task LoadTweakCatalogAsync()
+    /// <summary>
+    /// Dispositivo entrou ou saiu: invalida o cache PCI e reconsulta a disponibilidade em segundo plano. Só a geração
+    /// mais nova é publicada; respostas atrasadas de consultas anteriores são descartadas. Os backups em
+    /// <see cref="AppSettings.TweakBackup"/> não são alterados.
+    /// </summary>
+    internal Task RefreshTweaksOnDevicesChangedAsync()
+    {
+        WindowsTweaks.InvalidateDeviceCache();
+        return StartTweakCatalogLoad();
+    }
+
+    private Task StartTweakCatalogLoad()
+    {
+        int generation;
+        lock (_tweakCatalogLock) generation = ++_tweakCatalogGeneration;
+        return LoadTweakCatalogAsync(generation);
+    }
+
+    private async Task LoadTweakCatalogAsync(int generation)
     {
         List<Tweak> available;
         try
@@ -50,9 +70,13 @@ public sealed class AppSessionContext
             Infrastructure.AppLog.Warn("tweaks", ex);
             available = _descriptorTweaks.Where(t => !t.DeferredAvailability && WindowsTweaks.IsAvailable(t)).ToList();
         }
-        Tweaks.Clear();
-        Tweaks.AddRange(available);
-        TweaksReady = true;
+        lock (_tweakCatalogLock)
+        {
+            if (generation != _tweakCatalogGeneration) return;
+            Tweaks.Clear();
+            Tweaks.AddRange(available);
+            TweaksReady = true;
+        }
         TweaksChanged?.Invoke();
     }
     public LatencyResult? LastLatency { get; set; }
@@ -74,7 +98,11 @@ public sealed class AppSessionContext
     public bool CapturingHotkey { get; set; }
 
     public event Action? DevicesChanged;
-    internal void NotifyDevicesChanged() => DevicesChanged?.Invoke();
+    internal void NotifyDevicesChanged()
+    {
+        DevicesChanged?.Invoke();
+        _ = RefreshTweaksOnDevicesChangedAsync();
+    }
 
     public bool HardwareReady { get; private set; }
     public event Action? HardwareReadyChanged;

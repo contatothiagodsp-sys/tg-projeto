@@ -79,6 +79,7 @@ public sealed partial class TweaksViewModel : ObservableObject
     private readonly List<TweakRow> _all;
     private TweakEligibilityContext _context = TweakEligibilityContext.Unknown;
     private bool _statesKnown, _readRunning, _rereadPending;
+    private int _catalogVersion;
 
     internal TweakEligibilityContext EligibilityContext => _context;
     internal RecoveryResult? LastRestoreResult { get; private set; }
@@ -157,14 +158,20 @@ public sealed partial class TweaksViewModel : ObservableObject
             do
             {
                 _rereadPending = false;
+                int version = Volatile.Read(ref _catalogVersion);
                 var tweaks = _all.Select(r => r.Tweak).ToList();
                 var (ctx, states) = await Task.Run(() =>
                 {
                     var c = _svc.Context?.Invoke() ?? TweakEligibilityContext.Unknown;
                     return (c, tweaks.Select(ReadState).ToList());
                 });
+                if (version != Volatile.Read(ref _catalogVersion))
+                {
+                    _rereadPending = true;
+                    continue;
+                }
                 _context = ctx;
-                for (int i = 0; i < _all.Count; i++) _all[i].SetState(states[i]);
+                for (int i = 0; i < _all.Count && i < states.Count; i++) _all[i].SetState(states[i]);
                 _statesKnown = true;
                 Render();
             } while (_rereadPending);
@@ -173,8 +180,17 @@ public sealed partial class TweaksViewModel : ObservableObject
         finally { _readRunning = false; }
     }
 
+    /// <summary>Troca as linhas pelo catálogo atual (hotplug) e relê os estados sem reutilizar linhas antigas.</summary>
+    internal void ReloadCatalog()
+    {
+        RebuildRowsFromCatalog();
+        CatalogReady = true;
+        Render();
+    }
+
     private void RebuildRowsFromCatalog()
     {
+        Interlocked.Increment(ref _catalogVersion);
         _all.Clear();
         _all.AddRange(_svc.Tweaks().Select(t => new TweakRow(t, this)));
         _statesKnown = false;
