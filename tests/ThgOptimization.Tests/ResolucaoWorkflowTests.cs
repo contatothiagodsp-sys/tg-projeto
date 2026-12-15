@@ -118,14 +118,14 @@ public class ResolucaoWorkflowTests
 
             var (c1, o1) = RunScript("resumo-resolucao.ps1", dir, "-VerificarBloqueado", "-SemFerramentas");
             var (c2, o2) = RunScript("resumo-resolucao.ps1", dir, "-VerificarBloqueado", "-SemFerramentas");
-            Assert.Equal(0, c1);
-            Assert.Equal(0, c2);
+            Assert.True(c1 == 0, o1);
+            Assert.True(c2 == 0, o2);
             Assert.Equal(o1, o2);
 
             string lockPath = Path.Combine(dir, "agent-rs", "Cargo.lock");
             File.WriteAllText(lockPath, CargoLock.Replace("version = \"1.0.19\"", "version = \"1.0.20\""));
             var (c3, o3) = RunScript("resumo-resolucao.ps1", dir, "-VerificarBloqueado", "-SemFerramentas");
-            Assert.Equal(0, c3);
+            Assert.True(c3 == 0, o3);
             Assert.Contains("CARGO pacote=itoa versao=1.0.20", o3);
             Assert.NotEqual(o1, o3);
         }
@@ -149,14 +149,14 @@ public class ResolucaoWorkflowTests
                 "serde_json = \"1\"\ncrate-nova = \"1\""));
 
             var (c1, o1) = RunScript("resumo-resolucao.ps1", dir, "-VerificarBloqueado", "-SemFerramentas");
-            Assert.NotEqual(0, c1);
+            Assert.True(c1 != 0, o1);
             Assert.Contains("modo bloqueado", o1);
             Assert.Contains("crate-nova", o1);
 
             string lockPath = Path.Combine(dir, "agent-rs", "Cargo.lock");
             File.AppendAllText(lockPath, "\n[[package]]\nname = \"crate-nova\"\nversion = \"1.0.0\"\n");
             var (c2, o2) = RunScript("resumo-resolucao.ps1", dir, "-VerificarBloqueado", "-SemFerramentas");
-            Assert.Equal(0, c2);
+            Assert.True(c2 == 0, o2);
             Assert.Contains("CARGO pacote=crate-nova versao=1.0.0", o2);
         }
         finally
@@ -174,7 +174,7 @@ public class ResolucaoWorkflowTests
             CreateResolutionFixture(dir);
 
             var (code, output) = RunScript("resumo-resolucao.ps1", dir, "-SemFerramentas");
-            Assert.Equal(0, code);
+            Assert.True(code == 0, output);
             Assert.Contains("CARGO pacote=ThgAgent versao=3.2.1", output);
             Assert.Contains("CARGO pacote=windows versao=0.62.2", output);
             Assert.Contains("NUGET pacote=Avalonia versao=11.3.0", output);
@@ -197,7 +197,7 @@ public class ResolucaoWorkflowTests
             CreatePackageFixture(dir);
 
             var estavel = RunSomas(dir, "estavel");
-            Assert.Equal(0, estavel.Code);
+            Assert.True(estavel.Code == 0, estavel.Output);
             AssertSums(dir, new[]
             {
                 "tHgOptimization-Setup-3.2.1.exe", "tHgOptimization-Setup.exe",
@@ -205,14 +205,14 @@ public class ResolucaoWorkflowTests
             });
 
             var beta = RunSomas(dir, "beta");
-            Assert.Equal(0, beta.Code);
+            Assert.True(beta.Code == 0, beta.Output);
             AssertSums(dir, new[]
             {
                 "tHgOptimization-Setup-3.2.1.exe", "tHgOptimization-portatil.zip", "tHgOptimization.exe",
             });
 
             var tag = RunSomas(dir, "tag");
-            Assert.Equal(0, tag.Code);
+            Assert.True(tag.Code == 0, tag.Output);
             AssertSums(dir, new[]
             {
                 "tHgOptimization-Setup.exe", "tHgOptimization-portatil.zip",
@@ -235,7 +235,7 @@ public class ResolucaoWorkflowTests
             File.Delete(Path.Combine(dir, "tHgOptimization-portatil.zip"));
 
             var (code, output) = RunSomas(dir, "beta");
-            Assert.NotEqual(0, code);
+            Assert.True(code != 0, output);
             Assert.Contains("portatil", output);
         }
         finally
@@ -264,7 +264,7 @@ public class ResolucaoWorkflowTests
             var (codeExtra, outExtra) = RunScript("montar-somas.ps1", dir,
                 "-Canal", "beta", "-Versao", "3.2.1", "-PastaDist", "dist", "-PastaRaiz", ".",
                 "-SbomPath", Path.Combine("sbom", "tHgOptimization-sbom.json"), "-Saida", "SHA256SUMS.txt", "-ConferirSomente");
-            Assert.NotEqual(0, codeExtra);
+            Assert.True(codeExtra != 0, outExtra);
             Assert.Contains("inesperado", outExtra);
 
             File.WriteAllLines(sumsPath, new[]
@@ -277,7 +277,7 @@ public class ResolucaoWorkflowTests
             var (codeFalta, outFalta) = RunScript("montar-somas.ps1", dir,
                 "-Canal", "beta", "-Versao", "3.2.1", "-PastaDist", "dist", "-PastaRaiz", ".",
                 "-SbomPath", Path.Combine("sbom", "tHgOptimization-sbom.json"), "-Saida", "SHA256SUMS.txt", "-ConferirSomente");
-            Assert.NotEqual(0, codeFalta);
+            Assert.True(codeFalta != 0, outFalta);
             Assert.Contains("ausente", outFalta);
         }
         finally
@@ -350,6 +350,7 @@ public class ResolucaoWorkflowTests
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        psi.Environment.Remove("PSModulePath");
         psi.ArgumentList.Add("-NoProfile");
         psi.ArgumentList.Add("-ExecutionPolicy");
         psi.ArgumentList.Add("Bypass");
