@@ -217,16 +217,58 @@ begin
   Result := FileExists(WingetPath(''));
 end;
 
-{ "Iniciar com o Windows" é uma tarefa agendada que guarda o caminho do .exe que a criou. Se foi uma cópia antiga
-  (ex.: o .exe portátil em Downloads), o Windows continuaria abrindo essa cópia: aponta a tarefa para a versão instalada. }
+function StartupRunAddParams: String;
+var
+  Exe: String;
+begin
+  Exe := ExpandConstant('{app}\tHgOptimization.exe');
+  Result := 'add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "tHg Optimization" /t REG_SZ /d "\"' + Exe + '\" --tray" /f';
+end;
+
+{ "Iniciar com o Windows" era uma tarefa agendada criada por uma versão antiga. Se ela existir, o usuário já tinha a opção
+  ligada: apaga a tarefa e grava o valor Run do usuário original com o --tray, sem administrador no uso diário. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
-  if Exec(ExpandConstant('{sys}\schtasks.exe'), '/Query /TN "tHg Optimization"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
-    Exec(ExpandConstant('{sys}\schtasks.exe'), '/Create /TN "tHg Optimization" /TR "\"' + ExpandConstant('{app}') + '\tHgOptimization.exe\" --tray" /SC ONLOGON /RL HIGHEST /DELAY 0000:20 /F',
-      '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not (Exec(ExpandConstant('{sys}\schtasks.exe'), '/Query /TN "tHg Optimization"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0)) then Exit;
+  if not (Exec(ExpandConstant('{sys}\schtasks.exe'), '/Delete /TN "tHg Optimization" /F', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0)) then
+  begin
+    Log('Não foi possível apagar a tarefa antiga "tHg Optimization"; mantendo para não perder a inicialização.');
+    Exit;
+  end;
+  if not (ExecAsOriginalUser(ExpandConstant('{sys}\reg.exe'), StartupRunAddParams, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0)) then
+    Log('Não foi possível gravar o valor Run "tHg Optimization" do usuário original.');
+end;
+
+{ O Inno Setup 6 não permite ExecAsOriginalUser na desinstalação. O desinstalador roda elevado, então apagamos o valor Run
+  "tHg Optimization" das colmeias de usuário carregadas em HKEY_USERS: isso alcança o usuário original mesmo quando o UAC
+  elevou com outra conta administrativa. }
+procedure DeleteStartupRunValue;
+var
+  Users: TArrayOfString;
+  I: Integer;
+  SubKey: String;
+begin
+  if not RegGetSubkeyNames(HKEY_USERS, '', Users) then
+  begin
+    Log('Não foi possível listar os usuários para apagar o valor Run "tHg Optimization".');
+    Exit;
+  end;
+  for I := 0 to GetArrayLength(Users) - 1 do
+  begin
+    SubKey := Users[I] + '\Software\Microsoft\Windows\CurrentVersion\Run';
+    if RegValueExists(HKEY_USERS, SubKey, 'tHg Optimization') then
+      if not RegDeleteValue(HKEY_USERS, SubKey, 'tHg Optimization') then
+        Log('Não foi possível apagar o valor Run "tHg Optimization" de ' + Users[I] + '.');
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    DeleteStartupRunValue;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
