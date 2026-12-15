@@ -375,7 +375,7 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:RecoveryRowItem">
                                 <Border Classes="TweakCard" Padding="14,10">
-                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                                         <StackPanel Spacing="2" Margin="0,0,12,0">
                                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                             <TextBlock Text="{Binding Detail}" Classes="Muted" TextWrapping="Wrap" />
@@ -385,7 +385,9 @@
                                             <TextBlock Text="{Binding Badge}" FontSize="10.5" FontWeight="SemiBold" Classes="ToneText"
                                                        Classes.Warn="{Binding Changed}" Classes.Ok="{Binding !Changed}" />
                                         </Border>
-                                        <Button Grid.Column="2" Classes="Subtle" Content="Desfazer" VerticalAlignment="Center"
+                                        <Button Grid.Column="2" Classes="Subtle" Content="Arquivar" VerticalAlignment="Center" Margin="0,0,8,0"
+                                                IsVisible="{Binding HasArchive}" IsEnabled="{Binding CanArchive}" Command="{Binding ArchiveCommand}" />
+                                        <Button Grid.Column="3" Classes="Subtle" Content="Desfazer" VerticalAlignment="Center"
                                                 IsEnabled="{Binding CanUndo}" Command="{Binding UndoCommand}" />
                                     </Grid>
                                 </Border>

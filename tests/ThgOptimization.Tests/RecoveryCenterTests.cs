@@ -883,6 +883,235 @@ public class RecoveryCenterTests
         }
     }
 
+    [Fact]
+    public void L021_empty_inventory_keeps_saved_fan_pending_visible_in_central()
+    {
+        using var monitor = new SensorMonitor();
+        using var frames = new FrameMonitor();
+        var settings = new AppSettings();
+        settings.Fans.Channels.Add(new FanChannelSettings { Id = "fan-1", Preset = "balanced" });
+        settings.Fans.Channels.Add(new FanChannelSettings { Id = "fan-2", Preset = "custom" });
+        using var fans = new ThgOptimization.Services.FanService(settings, monitor, (_, _) => { });
+        var ctx = new ThgOptimization.Services.AppSessionContext
+        {
+            Settings = settings,
+            Monitor = monitor,
+            Frames = frames,
+            Fans = fans,
+            ConfirmAsync = (_, _, _, _) => Task.FromResult(true),
+            InfoAsync = (_, _) => Task.CompletedTask,
+            Toast = (_, _) => { },
+            NavigateTo = _ => { },
+            RefreshDashboard = () => { },
+            CheckUpdateManualAsync = () => Task.CompletedTask,
+            ToggleOverlay = () => { },
+            ToggleBoostAsync = () => Task.CompletedTask,
+        };
+        var vm = new ThgOptimization.ViewModels.RecoveryViewModel(
+            ThgOptimization.Views.Pages.OptimizePage.RecoveryFor(ctx, () => { }));
+        vm.Refresh();
+        var row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(2, row.Group.Count);
+        Assert.True(row.Changed);
+        Assert.Contains("desconectad", row.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static FanChannelView FakeFanView(FanChannelSettings cfg) =>
+        new(new FanOutput(cfg.Id, "placa-falsa", "Fan " + cfg.Id, _ => { }, () => { }, () => "1000 RPM"), cfg);
+
+    private static ThgOptimization.ViewModels.RecoveryViewModel FanRecoveryVm(
+        Func<ThgOptimization.ViewModels.RecoveryGroup> build,
+        List<string>? toasts = null,
+        Func<bool>? confirm = null)
+    {
+        toasts ??= new List<string>();
+        return new ThgOptimization.ViewModels.RecoveryViewModel(new ThgOptimization.ViewModels.RecoveryServices(
+            () => new List<ThgOptimization.ViewModels.RecoveryGroup> { build() },
+            (_, _, _, _) => Task.FromResult(confirm?.Invoke() ?? true),
+            (t, m) => toasts.Add(t + ": " + m),
+            () => { }));
+    }
+
+    [Fact]
+    public async Task L021_partial_inventory_undo_restores_connected_and_keeps_missing_pending_until_archive()
+    {
+        var settings = new AppSettings();
+        var cfg1 = new FanChannelSettings { Id = "fan-1", Preset = "balanced" };
+        var cfg2 = new FanChannelSettings { Id = "fan-2", Preset = "custom" };
+        settings.Fans.Channels.Add(cfg1);
+        settings.Fans.Channels.Add(cfg2);
+        var detected = new List<FanChannelView> { FakeFanView(cfg1) };
+        int saves = 0;
+        ThgOptimization.ViewModels.RecoveryGroup Build() =>
+            ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => detected, () => { saves++; return true; });
+
+        var toasts = new List<string>();
+        var vm = FanRecoveryVm(Build, toasts);
+        vm.Refresh();
+        var row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(2, row.Group.Count);
+        Assert.Contains("desconectad", row.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.True(row.HasArchive);
+
+        // Desfazer restaura só o canal conectado; o ausente continua pendente e não vira "Original".
+        await row.UndoCommand.ExecuteAsync(null);
+        Assert.Equal("bios", cfg1.Preset);
+        Assert.Equal("custom", cfg2.Preset);
+        Assert.Equal(1, saves);
+        row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(1, row.Group.Count);
+        Assert.True(row.Changed);
+        Assert.True(row.HasArchive);
+        Assert.Contains("desconectad", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(toasts, t => t.Contains("Parte não voltou"));
+
+        // Arquivar limpa explicitamente a preferência do canal desconectado.
+        await row.ArchiveCommand.ExecuteAsync(null);
+        Assert.Equal("bios", cfg1.Preset);
+        Assert.Equal("bios", cfg2.Preset);
+        Assert.Equal(2, saves);
+        row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(0, row.Group.Count);
+        Assert.False(row.Changed);
+        Assert.False(row.HasArchive);
+        Assert.StartsWith("Pronto:", vm.Status);
+    }
+
+    [Fact]
+    public async Task L021_archive_missing_does_not_touch_connected_pending()
+    {
+        var settings = new AppSettings();
+        var cfg1 = new FanChannelSettings { Id = "fan-1", Preset = "balanced" };
+        var cfg2 = new FanChannelSettings { Id = "fan-2", Preset = "custom" };
+        settings.Fans.Channels.Add(cfg1);
+        settings.Fans.Channels.Add(cfg2);
+        var detected = new List<FanChannelView> { FakeFanView(cfg1) };
+        ThgOptimization.ViewModels.RecoveryGroup Build() =>
+            ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => detected, () => true);
+
+        var vm = FanRecoveryVm(Build);
+        vm.Refresh();
+        var row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        await row.ArchiveCommand.ExecuteAsync(null);
+        Assert.Equal("balanced", cfg1.Preset);
+        Assert.Equal("bios", cfg2.Preset);
+        row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(1, row.Group.Count);
+        Assert.True(row.Changed);
+        Assert.False(row.HasArchive);
+
+        await row.UndoCommand.ExecuteAsync(null);
+        Assert.Equal("bios", cfg1.Preset);
+        Assert.Equal(0, Assert.Single(vm.Rows, r => r.Title == "Curvas de fan").Group.Count);
+        Assert.StartsWith("Pronto:", vm.Status);
+    }
+
+    [Fact]
+    public async Task L021_complete_inventory_restores_both_channels_without_archive()
+    {
+        var settings = new AppSettings();
+        var cfg1 = new FanChannelSettings { Id = "fan-1", Preset = "silent" };
+        var cfg2 = new FanChannelSettings { Id = "fan-2", Preset = "turbo" };
+        settings.Fans.Channels.Add(cfg1);
+        settings.Fans.Channels.Add(cfg2);
+        var detected = new List<FanChannelView> { FakeFanView(cfg1), FakeFanView(cfg2) };
+        int saves = 0;
+        ThgOptimization.ViewModels.RecoveryGroup Build() =>
+            ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => detected, () => { saves++; return true; });
+
+        var vm = FanRecoveryVm(Build);
+        vm.Refresh();
+        var row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(2, row.Group.Count);
+        Assert.False(row.HasArchive);
+        Assert.DoesNotContain("desconectad", row.Detail, StringComparison.OrdinalIgnoreCase);
+
+        await row.UndoCommand.ExecuteAsync(null);
+        Assert.Equal("bios", cfg1.Preset);
+        Assert.Equal("bios", cfg2.Preset);
+        Assert.Equal(1, saves);
+        row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(0, row.Group.Count);
+        Assert.StartsWith("Pronto:", vm.Status);
+    }
+
+    [Fact]
+    public async Task L021_simulated_save_failure_never_reports_total_success()
+    {
+        var settings = new AppSettings();
+        var cfg1 = new FanChannelSettings { Id = "fan-1", Preset = "balanced" };
+        var cfg2 = new FanChannelSettings { Id = "fan-2", Preset = "custom" };
+        settings.Fans.Channels.Add(cfg1);
+        settings.Fans.Channels.Add(cfg2);
+        var detected = new List<FanChannelView> { FakeFanView(cfg1) };
+        bool saveOk = false;
+        ThgOptimization.ViewModels.RecoveryGroup Build() =>
+            ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => detected, () => saveOk);
+
+        var toasts = new List<string>();
+        var vm = FanRecoveryVm(Build, toasts);
+        vm.Refresh();
+
+        // Falha ao salvar durante Desfazer: volta o estado em memória e mantém pendência.
+        await Assert.Single(vm.Rows, r => r.Title == "Curvas de fan").UndoCommand.ExecuteAsync(null);
+        Assert.Equal("balanced", cfg1.Preset);
+        Assert.Equal("custom", cfg2.Preset);
+        Assert.DoesNotContain("Pronto:", vm.Status);
+        Assert.True(Assert.Single(vm.Rows, r => r.Title == "Curvas de fan").Changed);
+        Assert.Contains(toasts, t => t.Contains("Parte não voltou"));
+
+        // Falha ao salvar durante Arquivar: também não vira sucesso nem limpa a preferência.
+        await Assert.Single(vm.Rows, r => r.Title == "Curvas de fan").ArchiveCommand.ExecuteAsync(null);
+        Assert.Equal("balanced", cfg1.Preset);
+        Assert.Equal("custom", cfg2.Preset);
+        Assert.DoesNotContain("Pronto:", vm.Status);
+        var row = Assert.Single(vm.Rows, r => r.Title == "Curvas de fan");
+        Assert.Equal(2, row.Group.Count);
+        Assert.True(row.HasArchive);
+        Assert.Contains(toasts, t => t.Contains("Não foi possível arquivar"));
+
+        // Com a gravação funcionando, o mesmo fluxo conclui e informa sucesso.
+        saveOk = true;
+        await row.ArchiveCommand.ExecuteAsync(null);
+        Assert.Equal("bios", cfg2.Preset);
+        Assert.Equal("balanced", cfg1.Preset);
+        await Assert.Single(vm.Rows, r => r.Title == "Curvas de fan").UndoCommand.ExecuteAsync(null);
+        Assert.Equal("bios", cfg1.Preset);
+        Assert.StartsWith("Pronto:", vm.Status);
+    }
+
+    [Fact]
+    public void L021_fan_group_has_archive_action_only_when_a_saved_device_is_missing()
+    {
+        var settings = new AppSettings();
+        var cfg1 = new FanChannelSettings { Id = "fan-1", Preset = "balanced" };
+        var cfg2 = new FanChannelSettings { Id = "fan-2", Preset = "bios" };
+        settings.Fans.Channels.Add(cfg1);
+        settings.Fans.Channels.Add(cfg2);
+        var empty = ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => Array.Empty<FanChannelView>(), () => true);
+        Assert.Equal(1, empty.Count);
+        Assert.NotNull(empty.Archive);
+
+        var complete = ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => new[] { FakeFanView(cfg1), FakeFanView(cfg2) }, () => true);
+        Assert.Equal(1, complete.Count);
+        Assert.Null(complete.Archive);
+    }
+
+    [Fact]
+    public async Task L021_archive_cancel_keeps_pending()
+    {
+        var settings = new AppSettings();
+        var cfg = new FanChannelSettings { Id = "fan-1", Preset = "balanced" };
+        settings.Fans.Channels.Add(cfg);
+        var vm = FanRecoveryVm(
+            () => ThgOptimization.Views.Pages.OptimizePage.CreateFanRecoveryGroup(settings, () => Array.Empty<FanChannelView>(), () => true),
+            confirm: () => false);
+        vm.Refresh();
+        await vm.Rows.Single().ArchiveCommand.ExecuteAsync(null);
+        Assert.Equal("balanced", cfg.Preset);
+        Assert.Equal(1, Assert.Single(vm.Rows).Group.Count);
+    }
+
     private sealed class FakeOledPowerStore : DisplayExtras.IOledPowerStore
     {
         public string? Active = PowerPlan.Balanced;

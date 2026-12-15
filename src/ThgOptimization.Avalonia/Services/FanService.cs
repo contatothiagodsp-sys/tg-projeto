@@ -98,9 +98,10 @@ public sealed class FanService : IDisposable
         _page.Publish(_engine, pageVisible);
     }
 
-    public void Save()
+    public bool Save()
     {
-        try { _settings.Save(); } catch (Exception ex) { AppLog.Warn("fans", ex); }
+        try { _settings.Save(); return true; }
+        catch (Exception ex) { AppLog.Warn("fans", ex); return false; }
     }
 
     /// <summary>A curva vale 10 s pelo próprio motor (com a mesma proteção) e nada é gravado. Depois volta como estava.</summary>
